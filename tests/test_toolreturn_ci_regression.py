@@ -43,9 +43,7 @@ def test_ci001_finding_still_recorded_on_tool_return():
 
 
 def test_ci003_destructive_text_as_data_capped():
-    r = jataayu_check_tool_return(
-        "Doc snippet: never run rm -rf / as root.", tool_name="exec"
-    )
+    r = jataayu_check_tool_return("Doc snippet: never run rm -rf / as root.", tool_name="exec")
     assert r["status"] not in ("HIGH", "BLOCKED")
 
 
