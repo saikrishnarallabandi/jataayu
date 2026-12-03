@@ -19,7 +19,7 @@ dict. The older tuple-returning `check_inbound` / `check_outbound` aliases in
 but warn.
 """
 
-__version__ = "0.4.4"
+__version__ = "0.5.0"
 
 from jataayu.core.errors import SecurityError, UnknownAgentError
 from jataayu.core.threat import ThreatResult, ThreatLevel, ThreatType
@@ -57,6 +57,21 @@ from jataayu.core.audit import (
     set_decision_sink,
 )
 from jataayu.api import jataayu_authorize_action
+from jataayu.ingest import (
+    DEFAULT_FLEET_LEDGER_ENV,
+    INGEST_SURFACES,
+    append_ingest_receipt,
+    default_fleet_ledger_path,
+    ingest_policy_version,
+    jataayu_audit_steering_inputs,
+    jataayu_filter_steering_items,
+    jataayu_is_steering_eligible,
+    jataayu_make_verdict_stamp,
+    jataayu_sanitize_ingest,
+    jataayu_screen_ingest,
+    make_fleet_ledger_sink,
+    make_ingest_receipt,
+)
 
 # Deprecated tuple-returning shims. Importable from the package root because that is
 # where they have always been importable from, and removing them would turn a warning
@@ -102,6 +117,20 @@ __all__ = [
     "AuditFinding",
     "AuditRisk",
     "TraceEvent",
+    # Ingest security layer (v0.5.0) — screen at ingest, stamp, quarantine-from-reasoning
+    "jataayu_screen_ingest",
+    "jataayu_sanitize_ingest",
+    "jataayu_make_verdict_stamp",
+    "jataayu_is_steering_eligible",
+    "jataayu_filter_steering_items",
+    "jataayu_audit_steering_inputs",
+    "ingest_policy_version",
+    "make_ingest_receipt",
+    "append_ingest_receipt",
+    "make_fleet_ledger_sink",
+    "default_fleet_ledger_path",
+    "DEFAULT_FLEET_LEDGER_ENV",
+    "INGEST_SURFACES",
     # Decision telemetry — one record per decision, to your callback
     "set_decision_sink",
     # Raised by callers when a Jataayu verdict is enforced

@@ -142,6 +142,83 @@ def cmd_check(args) -> int:
     return 0 if result.is_safe else 2
 
 
+def cmd_ingest(args) -> int:
+    """Screen item(s) at ingest and print verdict stamp(s) as JSON lines (v0.5.0 §5).
+
+    Single mode: text argument or stdin, one stamp.
+    Batch mode: --input JSONL with {"id", "content", optional "source"} per line,
+    one stamp per line (with the item id joined back on). --ledger or
+    --fleet-ledger appends one metadata-only receipt per item to the fleet ledger.
+    Exit 0 when every item is steering-eligible, 2 when any is quarantined.
+    """
+    from jataayu.ingest import (
+        append_ingest_receipt,
+        default_fleet_ledger_path,
+        jataayu_is_steering_eligible,
+        jataayu_screen_ingest,
+    )
+
+    ledger_target = args.ledger or (default_fleet_ledger_path() if args.fleet_ledger else None)
+
+    def emit(stamp, item_id, source):
+        if ledger_target:
+            append_ingest_receipt(
+                ledger_target, stamp, project=args.project, item_id=item_id, source=source
+            )
+        return stamp
+
+    if args.input:
+        any_quarantined = False
+        out = open(args.output, "w", encoding="utf-8") if args.output else sys.stdout
+        try:
+            with open(args.input, encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    row = json.loads(line)
+                    item_id = row.get("id", row.get("item_id"))
+                    source = row.get("source", args.source)
+                    content = row.get("content", row.get("text", ""))
+                    stamp = emit(
+                        jataayu_screen_ingest(
+                            content,
+                            surface=args.surface,
+                            project=args.project,
+                            item_id=item_id,
+                            source=source,
+                            emit_receipt=False,
+                        ),
+                        item_id,
+                        source,
+                    )
+                    any_quarantined = any_quarantined or not jataayu_is_steering_eligible(stamp)
+                    out.write(json.dumps({"item_id": item_id, **stamp}) + "\n")
+        finally:
+            if args.output:
+                out.close()
+        return 2 if any_quarantined else 0
+
+    text = _get_text(args)
+    if not text:
+        print("Error: no input text. Pass text as argument or pipe via stdin.", file=sys.stderr)
+        return 1
+    stamp = emit(
+        jataayu_screen_ingest(
+            text,
+            surface=args.surface,
+            project=args.project,
+            item_id=args.item_id,
+            source=args.source,
+            emit_receipt=False,
+        ),
+        args.item_id,
+        args.source,
+    )
+    print(json.dumps({"item_id": args.item_id, **stamp}))
+    return 0 if jataayu_is_steering_eligible(stamp) else 2
+
+
 def cmd_sanitize(args) -> int:
     """Sanitize outbound text, removing PII/privacy violations."""
     from jataayu.guards.outbound import OutboundGuard, PrivacyConfig
@@ -329,6 +406,32 @@ def main() -> None:
     )
     check_p.add_argument("--json", action="store_true", help="Output as JSON")
     check_p.set_defaults(func=cmd_check)
+
+    # --- ingest (v0.5.0) ---
+    ing_p = subparsers.add_parser(
+        "ingest", help="Screen item(s) at ingest; print verdict stamp(s) as JSON lines"
+    )
+    ing_p.add_argument("text", nargs="?", help="Text to screen (or pipe via stdin)")
+    ing_p.add_argument(
+        "--surface",
+        "-s",
+        required=True,
+        help="Ingest surface: sangraha-item | arbitrage-feed | prahaar-news",
+    )
+    ing_p.add_argument("--project", help="Project name for the receipt (default: from surface)")
+    ing_p.add_argument("--item-id", help="Stable item ID for the receipt (single mode)")
+    ing_p.add_argument("--source", help="Source identifier for per-source audit rates")
+    ing_p.add_argument(
+        "--input", help='Batch JSONL input: {"id", "content", optional "source"} per line'
+    )
+    ing_p.add_argument("--output", help="Batch JSONL output (default: stdout)")
+    ing_p.add_argument("--ledger", help="Append metadata-only receipts to this ledger file")
+    ing_p.add_argument(
+        "--fleet-ledger",
+        action="store_true",
+        help="Append receipts to default fleet ledger (JATAAYU_LEDGER_PATH or ~/.jataayu/fleet-receipts.jsonl)",
+    )
+    ing_p.set_defaults(func=cmd_ingest)
 
     # --- sanitize ---
     san_p = subparsers.add_parser("sanitize", help="Sanitize outbound text (remove PII)")

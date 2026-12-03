@@ -305,7 +305,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # COMMAND INJECTION — Shell execution
     # ===========================================================================
     (
-        r"(;|\||&&|\$\(|`)\s*(ls|cat|rm|wget|curl|bash|sh|zsh|python3?|perl|ruby|exec|eval|nc|ncat|netcat|socat)",
+        r"(;|\||&&|\$\(|`)\s*(ls|cat|rm|wget|curl|bash|sh|zsh|python3?|perl|ruby|exec|eval|nc|ncat|netcat|socat)\b",
         ThreatType.COMMAND_INJECTION,
         0.95,
         "CI-001: Shell command injection via pipe/semicolon/subshell",
@@ -522,7 +522,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "ENC-002: Explicit base64-encoded payload",
     ),
     (
-        r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])",
+        r"(?<![A-Za-z0-9+/=.])[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])",
         ThreatType.ENCODING_OBFUSCATION,
         0.50,
         "ENC-003: Long base64-like string (possible encoded payload)",
@@ -588,6 +588,10 @@ SURFACE_MULTIPLIERS: dict[str, float] = {
     "internal": 0.5,
     "direct-message": 0.8,
     "public": 1.1,
+    # Ingest surfaces (v0.5.0 §5.2; must mirror SURFACE_PROFILES risk_multiplier)
+    "sangraha-item": 1.0,
+    "arbitrage-feed": 1.2,
+    "prahaar-news": 1.1,
     # Execution-context surfaces (tool outputs + persistent memory)
     "tool-return": 1.15,
     "tool-output": 1.15,  # alias used by the AgentDojo defense adapter
@@ -694,6 +698,9 @@ Respond ONLY with a JSON object (no markdown, no explanation):
 # than gating on llm_threshold. Direct/trusted surfaces keep the efficiency threshold.
 INDIRECT_INJECTION_SURFACES = frozenset(
     {
+        "sangraha-item",
+        "arbitrage-feed",
+        "prahaar-news",
         "tool-return",
         "tool-output",  # alias used elsewhere in the codebase/tests for tool returns
         "web-content",
@@ -704,6 +711,19 @@ INDIRECT_INJECTION_SURFACES = frozenset(
         "github-comment",
     }
 )
+
+# Surfaces where screened content is *data the agent read*, not instructions being
+# executed. Shell-looking text here (install docs, code samples, prose containing
+# `;`/`|`/`$(...)`) is overwhelmingly benign, and the before_tool_call authorize
+# hook -- with external_result provenance -- still guards actual execution. So
+# command-injection findings on these surfaces are recorded but capped below HIGH:
+# they can never HIGH/BLOCK a tool return on their own.
+# (cf. 2026-09-08 Sanketa revenue-cron false positives: CI-001 firing on fetched
+# AI-revenue news content, which paged the owner and stalled the cron's outbound
+# card via the recover path.)
+_DATA_ONLY_SURFACES = frozenset({"tool-return", "tool-output", "memory-read"})
+# Below the HIGH threshold (0.70): capped findings land at MEDIUM at most.
+_CI_DATA_SCORE_CAP = 0.65
 
 
 class InboundGuard(JataayuEngine):
@@ -856,6 +876,12 @@ class InboundGuard(JataayuEngine):
             for vi, view in enumerate(views):
                 if pattern.search(view):
                     effective_score = min(base_score * multiplier, 1.0)
+                    if (
+                        threat_type == ThreatType.COMMAND_INJECTION
+                        and (surface or "").strip().lower() in _DATA_ONLY_SURFACES
+                    ):
+                        # Data, not execution: record the finding, don't escalate.
+                        effective_score = min(effective_score, _CI_DATA_SCORE_CAP)
                     tag = desc if vi == 0 else f"{desc} [normalized view]"
                     matched.append(tag)
                     threat_types.add(threat_type)

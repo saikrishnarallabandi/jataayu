@@ -3,6 +3,50 @@
 All notable changes to jataayu are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## 0.5.0 — Ingest security layer
+
+Implements `notes/prd-v0.5.0-ingest-security-layer.md` for the core library
+(per-project wiring lives in each consuming project; procedure in
+`notes/sop-ingest-security-layer.md`). New capability, no breaking change.
+
+- Three ingest surface profiles (§5.2): `sangraha-item` (×1.0, HIGH quarantines,
+  MEDIUM sanitize-and-pass), `arbitrage-feed` (×1.2, MEDIUM+HIGH quarantine),
+  `prahaar-news` (×1.1, HIGH quarantines, MEDIUM passes with stamp).
+- Verdict stamp (§5.3): `jataayu_screen_ingest()` returns the stamp dict
+  (`jataayu_verdict`, `jataayu_categories`, `jataayu_policy_version`,
+  `jataayu_surface`, `jataayu_screened_at`, `jataayu_quarantined`, plus
+  risk/sanitized/screening-error fields) to persist on the item.
+  `jataayu_make_verdict_stamp()` stamps an existing check result;
+  pattern-derived categories (e.g. `delimiter_injection` from PI-006) are
+  exposed alongside threat types.
+- Quarantine-from-reasoning (§2, §5.6): `jataayu_is_steering_eligible()` is
+  false for unstamped, screening-error, and quarantined items. On screening
+  failure the stamp is error-stamped and quarantined (fail-closed for
+  steering; non-steering consumers may still process the item).
+- `jataayu_sanitize_ingest()` for sanitize-and-pass surfaces.
+- Policy fingerprint (§5.5): `ingest_policy_version()` hashes the pattern
+  catalog, ingest profiles, and multipliers.
+- Receipt ledger (§5.4): every screening emits a metadata-only
+  `decision_receipt` (project, surface, verdict, stable item ID, categories,
+  policy version) via the decision sink; `append_ingest_receipt()` appends to
+  a ledger file for sink-less batch call sites. `jataayu.observability`
+  aggregates ingest receipts by project/surface/policy version.
+- CLI: `jataayu ingest --surface <ingest-surface>` (single item via stdin, or
+  `--input items.jsonl` batch with `--ledger`).
+- Unknown ingest surfaces raise instead of falling back to the default
+  profile. The generic `jataayu_check_inbound` behaviour is unchanged.
+- Per-source attribution (§6–§7): optional token-safe `source` on stamps,
+  receipts, CLI (`--source` / batch JSONL), and `observability.py` (`by_source`).
+- Concurrency-safe fleet ledger: `default_fleet_ledger_path()` (`JATAAYU_LEDGER_PATH`),
+  `fcntl.flock` locking on `append_ingest_receipt()`, `make_fleet_ledger_sink()`,
+  and CLI `--fleet-ledger`.
+- Silent-consumption audit (§7): `jataayu_filter_steering_items()` and
+  `jataayu_audit_steering_inputs()`, summarized under `steering_audits` in
+  `jataayu.observability`.
+- Calibration fixes in `jataayu/guards/inbound.py`: exclude `.` in `ENC-003`
+  lookbehind (prevents X/Twitter URLs firing as base64) and add trailing `\b`
+  to `CI-001` (prevents `"; executive"` prose false positives).
+
 ## 0.4.1 — Decision observability
 
 - Add correlated metadata-only native OpenClaw receipts and an offline report with separate revision/mode/traffic cohorts.

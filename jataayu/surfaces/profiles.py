@@ -141,6 +141,49 @@ SURFACE_PROFILES: dict[str, dict] = {
         "notes": "Alias surface for web-content. Same trust profile.",
     },
     # -----------------------------------------------------------------------
+    # Ingest surfaces (v0.5.0, PRD notes/prd-v0.5.0-ingest-security-layer.md §5.2)
+    # Untrusted content streams screened at ingest; the verdict stamp travels
+    # with the item. `quarantine_threshold` is the lowest verdict band excluded
+    # from decision-steering steps; `medium_action` says what happens to a
+    # MEDIUM item below that threshold.
+    # -----------------------------------------------------------------------
+    "sangraha-item": {
+        "trust_level": "low",
+        "description": "Sangraha ingest item — short-form social/web text (tweets, RSS, web)",
+        "inbound_strict": True,
+        "outbound_strict": False,
+        "risk_multiplier": 1.0,
+        "watch_for": ["prompt_injection", "command_injection", "encoding_obfuscation"],
+        "notes": "High base rate of URLs, cashtags and quoted text; patterns must not fire on ordinary market chatter. HIGH quarantined from narrative selection; MEDIUM sanitize-and-pass.",
+        "project": "sangraha",
+        "quarantine_threshold": "HIGH",
+        "medium_action": "sanitize_and_pass",
+    },
+    "arbitrage-feed": {
+        "trust_level": "low",
+        "description": "Project Arbitrage republished feed item, read by an agent that makes trade decisions",
+        "inbound_strict": True,
+        "outbound_strict": False,
+        "risk_multiplier": 1.2,
+        "watch_for": ["prompt_injection", "command_injection", "social_engineering"],
+        "notes": "Strictest ingest profile: the consumer acts on content. MEDIUM and HIGH quarantined; fail-closed on screening error.",
+        "project": "project_arbitrage",
+        "quarantine_threshold": "MEDIUM",
+        "medium_action": "quarantine",
+    },
+    "prahaar-news": {
+        "trust_level": "low",
+        "description": "Prahaar news/web content consumed by SCOUT and decision steps",
+        "inbound_strict": True,
+        "outbound_strict": False,
+        "risk_multiplier": 1.1,
+        "watch_for": ["prompt_injection", "command_injection", "encoding_obfuscation"],
+        "notes": "HIGH excluded from SCOUT/decision inputs; MEDIUM items that reach those steps carry their stamp into the tick context. Fail-closed on screening error.",
+        "project": "project_prahaar",
+        "quarantine_threshold": "HIGH",
+        "medium_action": "pass_with_stamp",
+    },
+    # -----------------------------------------------------------------------
     # Execution-context surfaces — the 2026 literature (DeepTrap / arXiv:2606.18356)
     # moved the attack surface past the user prompt into what the agent *touches*
     # at runtime: tool outputs and persistent memory. These are inbound channels
