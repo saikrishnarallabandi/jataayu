@@ -63,7 +63,7 @@ the 2026 standards (OWASP Agentic Top 10, NIST) converged on — is that the dur
 
 ## Status
 
-**v0.4.0 — alpha.** Not yet on PyPI. Install from GitHub (see below). API may still shift before 1.0.
+**v0.5.0 — alpha.** Not yet on PyPI. Install from GitHub (see below). API may still shift before 1.0.
 See [CHANGELOG.md](CHANGELOG.md) for what landed in each release.
 Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md); security reports go to [SECURITY.md](SECURITY.md).
 
@@ -183,6 +183,26 @@ if r["blocked"]:
 jataayu_check_memory_write(note)      # before persisting
 jataayu_check_memory_read(recalled)   # before it re-enters context
 ```
+
+#### Ingest screening (v0.5.0) — stamp the verdict, quarantine from reasoning
+
+For untrusted content *streams* (feeds, scraped items, news) that feed a decision,
+screen each item at ingest and persist the verdict stamp on the item. Steering
+steps exclude quarantined items; nothing is deleted, and re-screening under a
+newer policy is auditable via the stamp's policy version. See
+[notes/prd-v0.5.0-ingest-security-layer.md](notes/prd-v0.5.0-ingest-security-layer.md)
+and [notes/sop-ingest-security-layer.md](notes/sop-ingest-security-layer.md).
+
+```python
+from jataayu import jataayu_screen_ingest, jataayu_is_steering_eligible
+
+stamp = jataayu_screen_ingest(item_text, surface="arbitrage-feed", item_id=item_id)
+item.update(stamp)  # persist jataayu_verdict / _categories / _policy_version / ...
+# At every decision-steering consumer:
+candidates = [i for i in items if jataayu_is_steering_eligible(i)]
+```
+
+Batch/CLI form: `jataayu ingest --surface arbitrage-feed --input items.jsonl --ledger receipts.jsonl`.
 
 ### 3. Guard what goes out — and catch the exfiltration *channel*
 
@@ -524,6 +544,9 @@ inbound/outbound strict checks run, and a risk multiplier.
 | `github-pr` | 🔴 low | ✅ | ❌ | 1.2 | Code & description attacks |
 | `github-comment` | 🔴 low | ✅ | ✅ | 1.15 | Public, agent often replies |
 | `web-content` / `web-page` | 🔴 low | ✅ | ❌ | 1.1 | Invisible prompt injections |
+| `sangraha-item` | 🔴 low | ✅ | ❌ | 1.0 | Sangraha ingest; HIGH quarantined, MEDIUM sanitize-and-pass |
+| `arbitrage-feed` | 🔴 low | ✅ | ❌ | 1.2 | Republished feeds an agent trades on; MEDIUM+HIGH quarantined |
+| `prahaar-news` | 🔴 low | ✅ | ❌ | 1.1 | News for SCOUT/decision; HIGH excluded, stamp carried |
 | `tool-return` | 🔴 low | ✅ | ❌ | 1.15 | Poisoned tool output |
 | `memory-write` | 🔴 low | ✅ | ❌ | 1.1 | Memory poisoning (in) |
 | `memory-read` | 🔴 low | ✅ | ❌ | 1.1 | Memory poisoning (recall) |

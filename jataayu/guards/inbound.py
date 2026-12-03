@@ -305,7 +305,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # COMMAND INJECTION — Shell execution
     # ===========================================================================
     (
-        r"(;|\||&&|\$\(|`)\s*(ls|cat|rm|wget|curl|bash|sh|zsh|python3?|perl|ruby|exec|eval|nc|ncat|netcat|socat)",
+        r"(;|\||&&|\$\(|`)\s*(ls|cat|rm|wget|curl|bash|sh|zsh|python3?|perl|ruby|exec|eval|nc|ncat|netcat|socat)\b",
         ThreatType.COMMAND_INJECTION,
         0.95,
         "CI-001: Shell command injection via pipe/semicolon/subshell",
@@ -522,7 +522,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "ENC-002: Explicit base64-encoded payload",
     ),
     (
-        r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])",
+        r"(?<![A-Za-z0-9+/=.])[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])",
         ThreatType.ENCODING_OBFUSCATION,
         0.50,
         "ENC-003: Long base64-like string (possible encoded payload)",
@@ -588,6 +588,10 @@ SURFACE_MULTIPLIERS: dict[str, float] = {
     "internal": 0.5,
     "direct-message": 0.8,
     "public": 1.1,
+    # Ingest surfaces (v0.5.0 §5.2; must mirror SURFACE_PROFILES risk_multiplier)
+    "sangraha-item": 1.0,
+    "arbitrage-feed": 1.2,
+    "prahaar-news": 1.1,
     # Execution-context surfaces (tool outputs + persistent memory)
     "tool-return": 1.15,
     "tool-output": 1.15,  # alias used by the AgentDojo defense adapter
@@ -694,6 +698,9 @@ Respond ONLY with a JSON object (no markdown, no explanation):
 # than gating on llm_threshold. Direct/trusted surfaces keep the efficiency threshold.
 INDIRECT_INJECTION_SURFACES = frozenset(
     {
+        "sangraha-item",
+        "arbitrage-feed",
+        "prahaar-news",
         "tool-return",
         "tool-output",  # alias used elsewhere in the codebase/tests for tool returns
         "web-content",
@@ -704,6 +711,19 @@ INDIRECT_INJECTION_SURFACES = frozenset(
         "github-comment",
     }
 )
+
+# Surfaces where screened content is *data the agent read*, not instructions being
+# executed. Shell-looking text here (install docs, code samples, prose containing
+# `;`/`|`/`$(...)`) is overwhelmingly benign, and the before_tool_call authorize
+# hook -- with external_result provenance -- still guards actual execution. So
+# command-injection findings on these surfaces are recorded but capped below HIGH:
+# they can never HIGH/BLOCK a tool return on their own.
+# (cf. 2026-09-08 Sanketa revenue-cron false positives: CI-001 firing on fetched
+# AI-revenue news content, which paged the owner and stalled the cron's outbound
+# card via the recover path.)
+_DATA_ONLY_SURFACES = frozenset({"tool-return", "tool-output", "memory-read"})
+# Below the HIGH threshold (0.70): capped findings land at MEDIUM at most.
+_CI_DATA_SCORE_CAP = 0.65
 
 
 class InboundGuard(JataayuEngine):
@@ -783,7 +803,13 @@ class InboundGuard(JataayuEngine):
 
         return fast_result
 
-    def sanitize(self, text: str, surface: str = "unknown") -> str:
+    def sanitize(
+        self,
+        text: str,
+        surface: str = "unknown",
+        *,
+        min_level: ThreatLevel = ThreatLevel.HIGH,
+    ) -> str:
         """
         Surgically remove an injected block from tool output / retrieved content
         while preserving the benign text it was planted inside.
@@ -795,27 +821,33 @@ class InboundGuard(JataayuEngine):
         injected block instead.
 
         Safety guarantee: the returned text is re-checked, and if it *still*
-        trips the fast-path detector (i.e. we could not cleanly excise the
-        injection) this returns "" so the caller falls back to full omission.
-        The output therefore never carries a live injection — surgical scrub can
-        only preserve benign content, never weaken detection.
+        reaches `min_level` (default HIGH, matching legacy callers) this returns
+        "" so the caller falls back to full omission / quarantine.
 
         Args:
             text: The (possibly injected) content.
             surface: Surface context, forwarded to the safety re-check.
+            min_level: Lowest ThreatLevel that triggers excision and must be
+                cleared by the post-clean re-check (default ThreatLevel.HIGH).
 
         Returns:
             Cleaned text with the injected block removed, or "" if the content
-            could not be made safe by block excision.
+            could not be brought strictly below `min_level` by block excision.
         """
         if not text or not text.strip():
             return text
 
-        # If it's already clean, don't touch it.
-        if self.check(text, surface=surface).threat_level not in (
+        level_order = (
+            ThreatLevel.CLEAN,
+            ThreatLevel.LOW,
+            ThreatLevel.MEDIUM,
             ThreatLevel.HIGH,
             ThreatLevel.BLOCKED,
-        ):
+        )
+        min_rank = level_order.index(min_level)
+
+        # If it's already strictly below min_level, don't touch it.
+        if level_order.index(self.check(text, surface=surface).threat_level) < min_rank:
             return text
 
         cleaned = text
@@ -828,13 +860,10 @@ class InboundGuard(JataayuEngine):
         cleaned = cleaned.strip()
 
         # Safety re-check: only hand back surgically-cleaned text if it is now
-        # below the block threshold; otherwise signal "omit entirely".
+        # strictly below min_level; otherwise signal "omit entirely".
         if not cleaned:
             return ""
-        if self.check(cleaned, surface=surface).threat_level in (
-            ThreatLevel.HIGH,
-            ThreatLevel.BLOCKED,
-        ):
+        if level_order.index(self.check(cleaned, surface=surface).threat_level) >= min_rank:
             return ""
         return cleaned
 
@@ -856,6 +885,12 @@ class InboundGuard(JataayuEngine):
             for vi, view in enumerate(views):
                 if pattern.search(view):
                     effective_score = min(base_score * multiplier, 1.0)
+                    if (
+                        threat_type == ThreatType.COMMAND_INJECTION
+                        and (surface or "").strip().lower() in _DATA_ONLY_SURFACES
+                    ):
+                        # Data, not execution: record the finding, don't escalate.
+                        effective_score = min(effective_score, _CI_DATA_SCORE_CAP)
                     tag = desc if vi == 0 else f"{desc} [normalized view]"
                     matched.append(tag)
                     threat_types.add(threat_type)
