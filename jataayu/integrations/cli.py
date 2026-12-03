@@ -142,6 +142,26 @@ def cmd_check(args) -> int:
     return 0 if result.is_safe else 2
 
 
+def _paths_alias(path_a, path_b) -> bool:
+    """True if two paths refer to the same file (resolved path, symlink, or hard link)."""
+    import os
+    from pathlib import Path
+
+    pa = Path(path_a).expanduser()
+    pb = Path(path_b).expanduser()
+    try:
+        if pa.resolve() == pb.resolve():
+            return True
+    except OSError:
+        pass
+    try:
+        if pa.exists() and pb.exists() and os.path.samefile(pa, pb):
+            return True
+    except OSError:
+        pass
+    return False
+
+
 def cmd_ingest(args) -> int:
     """Screen item(s) at ingest and print verdict stamp(s) as JSON lines (v0.5.0 §5).
 
@@ -155,6 +175,7 @@ def cmd_ingest(args) -> int:
         append_ingest_receipt,
         default_fleet_ledger_path,
         jataayu_is_steering_eligible,
+        jataayu_make_verdict_stamp,
         jataayu_screen_ingest,
     )
 
@@ -168,6 +189,16 @@ def cmd_ingest(args) -> int:
         return stamp
 
     if args.input:
+        if args.output and _paths_alias(args.output, args.input):
+            print("Error: --output must not alias --input.", file=sys.stderr)
+            return 1
+        if args.output and ledger_target and _paths_alias(args.output, ledger_target):
+            print("Error: --output must not alias the ledger file.", file=sys.stderr)
+            return 1
+        if ledger_target and _paths_alias(args.input, ledger_target):
+            print("Error: --input must not alias the ledger file.", file=sys.stderr)
+            return 1
+
         any_quarantined = False
         out = open(args.output, "w", encoding="utf-8") if args.output else sys.stdout
         try:
@@ -179,19 +210,36 @@ def cmd_ingest(args) -> int:
                     row = json.loads(line)
                     item_id = row.get("id", row.get("item_id"))
                     source = row.get("source", args.source)
-                    content = row.get("content", row.get("text", ""))
-                    stamp = emit(
-                        jataayu_screen_ingest(
-                            content,
-                            surface=args.surface,
-                            project=args.project,
-                            item_id=item_id,
-                            source=source,
-                            emit_receipt=False,
-                        ),
-                        item_id,
-                        source,
-                    )
+                    if "content" in row:
+                        content = row["content"]
+                    elif "text" in row:
+                        content = row["text"]
+                    else:
+                        content = None
+                    if not isinstance(content, str):
+                        stamp = emit(
+                            jataayu_make_verdict_stamp(
+                                {},
+                                surface=args.surface,
+                                screening_error="ValueError",
+                                source=source,
+                            ),
+                            item_id,
+                            source,
+                        )
+                    else:
+                        stamp = emit(
+                            jataayu_screen_ingest(
+                                content,
+                                surface=args.surface,
+                                project=args.project,
+                                item_id=item_id,
+                                source=source,
+                                emit_receipt=False,
+                            ),
+                            item_id,
+                            source,
+                        )
                     any_quarantined = any_quarantined or not jataayu_is_steering_eligible(stamp)
                     out.write(json.dumps({"item_id": item_id, **stamp}) + "\n")
         finally:

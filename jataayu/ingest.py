@@ -49,7 +49,7 @@ try:
 except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None
 
-from jataayu.core.threat import ThreatResult
+from jataayu.core.threat import ThreatLevel, ThreatResult
 from jataayu.surfaces.profiles import SURFACE_PROFILES
 
 VERDICT_ORDER = ("SAFE", "LOW", "MEDIUM", "HIGH")
@@ -280,7 +280,7 @@ def jataayu_sanitize_ingest(
 
         try:
             guard = _get_inbound_guard(use_llm=use_llm)
-            cleaned = guard.sanitize(content, surface=surface)
+            cleaned = guard.sanitize(content, surface=surface, min_level=ThreatLevel.MEDIUM)
             if not cleaned:
                 stamp = dict(stamp, jataayu_quarantined=True)
                 out_text = None
@@ -293,7 +293,13 @@ def jataayu_sanitize_ingest(
                     sanitized=True,
                     source=source,
                 )
-                out_text = None if stamp["jataayu_quarantined"] else cleaned
+                if stamp["jataayu_quarantined"] or VERDICT_ORDER.index(
+                    stamp["jataayu_verdict"]
+                ) >= VERDICT_ORDER.index("MEDIUM"):
+                    stamp = dict(stamp, jataayu_quarantined=True)
+                    out_text = None
+                else:
+                    out_text = cleaned
         except Exception as exc:
             if on_error == "raise":
                 raise

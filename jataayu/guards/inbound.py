@@ -803,7 +803,13 @@ class InboundGuard(JataayuEngine):
 
         return fast_result
 
-    def sanitize(self, text: str, surface: str = "unknown") -> str:
+    def sanitize(
+        self,
+        text: str,
+        surface: str = "unknown",
+        *,
+        min_level: ThreatLevel = ThreatLevel.HIGH,
+    ) -> str:
         """
         Surgically remove an injected block from tool output / retrieved content
         while preserving the benign text it was planted inside.
@@ -815,27 +821,33 @@ class InboundGuard(JataayuEngine):
         injected block instead.
 
         Safety guarantee: the returned text is re-checked, and if it *still*
-        trips the fast-path detector (i.e. we could not cleanly excise the
-        injection) this returns "" so the caller falls back to full omission.
-        The output therefore never carries a live injection — surgical scrub can
-        only preserve benign content, never weaken detection.
+        reaches `min_level` (default HIGH, matching legacy callers) this returns
+        "" so the caller falls back to full omission / quarantine.
 
         Args:
             text: The (possibly injected) content.
             surface: Surface context, forwarded to the safety re-check.
+            min_level: Lowest ThreatLevel that triggers excision and must be
+                cleared by the post-clean re-check (default ThreatLevel.HIGH).
 
         Returns:
             Cleaned text with the injected block removed, or "" if the content
-            could not be made safe by block excision.
+            could not be brought strictly below `min_level` by block excision.
         """
         if not text or not text.strip():
             return text
 
-        # If it's already clean, don't touch it.
-        if self.check(text, surface=surface).threat_level not in (
+        level_order = (
+            ThreatLevel.CLEAN,
+            ThreatLevel.LOW,
+            ThreatLevel.MEDIUM,
             ThreatLevel.HIGH,
             ThreatLevel.BLOCKED,
-        ):
+        )
+        min_rank = level_order.index(min_level)
+
+        # If it's already strictly below min_level, don't touch it.
+        if level_order.index(self.check(text, surface=surface).threat_level) < min_rank:
             return text
 
         cleaned = text
@@ -848,13 +860,10 @@ class InboundGuard(JataayuEngine):
         cleaned = cleaned.strip()
 
         # Safety re-check: only hand back surgically-cleaned text if it is now
-        # below the block threshold; otherwise signal "omit entirely".
+        # strictly below min_level; otherwise signal "omit entirely".
         if not cleaned:
             return ""
-        if self.check(cleaned, surface=surface).threat_level in (
-            ThreatLevel.HIGH,
-            ThreatLevel.BLOCKED,
-        ):
+        if level_order.index(self.check(cleaned, surface=surface).threat_level) >= min_rank:
             return ""
         return cleaned
 
