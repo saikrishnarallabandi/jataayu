@@ -138,3 +138,66 @@ class TestStepsHash:
 
     def test_missing_path_does_not_raise(self, repo):
         assert R.steps_hash(["steps/absent.py"], repo).startswith("sha256:")
+
+    def test_a_non_string_step_does_not_raise(self, repo):
+        """Rows come back from JSON, but a caller can hand `build_row` Path objects."""
+        assert R.steps_hash([Path("steps/run.py")], repo) == R.steps_hash(["steps/run.py"], repo)
+
+
+class TestStepPathsAreUntrusted:
+    """A row is data: `RESULTS.jsonl` is written by backfill scripts, contributors and merges.
+
+    So a step path can be hostile or simply wrong, and neither may be allowed to make the hash read
+    a file outside the repo or make the leaderboard raise in CI.
+    """
+
+    def test_a_traversal_step_is_not_read(self, repo, tmp_path):
+        """The finding: `../secret` had its BYTES hashed, so the hash leaked content."""
+        secret = tmp_path.parent / "outside-the-repo.txt"
+        secret.write_text("v1\n")
+        rel = f"../{secret.name}"
+        before = R.steps_hash([rel], repo)
+        secret.write_text("COMPLETELY DIFFERENT\n")
+        assert R.steps_hash([rel], repo) == before, "out-of-root bytes still reach the hash"
+
+    def test_an_absolute_step_does_not_raise(self, repo):
+        """It used to raise ValueError from relative_to(), taking the leaderboard down with it."""
+        assert R.steps_hash(["/etc/hostname"], repo).startswith("sha256:")
+
+    def test_escape_detection_covers_absolute_and_dotdot(self, repo):
+        assert R.step_escapes_root("../x", repo)
+        assert R.step_escapes_root("/etc/hostname", repo)
+        assert R.step_escapes_root("steps/../../x", repo)
+        assert not R.step_escapes_root("steps/run.py", repo)
+        assert not R.step_escapes_root("steps/../steps/run.py", repo)
+
+    def test_an_out_of_root_step_makes_the_row_stale_and_says_so(self, repo):
+        row = _row(repo)
+        row["steps"] = ["../outside.txt"]
+        state, reason = R.status(row, repo)
+        assert state == "stale"
+        assert "outside the repo" in reason
+
+
+class TestRecordedWithoutStepsIsNotUnattributed:
+    """The finding: an empty `steps` list was enough to claim `unattributed`.
+
+    That filed an instrumentation bug alongside the 36 legacy files whose gap is expected — which
+    is precisely where nobody would look for it again.
+    """
+
+    def test_recorded_with_no_steps_is_stale_not_unattributed(self, repo):
+        row = _row(repo)
+        row["steps"] = []
+        state, reason = R.status(row, repo)
+        assert state == "stale"
+        assert state != R.UNATTRIBUTED
+        assert "recorded no steps" in reason
+
+    def test_unattributed_is_claimed_by_provenance_not_inferred(self, repo):
+        """A backfilled row is still `unattributed` — provenance is what decides, not emptiness."""
+        row = R.unattributed_row(
+            topic="effect-boundary", recipe="legacy", task="coverage", artifact="results/x.json"
+        )
+        assert row["steps"] == []
+        assert R.status(row, repo)[0] == R.UNATTRIBUTED
