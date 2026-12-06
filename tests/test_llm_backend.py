@@ -215,3 +215,141 @@ class TestOtherBackendsConstruct:
         b = LLMBackend(backend=backend)
         assert b.backend == backend
         assert b.base_url  # a default URL is resolved, no RuntimeError
+
+
+# ---------------------------------------------------------------------------
+# Backend-name normalization and validation
+#
+# Regression: the backend name was stored verbatim, but every consumer compares it
+# literally — _default_model, _default_url, the openai-compat branch in __init__, and
+# every branch of call(). So "Gateway" missed all of them simultaneously, and because
+# those lookups are dict.get with an ollama fallback, the miss did not raise: it
+# silently reconfigured a gateway-backed guard to http://localhost:11434 + llama3,
+# deferring the error to the first call() one network hop later.
+# ---------------------------------------------------------------------------
+
+
+class TestBackendNameNormalization:
+    @pytest.mark.parametrize(
+        "written", ["gateway", "Gateway", "GATEWAY", "  gateway", "gateway\t", " GateWay "]
+    )
+    def test_gateway_name_variants_resolve_to_gateway(self, written, monkeypatch):
+        monkeypatch.setenv("JATAAYU_GATEWAY_BASE_URL", "https://gw.example.com")
+        monkeypatch.setenv("JATAAYU_GATEWAY_TOKEN", "tok")
+        b = LLMBackend(backend=written)
+        assert b.backend == "gateway"
+        # The point of the bug: these are what silently reverted to the ollama defaults.
+        assert b.base_url == "https://gw.example.com"
+        assert b.model == "anthropic/claude-sonnet-5"
+
+    @pytest.mark.parametrize(
+        "written,canonical",
+        [
+            ("OpenAI", "openai"),
+            ("OPENAI", "openai"),
+            (" openai ", "openai"),
+            ("Anthropic", "anthropic"),
+            ("ANTHROPIC", "anthropic"),
+            ("Ollama", "ollama"),
+            (" OLLAMA ", "ollama"),
+        ],
+    )
+    def test_non_gateway_name_variants_resolve(self, written, canonical):
+        b = LLMBackend(backend=written)
+        assert b.backend == canonical
+        # Each backend must get ITS OWN default, not ollama's by fallthrough.
+        assert b.model == LLMBackend(backend=canonical).model
+        assert b.base_url == LLMBackend(backend=canonical).base_url
+
+    def test_env_sourced_name_is_normalized_too(self, monkeypatch):
+        # The env var is the path an operator actually configures; it must normalize
+        # identically to the constructor arg.
+        monkeypatch.setenv("JATAAYU_LLM_BACKEND", "Anthropic")
+        b = LLMBackend()
+        assert b.backend == "anthropic"
+        assert b.base_url == "https://api.anthropic.com"
+
+    def test_mixed_case_gateway_gets_v1_stripped(self, monkeypatch):
+        # The openai-compat branch is also a literal membership test, so an
+        # unnormalized name skipped /v1 stripping and produced /v1/v1/… → 404.
+        monkeypatch.setenv("JATAAYU_GATEWAY_BASE_URL", "https://gw.example.com/v1")
+        monkeypatch.setenv("JATAAYU_GATEWAY_TOKEN", "tok")
+        assert LLMBackend(backend="GATEWAY").base_url == "https://gw.example.com"
+
+    def test_mixed_case_openai_strips_v1_from_explicit_base_url(self):
+        assert LLMBackend(backend="OpenAI", base_url="https://x/v1").base_url == "https://x"
+
+    @pytest.mark.parametrize("bad", ["gatway", "openai-compat", "claude", "oLLaMA2", "gateway2"])
+    def test_unknown_backend_rejected_at_construction(self, bad):
+        # Must fail where the config is set. Previously __init__ accepted anything and
+        # quietly resolved the ollama defaults; only call() raised.
+        with pytest.raises(ValueError, match="Unknown backend"):
+            LLMBackend(backend=bad)
+
+    def test_unknown_backend_does_not_silently_become_ollama(self):
+        # The fail-open that made this more than a cosmetic bug: a typo'd backend must
+        # never end up pointing at localhost with the llama3 default.
+        try:
+            b = LLMBackend(backend="Gatway")
+        except ValueError:
+            return
+        raise AssertionError(
+            f"typo'd backend accepted: backend={b.backend!r} url={b.base_url!r} model={b.model!r}"
+        )
+
+    def test_backends_tuple_is_actually_enforced(self, monkeypatch):
+        # BACKENDS existed but no code path read it, which is why the typo survived.
+        monkeypatch.setenv("JATAAYU_GATEWAY_BASE_URL", "https://gw.example.com")
+        monkeypatch.setenv("JATAAYU_GATEWAY_TOKEN", "tok")
+        for name in LLMBackend.BACKENDS:
+            assert LLMBackend(backend=name).backend == name
+            assert LLMBackend(backend=name.upper()).backend == name
+        # Every name NOT in the tuple must be refused, including a near-miss of a real one.
+        for bad in ("gateway2", "openaix", "Gatewayx"):
+            assert bad.lower() not in LLMBackend.BACKENDS
+            with pytest.raises(ValueError):
+                LLMBackend(backend=bad)
+
+    @pytest.mark.parametrize("blank", ["", "   ", "\t", "\n"])
+    def test_blank_backend_falls_through_to_precedence_chain(self, blank, monkeypatch):
+        # A blank arg means "not configured": it must defer to the env var, and an
+        # empty and a whitespace-only value must behave identically. (Stripping before
+        # the falsy check is what makes "   " and "" agree.)
+        monkeypatch.setenv("JATAAYU_LLM_BACKEND", "Anthropic")
+        assert LLMBackend(backend=blank).backend == "anthropic"
+
+    @pytest.mark.parametrize("blank", ["", "   ", "\t"])
+    def test_blank_backend_and_blank_env_default_to_ollama(self, blank, monkeypatch):
+        monkeypatch.setenv("JATAAYU_LLM_BACKEND", blank)
+        b = LLMBackend(backend=blank)
+        assert b.backend == "ollama"
+        assert b.base_url == "http://localhost:11434"
+
+
+class TestBackendNameViaPublicConfig:
+    """The path an operator actually configures: PrivacyConfig.llm_backend.
+
+    OutboundGuard builds an LLMBackend from these fields, so the normalization must hold
+    through the public API, not just the constructor.
+    """
+
+    def test_mixed_case_backend_in_config_resolves(self):
+        from jataayu.guards.outbound import OutboundGuard, PrivacyConfig
+
+        g = OutboundGuard(config=PrivacyConfig(llm_backend="OpenAI", llm_url="https://y/v1"))
+        assert g.llm.backend == "openai"
+        # Would previously have been ollama with the /v1 left on.
+        assert g.llm.base_url == "https://y"
+
+    def test_unset_backend_in_config_still_defaults(self):
+        from jataayu.guards.outbound import OutboundGuard, PrivacyConfig
+
+        # llm_backend is Optional[str]=None; setting only a URL must not raise.
+        g = OutboundGuard(config=PrivacyConfig(llm_url="https://x/v1"))
+        assert g.llm.backend == "ollama"
+
+    def test_typo_in_config_is_rejected_not_redirected(self):
+        from jataayu.guards.outbound import OutboundGuard, PrivacyConfig
+
+        with pytest.raises(ValueError, match="Unknown backend"):
+            OutboundGuard(config=PrivacyConfig(llm_backend="gatway", llm_url="https://x"))
