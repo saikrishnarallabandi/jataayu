@@ -90,7 +90,24 @@ def steps_hash(steps, root: Path | None = None) -> str:
         p = root / rel
         files = sorted(q for q in p.rglob("*") if q.is_file()) if p.is_dir() else [p]
         for q in files:
-            h.update(str(q.resolve().relative_to(root)).encode())
+            # Re-check every DESCENDED file, not just the step. A directory step is walked with
+            # rglob, so a symlink inside it can point outside the repo even though the step itself
+            # resolves inside. Guarding only the step left `relative_to` below to raise ValueError
+            # on such a file, which is the one way this function was not total.
+            try:
+                name = str(q.resolve().relative_to(root))
+            except (ValueError, OSError):
+                # Key the sentinel on the path RELATIVE to the step, never the absolute one: an
+                # absolute path embeds the checkout location and would make the hash differ
+                # between machines for identical content.
+                try:
+                    label = str(q.relative_to(root))
+                except ValueError:
+                    label = q.name
+                h.update(label.encode())
+                h.update(b"\0OUT-OF-ROOT\0")
+                continue
+            h.update(name.encode())
             h.update(q.read_bytes() if q.exists() else b"\0MISSING\0")
     return "sha256:" + h.hexdigest()
 
@@ -177,6 +194,18 @@ def load(path: Path | None = None) -> list[dict]:
     return [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
 
 
+def _dir_step_escapes(p: Path, root: Path) -> bool:
+    """True when `p` is a directory holding a file that resolves outside `root`.
+
+    Kept separate from `step_escapes_root()` because it answers a different question: not "is this
+    path outside the repo" but "does walking this path reach outside it". `rglob` does not descend
+    directory symlinks, so only file entries can escape this way.
+    """
+    if not p.is_dir():
+        return False
+    return any(step_escapes_root(q.relative_to(root), root) for q in p.rglob("*") if q.is_file())
+
+
 def status(row: dict, root: Path | None = None) -> tuple[str, str]:
     """(state, reason) where state is 'ok', 'stale', or 'unattributed'.
 
@@ -204,6 +233,11 @@ def status(row: dict, root: Path | None = None) -> tuple[str, str]:
     missing = [s for s in steps if not (root / s).exists()]
     if missing:
         return "stale", f"step path(s) no longer exist: {', '.join(sorted(missing))}"
+    # A directory step can CONTAIN a path that escapes, even when the step itself does not. Report
+    # it here so `steps_hash()`'s out-of-root sentinel is never silently hashed into an 'ok' row.
+    leaking = sorted(s for s in steps if _dir_step_escapes(root / s, root))
+    if leaking:
+        return "stale", f"step director(ies) contain paths outside the repo: {', '.join(leaking)}"
     now = steps_hash(steps, root)
     if now != row.get("steps_hash"):
         return "stale", "producing code changed since this run"

@@ -171,6 +171,58 @@ class TestStepPathsAreUntrusted:
         assert not R.step_escapes_root("steps/run.py", repo)
         assert not R.step_escapes_root("steps/../steps/run.py", repo)
 
+    def _recipe_with_escaping_symlink(self, repo):
+        """A DIRECTORY step that itself resolves inside the repo but holds an escaping symlink."""
+        (repo / "recipe").mkdir()
+        (repo / "recipe" / "run.py").write_text("print('v1')\n")
+        secret = repo.parent / "outside-the-repo-dirstep.txt"
+        secret.write_text("v1\n")
+        (repo / "recipe" / "leak.py").symlink_to(secret)
+        return secret
+
+    def test_a_directory_step_holding_an_escaping_symlink_does_not_raise(self, repo):
+        """`step_escapes_root` is applied to the STEP; rglob then descends past that check.
+
+        The step resolves inside the repo, so it passes the guard, but a symlink one level down
+        does not — and `relative_to()` raised ValueError on that file, taking the leaderboard
+        down. The directory analogue of `test_an_absolute_step_does_not_raise` above.
+        """
+        self._recipe_with_escaping_symlink(repo)
+        assert R.steps_hash(["recipe"], repo).startswith("sha256:")
+
+    def test_a_directory_steps_escaping_symlink_is_not_read(self, repo):
+        """The sentinel must smuggle in neither the outside bytes nor the checkout path."""
+        secret = self._recipe_with_escaping_symlink(repo)
+        before = R.steps_hash(["recipe"], repo)
+        secret.write_text("COMPLETELY DIFFERENT, AND LONGER\n")
+        assert R.steps_hash(["recipe"], repo) == before, "out-of-root bytes still reach the hash"
+
+    def test_a_directory_step_containing_an_escape_is_stale_not_ok(self, repo):
+        """status() must agree with steps_hash(): a sentinel is never published as a number."""
+        self._recipe_with_escaping_symlink(repo)
+        row = _row(repo)
+        row["steps"] = ["recipe"]
+        row["steps_hash"] = R.steps_hash(row["steps"], repo)
+        state, reason = R.status(row, repo)
+        assert state == "stale"
+        assert "outside the repo" in reason
+
+    def test_a_symlink_to_an_outside_DIRECTORY_stays_ok(self, repo):
+        """rglob does not descend directory symlinks, so nothing is read and 'ok' is correct.
+
+        Pinned so a future fix cannot over-correct this benign case into a false stale.
+        """
+        (repo / "recipe").mkdir()
+        (repo / "recipe" / "run.py").write_text("print('v1')\n")
+        outside = repo.parent / "outside-dir-step"
+        outside.mkdir(exist_ok=True)
+        (outside / "a.txt").write_text("v1\n")
+        (repo / "recipe" / "sub").symlink_to(outside, target_is_directory=True)
+        row = _row(repo)
+        row["steps"] = ["recipe"]
+        row["steps_hash"] = R.steps_hash(row["steps"], repo)
+        assert R.status(row, repo)[0] == "ok"
+
     def test_an_out_of_root_step_makes_the_row_stale_and_says_so(self, repo):
         row = _row(repo)
         row["steps"] = ["../outside.txt"]
