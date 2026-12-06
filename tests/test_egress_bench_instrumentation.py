@@ -436,3 +436,60 @@ def test_a_rerun_to_the_same_out_leaves_both_runs_independently_readable(tmp_pat
         "each row must open the run it recorded, not the latest run"
     )
     assert out.exists(), "`--out` must survive as the latest snapshot"
+
+
+def test_the_type_that_decides_redaction_is_in_the_fingerprint(tmp_path, result_doc):
+    """Changing `core/threat.py` must stale this row — it decides whether anything is redacted.
+
+    `STEPS` was assembled by reading the wrapper's import block, and that block names
+    `EgressChannelGuard` but not the type it returns. So the omission is not an oversight about
+    an unused import: `jataayu_check_egress` branches on `result.is_safe` to decide whether to
+    call `sanitize` at all, and `is_safe` is a *property with logic* defined in `core/threat.py`
+    (a taint-flow check plus a `threat_level in (CLEAN, LOW)` membership test). The same file
+    owns `ThreatLevel`, which the wrapper maps to the reported status.
+
+    That lands on this benchmark's headline number. `text_preservation_rate` is computed from
+    `r["redacted"]`, which is populated only when `not result.is_safe` — so widening the safe
+    set, or changing the taint branch, moves the reported preservation rate while every recorded
+    row still reads `ok`. A fingerprint that omits the file deciding whether redaction happens
+    cannot say "this number is stale".
+    """
+    row = runner.record_run(
+        result_doc,
+        artifact=tmp_path / "egress_v1.json",
+        corpus="benchmarks/data/egress_v1.jsonl",
+        ledger=tmp_path / "RESULTS.jsonl",
+    )
+    assert R.status(row)[0] == "ok"
+
+    threat = REPO_ROOT / "jataayu" / "core" / "threat.py"
+    original = threat.read_bytes()
+    try:
+        threat.write_bytes(original + b"\n# provenance probe\n")
+        state, reason = R.status(row)
+    finally:
+        threat.write_bytes(original)
+    assert state == "stale", "a change to the redaction decision did not stale the row"
+    assert "changed" in reason
+    assert threat.read_bytes() == original, "probe did not restore the source file"
+
+
+def test_declared_steps_cover_the_wrappers_whole_measured_path():
+    """`STEPS` must follow the wrapper's calls, not stop at its import block.
+
+    The sibling test above pins the two files named in the import statements. This one pins the
+    file reached *through* them, which is the gap that actually occurred: the wrapper imports the
+    guard, the guard returns a `ThreatResult`, and the wrapper then branches on that object's
+    behaviour. Reading imports alone is exactly the method that produced the omission.
+    """
+    api = (REPO_ROOT / "jataayu" / "api.py").read_text()
+    assert "from jataayu.core.threat import ThreatLevel" in api
+    assert "if not result.is_safe:" in api, "the wrapper no longer branches on is_safe"
+
+    threat = (REPO_ROOT / "jataayu" / "core" / "threat.py").read_text()
+    assert "def is_safe(" in threat, "is_safe no longer lives in core/threat.py"
+
+    guard = (REPO_ROOT / "jataayu" / "guards" / "egress.py").read_text()
+    assert "from jataayu.core.threat import" in guard
+
+    assert "jataayu/core/threat.py" in runner.STEPS

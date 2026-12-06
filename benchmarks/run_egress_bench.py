@@ -62,18 +62,31 @@ CHANNELS = ("data-url", "image", "relay")
 #: The paths whose content DEFINES this run, relative to the repo root. Changing any of them
 #: changes what the benchmark measures, so a row recorded before such a change must read stale.
 #:
-#: These are the runner's own imports, read off the import statements rather than guessed:
-#: `jataayu_check_egress` is the measured call, and it is a thin wrapper in `jataayu/api.py`
-#: that constructs `EgressChannelGuard` and maps its threat level to a status — so both the
-#: wrapper (which owns the status mapping and the sanitize call) and `jataayu/guards/egress.py`
-#: (which makes the decision) determine every number here. `bench_latency.py` computes every
-#: reported statistic. The corpus is appended by `record_run` as a path rather than listed here,
-#: so a non-default `--data` is recorded as the step it actually was.
+#: These are the files the measured call actually depends on, traced through the wrapper's calls
+#: rather than stopping at its import block: `jataayu_check_egress` is the measured call, and it
+#: is a thin wrapper in `jataayu/api.py` that constructs `EgressChannelGuard` and maps its threat
+#: level to a status — so both the wrapper (which owns the status mapping and the sanitize call)
+#: and `jataayu/guards/egress.py` (which makes the decision) determine every number here.
+#: `bench_latency.py` computes every reported statistic. The corpus is appended by `record_run`
+#: as a path rather than listed here, so a non-default `--data` is recorded as the step it
+#: actually was.
+#:
+#: `jataayu/core/threat.py` is here because reading the import block alone is what left it out.
+#: The wrapper imports `EgressChannelGuard`, not the `ThreatResult` it returns — yet the wrapper
+#: branches on `result.is_safe` to decide whether to call `sanitize` at all, and `is_safe` is a
+#: property *with logic* defined in that file (a taint-flow check plus a
+#: `threat_level in (CLEAN, LOW)` membership test). The same file owns the `ThreatLevel` the
+#: wrapper maps to the reported status. That lands on this benchmark's headline number:
+#: `text_preservation_rate` is computed from `redacted`, which is populated only when
+#: `not result.is_safe`, so widening the safe set moves the reported rate while every recorded
+#: row still reads `ok`. A fingerprint that omits the file deciding whether redaction happens
+#: cannot say "this number is stale".
 STEPS = (
     "benchmarks/run_egress_bench.py",
     "benchmarks/bench_latency.py",
     "jataayu/api.py",
     "jataayu/guards/egress.py",
+    "jataayu/core/threat.py",
 )
 
 
