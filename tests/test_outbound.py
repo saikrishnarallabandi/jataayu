@@ -239,3 +239,58 @@ class TestInternalContextDenylist:
             "OpenAI shipped a platform update; here is why it matters.", surface="group-chat"
         )
         assert not r.blocked
+
+
+class TestPathRedactionKeepsNoAccountName:
+    """`_basename_only` keeps a leaked path's last segment so the sentence stays useful.
+
+    A path that is only a home directory has no filename, and its last segment is the account
+    name — so the keep-the-leaf rule, applied there, publishes exactly what the rule suppresses.
+    These lock the exception without loosening the documented behaviour elsewhere.
+    """
+
+    # Bare home directories. The redacted text must not contain the account name.
+    HOME_ROOTS = [
+        ("/home/alice", "alice"),
+        ("/home/alice/", "alice"),
+        ("/home2/bob", "bob"),
+        ("/home2/bob/", "bob"),
+        ("/home/sai_krishna/", "sai_krishna"),
+        ("/home/Alice", "Alice"),
+    ]
+
+    @pytest.mark.parametrize("path,account", HOME_ROOTS)
+    def test_home_root_does_not_emit_account_name(self, guard, path, account):
+        redacted = guard.sanitize(f"My workspace is {path} on this box", surface="github-comment")
+        assert account not in redacted, redacted
+        assert "[local path]" in redacted, redacted
+
+    @pytest.mark.parametrize("path,account", HOME_ROOTS)
+    def test_home_root_account_name_absent_from_recovered_wire_text(self, guard, path, account):
+        """`recover()` is what actually reaches the wire; assert on that text too."""
+        rec = guard.recover(f"Logs are under {path}", surface="github-comment")
+        assert account not in rec.text, rec.text
+
+    # The documented contract: a path WITH a filename still collapses to that filename.
+    @pytest.mark.parametrize(
+        "path,leaf",
+        [
+            ("/home/alice/projects/example/guards/outbound.py", "outbound.py"),
+            ("/home/alice/projects/x/notes.txt", "notes.txt"),
+            ("/home/user/.config/jataayu/policy.yaml", "policy.yaml"),
+            ("/home2/bob/logs/out.log", "out.log"),
+            ("/home/alice/projects/", "projects"),
+        ],
+    )
+    def test_deeper_path_still_redacts_to_its_leaf(self, guard, path, leaf):
+        redacted = guard.sanitize(f"See {path} for details", surface="github-comment")
+        assert leaf in redacted, redacted
+        assert path not in redacted, redacted
+
+    def test_deeper_path_does_not_leak_the_account_name(self, guard):
+        """The directory tree, including the account name, is still dropped."""
+        redacted = guard.sanitize(
+            "See /home/alice/projects/x/notes.txt for details", surface="github-comment"
+        )
+        assert "alice" not in redacted, redacted
+        assert "notes.txt" in redacted, redacted
