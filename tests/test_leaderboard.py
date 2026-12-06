@@ -143,6 +143,77 @@ class TestUnattributedRows:
         assert "benchmarks/results/legacy.json" in L.render([row], repo)
 
 
+class TestArtifactPathsAreUntrustedToo:
+    """`artifact` comes out of `RESULTS.jsonl` exactly like `steps`, but it was the one
+    field turned into a live link for a reader without being checked on either count
+    `steps` is checked on.
+
+    The serious case is a row whose `status()` is `ok`: steps verified clean, so the
+    metric is published as CURRENT, next to a link that 404s or points outside the repo.
+    The module's rule is that untrustworthy backing costs a row its numbers rather than
+    showing them with a caveat — and that rule was bypassed via `artifact`.
+    """
+
+    ESCAPING = ["../../../etc/passwd", "/etc/passwd", "steps/../../outside.json"]
+
+    @pytest.mark.parametrize("artifact", ESCAPING)
+    def test_a_path_escaping_the_repo_is_never_a_link(self, repo, artifact):
+        row = _row(repo, artifact=artifact)
+        table = L.render([row], repo)
+        assert "[result](" not in table
+        assert L.ARTIFACT_OUTSIDE_REPO in table
+
+    @pytest.mark.parametrize("artifact", ESCAPING)
+    def test_it_agrees_with_step_escapes_root(self, repo, artifact):
+        """One decision point: the helper that exists so consumers cannot disagree."""
+        assert R.step_escapes_root(artifact, repo) is True
+
+    def test_a_missing_in_repo_path_is_not_a_link(self, repo):
+        """The Phase 2 case. Moving training/injection_adapter/ into recipes/ turns 11
+        live rows' artifacts into 404s; none of them changes state, so nothing notices."""
+        row = _row(repo, artifact="recipes/prompt-injection/ckpt-300-leaderboard.json")
+        table = L.render([row], repo)
+        assert "[result](" not in table
+        assert L.ARTIFACT_MISSING in table
+
+    def test_the_path_is_still_named_so_the_row_stays_diagnosable(self, repo):
+        """Dropping the path would make the row un-debuggable — worse than an ugly cell."""
+        row = _row(repo, artifact="recipes/prompt-injection/ckpt-300-leaderboard.json")
+        assert "recipes/prompt-injection/ckpt-300-leaderboard.json" in L.render([row], repo)
+
+    def test_an_existing_path_still_links(self, repo):
+        """The regression guard: the fix must not withhold every artifact."""
+        (repo / "out.json").write_text("{}\n")
+        row = _row(repo, artifact="out.json")
+        assert "[result](out.json)" in L.render([row], repo)
+
+    def test_a_current_rows_metric_is_unaffected(self, repo):
+        """Only the link is withheld. The steps are clean, so the number is still current
+        — withholding it would be the opposite error."""
+        row = _row(repo, artifact="/etc/passwd", metrics={"recall": 0.828})
+        assert "0.828" in L.render([row], repo)
+
+    def test_an_unattributed_row_is_checked_too(self, repo):
+        """Both branches of the cell went through the same unchecked link."""
+        row = R.unattributed_row(topic="t", recipe="legacy", task="x", artifact="/etc/passwd")
+        table = L.render([row], repo)
+        assert "[result](" not in table
+        assert L.ARTIFACT_OUTSIDE_REPO in table
+
+    def test_a_row_with_no_artifact_renders_unchanged(self, repo):
+        row = _row(repo, artifact=None)
+        table = L.render([row], repo)
+        assert "artifact missing" not in table
+        assert "0.828" in table
+
+    def test_a_pipe_in_a_rejected_path_cannot_split_the_row(self, repo):
+        """The rejected path is now rendered as cell TEXT, so it needs the same escaping
+        every other text cell gets."""
+        row = _row(repo, artifact="/etc/pa|sswd")
+        line = _body_row(L.render([row], repo))
+        assert _unescaped_pipes(line) == len(L.COLUMNS) + 1
+
+
 class TestSummaryLine:
     def test_counts_each_state(self, repo):
         current = _row(repo, task="current")

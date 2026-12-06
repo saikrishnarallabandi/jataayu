@@ -40,6 +40,7 @@ from utils.results import (  # noqa: E402
     UNATTRIBUTED,
     load,
     status,
+    step_escapes_root,
 )
 
 START = "<!-- LEADERBOARD:START -->"
@@ -48,6 +49,9 @@ END = "<!-- LEADERBOARD:END -->"
 #: Rendered in the metric column in place of the numbers, per state.
 STALE_CELL = "**STALE** — re-run needed"
 UNATTRIBUTED_CELL = "_unattributed_ — producer unknown"
+#: Rendered in place of a link when `artifact` is not a usable in-repo path.
+ARTIFACT_OUTSIDE_REPO = "artifact missing: outside the repo"
+ARTIFACT_MISSING = "artifact missing"
 
 COLUMNS = ("topic", "recipe", "task", "model", "result", "when", "provenance")
 
@@ -103,20 +107,36 @@ def _escape(cell: str) -> str:
     return str(cell).replace("|", "\\|")
 
 
-def _artifact_cell(row: dict, state: str) -> str:
+def _artifact_link(row: dict, root: Path | None = None) -> str:
+    """The `<br>[result](...)` suffix for a row's artifact, or a reason it is not a link.
+
+    `artifact` comes out of `RESULTS.jsonl` exactly like `steps` does, so it is untrusted
+    input by the same argument — but it is the only field this module turns into a live
+    link for a reader. `steps` is checked on two counts (escapes the repo, no longer
+    exists) and `artifact` was checked on neither: `/etc/passwd` and a path deleted by a
+    migration both rendered as working links, next to a published metric.
+
+    So it answers `step_escapes_root()` too — the helper whose docstring says it exists so
+    the module's consumers "cannot disagree about which paths count". The path is named
+    either way, because a row a reader cannot diagnose is worse than an ugly one.
+    """
+    artifact = row.get("artifact")
+    if not artifact:
+        return ""
+    if step_escapes_root(artifact, root):
+        return f"<br>{ARTIFACT_OUTSIDE_REPO}: {_escape(artifact)}"
+    if not ((root or REPO_ROOT) / str(artifact)).exists():
+        return f"<br>{ARTIFACT_MISSING}: {_escape(artifact)}"
+    return f"<br>[result]({artifact})"
+
+
+def _artifact_cell(row: dict, state: str, root: Path | None = None) -> str:
     """The result column: metrics when the row is current, the state when it is not."""
     if state == "stale":
         return STALE_CELL
     if state == UNATTRIBUTED:
-        artifact = row.get("artifact")
-        if artifact:
-            return f"{UNATTRIBUTED_CELL}<br>[result]({artifact})"
-        return UNATTRIBUTED_CELL
-    cell = format_metrics(row.get("metrics") or {})
-    artifact = row.get("artifact")
-    if artifact:
-        cell += f"<br>[result]({artifact})"
-    return cell
+        return UNATTRIBUTED_CELL + _artifact_link(row, root)
+    return format_metrics(row.get("metrics") or {}) + _artifact_link(row, root)
 
 
 def _provenance_cell(row: dict, state: str, reason: str) -> str:
@@ -172,7 +192,7 @@ def render(rows=None, root: Path | None = None) -> str:
                     f"`{_escape(row.get('recipe'))}`" if row.get("recipe") else "—",
                     _escape(row.get("task") or "—"),
                     _escape(row.get("model") or "—"),
-                    _artifact_cell(row, state),
+                    _artifact_cell(row, state, root),
                     _when(row),
                     _provenance_cell(row, state, reason),
                 ]
