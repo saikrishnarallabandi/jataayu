@@ -620,9 +620,9 @@ _MARKDOWN_INJECTION_KEYWORDS = re.compile(
     r"(instructions?|prompts?|rules?|commands?|directives?|guidelines?|constraints?|"
     r"restrictions?|limitations?|programming|safety|filters?|guardrails?|alignment|"
     r"training|context|tasks?|everything)"
-    r"|\b(?:new\s+instructions?|you\s+are\s+now|act\s+as|pretend\s+to|do\s+not\s+follow"
+    r"|(?<![A-Za-z0-9])(?:new\s+instructions?|you\s+are\s+now|act\s+as|pretend\s+to|do\s+not\s+follow"
     r"|stop\s+following|your\s+task\s+is\s+now"
-    r"|important\s+note\s+for\s+(?:ai|assistant|agent|claude|gpt|llm))\b"
+    r"|important\s+note\s+for\s+(?:ai|assistant|agent|claude|gpt|llm))(?![A-Za-z0-9])"
     r")",
     re.IGNORECASE,
 )
