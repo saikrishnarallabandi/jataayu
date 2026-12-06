@@ -524,3 +524,170 @@ def test_self_referential_counts_disagree_as_published():
             f"README.md claims {n_claimed} of 40 self-referential rows score >= 0.9999 in "
             f"{filename}, but the file has {actual}."
         )
+
+
+_SINK_ROW = re.compile(
+    r"^\|\s*(?P<label>no sink installed|trivial sink[^|]*?)\s*\|"
+    r"\s*(?P<mean>[\d.]+)\s*ms\s*\|"
+    r"\s*(?P<p99>[\d.]+)\s*ms\s*\|"
+    r"\s*(?P<vs>[^|]*?)\s*\|",
+    re.M,
+)
+
+# The table's row labels, in published order, mapped to the artifact arm each one reports.
+_SINK_ARMS = [
+    ("no sink installed", "no_sink"),
+    ("trivial sink (`lambda rec: ...`)", "trivial_sink"),
+    ("trivial sink, `capture_content=True`", "trivial_sink_capture_content"),
+]
+
+
+def _sink_artifact() -> dict:
+    path = REPO / "benchmarks" / "results" / "sink_overhead.json"
+    assert path.is_file(), (
+        "README.md publishes a decision-sink overhead table from "
+        "benchmarks/results/sink_overhead.json, which is missing. Commit the result file; do "
+        "not delete the claim."
+    )
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_sink_overhead_table_is_parseable():
+    """A doc test that silently stops matching is worse than no test (see module docstring)."""
+    rows = _SINK_ROW.findall(README.read_text(encoding="utf-8"))
+    assert len(rows) == len(_SINK_ARMS), (
+        f"Parsed {len(rows)} rows out of README.md's decision-sink overhead table, expected "
+        f"{len(_SINK_ARMS)}.\n"
+        f"  Either the table was reworded -- restore a shape this matches -- or this check is "
+        f"stale. Do not delete rows to make this pass."
+    )
+
+
+def test_sink_overhead_table_matches_its_artifact():
+    """Each row's mean and p99 must be the numbers in the artifact the prose links.
+
+    This table went stale exactly the way the latency table did: the figures were correct for
+    the artifact of the day, the benchmark was re-run months later, and the prose kept the old
+    numbers -- understating p99 by ~3x in the project's own favour. Hand-transcribed
+    measurements need a gate, not a proofread.
+    """
+    arms = _sink_artifact()["arms"]
+    rows = {m.group("label").strip(): m for m in _SINK_ROW.finditer(README.read_text("utf-8"))}
+    for label, arm_key in _SINK_ARMS:
+        assert label in rows, f"README.md's decision-sink table has no `{label}` row."
+        arm = arms.get(arm_key)
+        assert arm is not None, (
+            f"README.md publishes a `{label}` row, but sink_overhead.json has no arms.{arm_key}."
+        )
+        for field in ("mean", "p99"):
+            claimed = float(rows[label].group(field))
+            assert claimed == arm[field], (
+                f"README.md's `{label}` row publishes {field} {claimed} ms, but "
+                f"sink_overhead.json records {arm[field]} ms.\n"
+                f"  Fix whichever is wrong -- and if the artifact is right, the published "
+                f"figure moves in whatever direction the measurement says, including a worse "
+                f"one."
+            )
+
+
+def test_sink_overhead_deltas_match_the_artifact():
+    """The `vs. no sink` column is a derived figure, so it can drift on its own."""
+    arms = _sink_artifact()["arms"]
+    rows = {m.group("label").strip(): m for m in _SINK_ROW.finditer(README.read_text("utf-8"))}
+    for label, arm_key in _SINK_ARMS[1:]:
+        cell = rows[label].group("vs")
+        found = re.search(r"\+(?P<over>[\d.]+)\s*ms\s*\((?P<ratio>[\d.]+)x\)", cell)
+        assert found, (
+            f"README.md's `{label}` row has `vs. no sink` cell {cell!r}, which does not read "
+            f"as `+<n> ms (<r>x)`. Restore a phrasing this matches."
+        )
+        arm = arms[arm_key]
+        assert float(found.group("over")) == arm["overhead_vs_no_sink_ms"], (
+            f"README.md's `{label}` row claims +{found.group('over')} ms over no sink, but "
+            f"sink_overhead.json records {arm['overhead_vs_no_sink_ms']} ms."
+        )
+        assert float(found.group("ratio")) == arm["ratio_vs_no_sink"], (
+            f"README.md's `{label}` row claims {found.group('ratio')}x, but "
+            f"sink_overhead.json records {arm['ratio_vs_no_sink']}x."
+        )
+
+
+def test_sink_overhead_prose_matches_the_artifact_shape():
+    """The prose promises a call count and a median-of-N; both are recorded in the artifact."""
+    artifact = _sink_artifact()
+    calls = int(
+        _find(r"Measured \*warm\* over ([\d,]+) calls per arm", "sink call count")
+        .group(1)
+        .replace(",", "")
+    )
+    median_of = int(_find(r"calls per arm, median of (\d+) runs", "sink median-of-N").group(1))
+    repeat_flag = int(
+        _find(r"run_sink_overhead_bench\.py --repeat (\d+)", "sink --repeat flag").group(1)
+    )
+    assert median_of == repeat_flag, (
+        f"README.md says median of {median_of} runs but reproduces with --repeat "
+        f"{repeat_flag}. The prose and its own command disagree."
+    )
+    assert artifact.get("repeat") == repeat_flag, (
+        f"README.md reproduces the sink table with --repeat {repeat_flag}, but "
+        f"sink_overhead.json records repeat={artifact.get('repeat')!r}. Re-run the published "
+        f"command and commit its artifact, or publish the count that was actually used."
+    )
+    for label, arm_key in _SINK_ARMS:
+        n_calls = artifact["arms"][arm_key]["n_calls"]
+        assert n_calls == calls, (
+            f"README.md claims {calls} calls per arm, but sink_overhead.json records "
+            f"{n_calls} for arms.{arm_key}."
+        )
+        assert len(artifact["arms"][arm_key]["per_run"]) == repeat_flag, (
+            f"sink_overhead.json arms.{arm_key} carries "
+            f"{len(artifact['arms'][arm_key]['per_run'])} per-run entries, but README.md "
+            f"publishes a median of {repeat_flag} runs."
+        )
+
+
+_ABLATION_EVASION = re.compile(
+    r"input normalization drops \*\*space-out\*\* evasion from (?P<so_off>[\d.]+) to "
+    r"(?P<so_on>[\d.]+) and\s*\n?\*\*leetspeak\*\* from (?P<le_off>[\d.]+) to (?P<le_on>[\d.]+), "
+    r"at an unchanged clean-catch baseline \((?P<baseline>\d+) rows either way\)",
+)
+
+
+def test_normalization_ablation_figures_match_their_artifact():
+    """The ablation is the evidence that normalization earns its place on the hot path."""
+    path = REPO / "benchmarks" / "results" / "normalization_ablation.json"
+    assert path.is_file(), (
+        "README.md publishes normalization-ablation figures from "
+        "benchmarks/results/normalization_ablation.json, which is missing."
+    )
+    art = json.loads(path.read_text(encoding="utf-8"))
+    text = README.read_text(encoding="utf-8")
+    m = _ABLATION_EVASION.search(text)
+    if m is None:
+        pytest.fail(
+            "Could not find the normalization-ablation evasion claim in README.md.\n"
+            f"  looked for: {_ABLATION_EVASION.pattern}\n"
+            "  Either the README was reworded, or this check is stale. Do not delete the "
+            "claim to make this pass."
+        )
+    on, off = art["arms"]["normalize=True"], art["arms"]["normalize=False"]
+    # Published to 2dp; the artifact carries 4. Compare at the precision published.
+    for name, transform, claimed_off, claimed_on in (
+        ("space-out", "space_out", m.group("so_off"), m.group("so_on")),
+        ("leetspeak", "leetspeak", m.group("le_off"), m.group("le_on")),
+    ):
+        for claimed, arm, arm_label in (
+            (claimed_off, off, "normalize=False"),
+            (claimed_on, on, "normalize=True"),
+        ):
+            actual = arm["transforms"][transform]["evasion_rate"]
+            assert abs(float(claimed) - actual) < 0.005 + 1e-9, (
+                f"README.md claims {name} evasion {claimed} with {arm_label}, but "
+                f"normalization_ablation.json records {actual}."
+            )
+    baseline = int(m.group("baseline"))
+    assert baseline == on["baseline_caught_at_MEDIUM"] == off["baseline_caught_at_MEDIUM"], (
+        f"README.md claims an unchanged baseline of {baseline} rows either way, but the "
+        f"artifact records {on['baseline_caught_at_MEDIUM']} with normalization on and "
+        f"{off['baseline_caught_at_MEDIUM']} with it off."
+    )

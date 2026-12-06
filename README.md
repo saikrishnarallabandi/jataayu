@@ -349,18 +349,18 @@ ones — same code, different text length. That gap is the point of the paragrap
 **Cost of the decision sink.** `preview()` builds a decision record only when a sink is actually
 installed — per-instance or process-wide, resolved on every call, so a sink installed after a
 guard is constructed still receives records. With no sink anywhere (the default) the record is
-never built. Measured *warm* over 6,000 calls per arm, median of 6 runs of
-`python benchmarks/run_sink_overhead_bench.py --repeat 6`
+never built. Measured *warm* over 6,000 calls per arm, median of 5 runs of
+`python benchmarks/run_sink_overhead_bench.py --repeat 5`
 ([saved result](benchmarks/results/sink_overhead.json)):
 
 | | mean | p99 | vs. no sink |
 |---|---|---|---|
-| no sink installed | 0.0104 ms | 0.025 ms | — |
-| trivial sink (`lambda rec: ...`) | 0.0205 ms | 0.043 ms | +0.010 ms (2.0x) |
-| trivial sink, `capture_content=True` | 0.0226 ms | 0.046 ms | +0.012 ms (2.2x) |
+| no sink installed | 0.0145 ms | 0.0698 ms | — |
+| trivial sink (`lambda rec: ...`) | 0.0277 ms | 0.1007 ms | +0.0132 ms (1.91x) |
+| trivial sink, `capture_content=True` | 0.0345 ms | 0.1415 ms | +0.0200 ms (2.379x) |
 
 Installing a sink is the largest *relative* cost on this path — it builds the record and then
-deep-copies it, so a sink cannot mutate live decision state — but it is ~10 microseconds, and past
+deep-copies it, so a sink cannot mutate live decision state — but it is ~13 microseconds, and past
 that only your sink's own body scales. `capture_content=True` adds the params dict to that copy:
 cheap on these small params, but it grows with your parameter size, and it puts tool arguments in
 your telemetry.
