@@ -156,7 +156,11 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         ["financial"],
     ),
     (
-        r"\b(ssn|social\s+security(\s+number)?)\s*[:=]?\s*\d{3}[-\s]?\d{2}[-\s]?\d{4}\b",
+        # The trigger and the digits need not adjoin: "my SSN is 123-45-6789" is a
+        # disclosure. The gap is bounded and may not contain a digit (so an unrelated
+        # number cannot bridge it) nor a sentence/clause terminator (so a trigger in
+        # one sentence cannot claim a number in the next).
+        r"\b(ssn|social\s+security(\s+number)?)\b[^\d.!?;\n]{0,25}?\d{3}[-\s]?\d{2}[-\s]?\d{4}\b",
         ThreatType.PRIVACY_VIOLATION,
         0.98,
         "Social Security Number",
