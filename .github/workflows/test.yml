@@ -53,6 +53,15 @@ jobs:
       # with the rows and still omit the run, which is the failure the spine exists to prevent.
       - name: Every result file has a row in RESULTS.jsonl
         run: python utils/backfill_results.py --check
+      # Both checks above are passive: they keep the table in sync with the rows and the rows in
+      # sync with the files, and a row that goes STALE satisfies both — the README simply loses a
+      # number, quietly, with everything green. This step is what makes that cost something in the
+      # PR that causes it, which is the only moment anyone still knows why the code changed. A row
+      # may carry a reasoned `stale_ack` instead of a re-run (Phase 2/3's recipes/ migration
+      # rewrites every steps path at once), which `--allow-acked` lets through; such a row still
+      # renders as STALE in the README and still has its numbers withheld.
+      - name: No row is stale without being accounted for
+        run: python utils/staleness.py --check --allow-acked
       # The example asserts every behavior the README's Quick Start teaches, so a snippet
       # that drifts away from the library fails here instead of shipping. The traceback
       # names the failing assertion.
