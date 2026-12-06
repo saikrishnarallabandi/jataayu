@@ -432,6 +432,34 @@ def _validate_effect_fields(mode: Any, tool_effects: Any, where: str) -> None:
             )
 
 
+def _validate_defaults(defaults: dict, where: str) -> None:
+    """Validate a `defaults:` block.
+
+    The defaults block feeds get_agent_policy()'s fallback for unknown agents, so it is
+    a config path in its own right and gets the same validation as an agent block —
+    unconditionally, not only when some agent block happens to omit the key. Otherwise
+    a defaults-only policy parses clean and raises from get_agent_policy() on every
+    authorization request instead.
+
+    from_dir() keeps only the FIRST file's defaults, so a check that lives only in
+    from_dict() never sees a later file's block: a dead key there was dropped before
+    validation and the operator got silence. Both entry points call this for that
+    reason — the same divergence _mapping_section() exists to prevent for
+    `agents:`/`surfaces:`, one section over.
+    """
+    _reject_dead_keys(defaults, where)
+    _validate_effect_fields(
+        defaults.get("mode", "enforce"),
+        defaults.get("tool_effects", {}) or {},
+        where,
+    )
+    for key in _INHERITED_LIST_KEYS:
+        _string_list(defaults.get(key), where, key)
+    for key in _INHERITED_BOOL_KEYS:
+        if key in defaults:
+            require_bool(defaults[key], where, key)
+
+
 @dataclass
 class Policy:
     """
@@ -584,13 +612,16 @@ class PolicyLoader:
         - **Surfaces** — same last-file-wins, full replacement per surface key.
         - **Defaults** — first file wins; subsequent ``defaults:`` blocks are
           ignored.  Prefix the defaults file ``00-defaults.yml`` to make this
-          predictable.
+          predictable.  An ignored block is still **validated** (so a dead or
+          malformed key in it raises, naming the file, rather than being dropped
+          unread) and logs a ``WARNING`` saying it had no effect.
         """
         directory = Path(directory)
         if not directory.is_dir():
             raise NotADirectoryError(f"Not a directory: {directory}")
 
         merged: dict[str, Any] = {"version": 1, "agents": {}}
+        defaults_source = ""
         for yaml_file in sorted(directory.glob("*.y*ml")):
             raw = PolicyLoader._load_yaml(str(yaml_file))
             if not isinstance(raw, dict):
@@ -614,9 +645,25 @@ class PolicyLoader:
                         yaml_file.name,
                     )
                 merged["agents"][agent] = cfg
-            # Use first file's defaults
-            if "defaults" not in merged and "defaults" in raw:
-                merged["defaults"] = raw["defaults"]
+            # First file's defaults win, but every block is validated where it was
+            # written: from_dict() only ever sees the winner, so a dead or malformed
+            # key in a later block would be dropped before any check ran.
+            if "defaults" in raw:
+                block = _mapping_section(raw, "defaults", str(yaml_file))
+                _validate_defaults(block, f"{yaml_file}: defaults")
+                if "defaults" in merged:
+                    _logger.warning(
+                        "Policy directory %s: %s defines defaults: that are IGNORED — "
+                        "%s was loaded first and its defaults win. Merge them into that "
+                        "file, or rename so the authoritative defaults sort first "
+                        "(e.g. 00-defaults.yml).",
+                        directory,
+                        yaml_file.name,
+                        defaults_source,
+                    )
+                else:
+                    merged["defaults"] = block
+                    defaults_source = yaml_file.name
 
         return PolicyLoader.from_dict(merged, source_path=str(directory))
 
@@ -636,23 +683,7 @@ class PolicyLoader:
         _reject_surfaces_block(raw)
         version = _parse_version(raw)
         defaults = _mapping_section(raw, "defaults")
-        _reject_dead_keys(defaults, "defaults")
-
-        # The defaults block feeds get_agent_policy()'s fallback for unknown agents,
-        # so it is a config path in its own right and gets the same validation —
-        # unconditionally, not only when some agent block happens to omit the key.
-        # Otherwise a defaults-only policy parses clean and raises from
-        # get_agent_policy() on every authorization request instead.
-        _validate_effect_fields(
-            defaults.get("mode", "enforce"),
-            defaults.get("tool_effects", {}) or {},
-            "defaults",
-        )
-        for key in _INHERITED_LIST_KEYS:
-            _string_list(defaults.get(key), "defaults", key)
-        for key in _INHERITED_BOOL_KEYS:
-            if key in defaults:
-                require_bool(defaults[key], "defaults", key)
+        _validate_defaults(defaults, "defaults")
 
         agents: dict[str, AgentPolicy] = {}
         for agent_name, agent_cfg in _mapping_section(raw, "agents").items():
