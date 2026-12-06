@@ -31,6 +31,12 @@ human wrote down, in the commit that broke it, why they are not re-running it" �
 most this layer can honestly ask for, and it is reviewable. What it must never become is a field
 a runner sets by default; nothing in this repo writes it automatically.
 
+The `since` is read for the report, not for validity: the reason is what a reviewer acts on, and
+an ack written in the same commit as the move it describes already has its date in the commit
+metadata. But an ack is a claim about a specific moment, so the report prints that moment — or
+says the `since` is not valid when the field is absent or unparseable. An ack nobody can date
+is a weaker claim than one naming its migration, and the gate should say which it is holding.
+
 A bare `--check` fails on an acknowledged row too, so the gate degrades to strict mode for anyone
 who wants it; CI runs `--check --allow-acked`.
 
@@ -44,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -75,6 +82,31 @@ def ack_of(row: dict) -> dict | None:
     if not isinstance(reason, str) or not reason.strip():
         return None
     return ack
+
+
+def since_of(ack: dict) -> str | None:
+    """The ack's `since` timestamp when it is a usable ISO-8601 Z instant, else None.
+
+    This deliberately does NOT affect whether the ack is valid. The reason is what a reviewer
+    acts on, and several acks are written in the same commit as the move they describe, where the
+    date is already in the commit metadata. Requiring `since` would make the gate fail on acks
+    that are doing their job.
+
+    What it is for is the report. An ack is supposed to record a specific moment — the migration
+    that moved the paths — and an ack whose moment is unknown or unparseable is a weaker claim
+    than one that names it. Printing the distinction is what lets a reviewer ask "is this ack
+    from the migration it cites, or has it been suppressing this row for a year?", which is the
+    question the field exists to answer and which nothing could ask while the value was accepted,
+    unread, and never displayed.
+    """
+    raw = ack.get("since")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return raw.strip()
 
 
 def classify(rows=None, root: Path | None = None) -> dict:
@@ -117,7 +149,9 @@ def report(buckets: dict) -> str:
         lines.append(_line(row, reason))
     for row, reason in buckets["acked"]:
         ack = ack_of(row) or {}
-        lines.append(_line(row, f"{reason} — acknowledged: {ack.get('reason')}"))
+        since = since_of(ack)
+        when = since if since else "no valid `since`"
+        lines.append(_line(row, f"{reason} — acknowledged ({when}): {ack.get('reason')}"))
     return "\n".join(lines)
 
 
