@@ -42,6 +42,12 @@ jobs:
         run: ruff format --check jataayu tests examples demo benchmarks training utils
       - name: Test (pytest)
         run: pytest -q
+      # The README's results table is generated from RESULTS.jsonl, so a hand-edited number, or a
+      # row appended without re-rendering, fails here. This is what stops a figure in the README
+      # from outliving the run that produced it — including a figure whose row has gone STALE,
+      # which the generated table withholds and a hand-typed one cannot.
+      - name: Leaderboard is in sync with RESULTS.jsonl
+        run: python utils/leaderboard.py --check
       # The example asserts every behavior the README's Quick Start teaches, so a snippet
       # that drifts away from the library fails here instead of shipping. The traceback
       # names the failing assertion.

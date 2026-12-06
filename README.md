@@ -374,6 +374,19 @@ Reproduce with `python benchmarks/run_normalization_ablation.py`
 ([saved result](benchmarks/results/normalization_ablation.json)); full harness in
 [`benchmarks/`](benchmarks/).
 
+#### Recorded runs
+
+Generated from `RESULTS.jsonl` by `python utils/leaderboard.py --write`; CI fails if this table
+and those rows disagree. A **STALE** row's numbers are withheld rather than shown with a caveat —
+its producing code has changed since it was measured, so the figure is not a current claim. The
+hand-written tables below this one predate the spine and are being migrated into it.
+
+<!-- LEADERBOARD:START -->
+
+_No results recorded yet._ Runners append rows to `RESULTS.jsonl` via `utils.results.append`; this table is generated from them by `utils/leaderboard.py`.
+
+<!-- LEADERBOARD:END -->
+
 #### The trained detector (optional, separate from the regex tier)
 
 Above the regex pre-filter we also ship a small **fine-tuned detector** — a LoRA adapter on
