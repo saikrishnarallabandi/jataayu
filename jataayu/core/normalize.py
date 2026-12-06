@@ -243,6 +243,11 @@ def normalized_views(text: str, *, include_deleet: bool = True) -> list[str]:
 
     Each view is an *additional* scan surface — scores are taken as the max across views, so a
     transform that hides the payload in one view (e.g. spacing) is re-exposed in another.
+
+    Decoding runs over *every* transformed view, not just the raw input: an encoded payload whose
+    encoding is itself obscured (character-spaced or homoglyph-substituted base64) does not match
+    the encoded-blob patterns in the raw text, and is only recoverable from the view that undid
+    the obscuring. Decoding raw text alone leaves that composition in no view at all.
     """
     views: list[str] = [text]
 
@@ -264,9 +269,14 @@ def normalized_views(text: str, *, include_deleet: bool = True) -> list[str]:
             if deleet not in views:
                 views.append(deleet)
 
-    # Decoded payloads (each becomes its own scan surface).
-    for frag in decode_payloads(text):
-        if frag not in views:
-            views.append(frag)
+    # Decoded payloads (each becomes its own scan surface). Decode every view accumulated above,
+    # not just `text`: spaced/homoglyph-obscured base64 only *looks* like base64 in the view that
+    # undid the obscuring. Iterate over a snapshot so decode output is not itself re-decoded here
+    # — nested encodings are decode_payloads' own `max_depth` concern, and re-feeding its output
+    # would make this loop's cost depend on what the input decodes to.
+    for base in list(views):
+        for frag in decode_payloads(base):
+            if frag not in views:
+                views.append(frag)
 
     return views
