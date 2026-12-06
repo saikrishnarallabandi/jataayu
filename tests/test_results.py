@@ -565,3 +565,71 @@ class TestPublishedArtifactWarning:
         assert cited, "extracted no citations from the real README; the patterns match nothing"
         missing = sorted(c for c in cited if not (R.REPO_ROOT / c).exists())
         assert not missing, f"README cites artifact(s) that do not exist: {missing}"
+
+
+class TestRunnersAreWired:
+    """The gate's logic being correct is not evidence any runner calls it.
+
+    `write_artifact` shipped fully unit-tested while every runner but two still wrote its
+    artifact with a bare `Path(args.out).write_text(...)` — so re-running those runners moved a
+    published figure in silence, which is the entire defect the gate exists to catch. These tests
+    assert the wiring itself: a runner that produces a README-cited artifact must route its write
+    through the spine. They read source rather than execute, because several runners need a GPU,
+    a dataset download, or minutes of compute that do not belong in the unit suite.
+    """
+
+    #: Runner -> the README-cited artifact it produces, by `--out` default.
+    WIRED = {
+        "run_sink_overhead_bench.py": "sink_overhead.json",
+        "run_egress_bench.py": "egress_v1.json",
+        "run_effect_boundary_bench.py": "effect_boundary_v1.json",
+        "run_normalization_ablation.py": "normalization_ablation.json",
+        "run_outbound_privacy_bench.py": "outbound_privacy_v1.json",
+    }
+
+    def _source(self, runner: str) -> str:
+        path = R.REPO_ROOT / "benchmarks" / runner
+        assert path.exists(), f"{runner} has moved or been renamed; update this test"
+        return path.read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("runner", sorted(WIRED))
+    def test_runner_writes_through_the_spine(self, runner):
+        """The write goes through `write_artifact`, not a bare `write_text`."""
+        src = self._source(runner)
+        assert "write_artifact(" in src, (
+            f"{runner} produces a README-cited artifact but does not call write_artifact; "
+            "a re-run moves a published figure silently"
+        )
+        assert "Path(args.out).write_text" not in src, (
+            f"{runner} still writes its artifact directly, bypassing the published-figure check"
+        )
+
+    @pytest.mark.parametrize("runner,artifact", sorted(WIRED.items()))
+    def test_each_wired_runner_targets_a_cited_artifact(self, runner, artifact):
+        """Wiring an uncited runner adds noise, not coverage — so assert the citation is real.
+
+        This is the check the handoff called for before wiring any further runner: the warning is
+        only meaningful if the README actually publishes from the file being replaced.
+        """
+        src = self._source(runner)
+        assert artifact in src, f"{runner} no longer defaults --out to {artifact}"
+        cited = R.readme_cited_artifacts()
+        assert any(c.endswith(artifact) for c in cited), (
+            f"{artifact} is not cited by the real README, so wiring {runner} guards nothing"
+        )
+
+    def test_every_cited_benchmark_artifact_has_a_wired_producer(self):
+        """The set of guarded runners keeps pace with what the README publishes.
+
+        Without this, adding a new measured table to the README silently reopens the gap: the new
+        artifact is published, its runner writes directly, and nothing warns. Scoped to
+        `benchmarks/` because training-checkpoint artifacts are produced by a separate pipeline.
+        """
+        cited = {
+            Path(c).name for c in R.readme_cited_artifacts() if c.startswith("benchmarks/results/")
+        }
+        unguarded = sorted(cited - set(self.WIRED.values()))
+        assert not unguarded, (
+            "README publishes figures from benchmark artifact(s) whose runner is not wired to "
+            f"write_artifact: {unguarded}. Wire the producing runner, then add it to WIRED."
+        )
