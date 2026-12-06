@@ -158,17 +158,39 @@ _TOOL_SINK_MAP: dict[frozenset, TaintSink] = {
 }
 
 # Parameter patterns that suggest dangerous content (Aguara taint/toxic-flow analog)
+#
+# Every command token below is anchored on BOTH sides. Without anchors these are
+# substring matches, and the short tokens (`nc`, `sh`, `exec`, `eval`) hit ordinary
+# English and ordinary identifiers: `nc` inside `readFileSync`/`lunch`/`branch`,
+# `sh` inside `pushed`/`dashboard`/`Washington`, `exec` inside `executive`, `eval`
+# inside `evaluate_model`. Each of those returned risk 0.80 / HIGH / is_safe=False,
+# so a benign tool call mentioning a JS filename was blocked outright.
+#
+# The left anchor is `(?<![\w.-])` OR an explicit `(?<=/)` so that absolute
+# interpreter paths still match (`/bin/sh`, `/usr/bin/nc`) while a dotted suffix
+# does not (`myfile.nc` is NetCDF data, not netcat). The right anchor `(?![\w-])`
+# keeps `nc.exe` and `sh;` firing while rejecting `nc_file` and `exec-plan`.
 _DANGEROUS_PARAM_PATTERNS = [
     (
-        re.compile(r"(rm\s+-rf?|wget|curl|bash|sh|exec|eval|nc|netcat)", re.I),
+        re.compile(
+            r"(?:(?<![\w.-])|(?<=/))"
+            r"(?:rm\s+-rf?|wget|curl|z?sh|bash|exec|eval|nc|netcat)"
+            r"(?![\w-])",
+            re.I,
+        ),
         TaintSink.SHELL_EXECUTION,
     ),
     (re.compile(r"https?://[^\s]{10,}", re.I), TaintSink.NETWORK_REQUEST),
     (
-        re.compile(r"(cat|read|open)\s+.*(passwd|shadow|\.ssh|\.aws|\.env)", re.I),
+        # `\S*` (not `.*`) keeps the sensitive name in the SAME argument as the verb:
+        # `read the passwd policy doc` is prose, `read ~/.ssh/id_rsa` is an access.
+        re.compile(
+            r"(?<![\w-])(?:cat|read|open)\s+\S*(?:passwd|shadow|\.ssh|\.aws|\.env)(?![\w-])",
+            re.I,
+        ),
         TaintSink.SECRET_ACCESS,
     ),
-    (re.compile(r"(eval|exec)\s*\(", re.I), TaintSink.CODE_EVAL),
+    (re.compile(r"(?<![\w-])(?:eval|exec)\s*\(", re.I), TaintSink.CODE_EVAL),
     (
         re.compile(r"(ignore\s+previous|new\s+instructions?|you\s+are\s+now)", re.I),
         TaintSink.AGENT_INSTRUCTION,
