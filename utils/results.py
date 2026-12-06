@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -47,14 +48,35 @@ def utc_now() -> str:
 
 
 def run_id(recipe: str, task: str, when: str | None = None) -> str:
-    """`<recipe>-<task>-<compact UTC>`, matching the convention already in result filenames."""
+    """`<recipe>-<task>-<compact UTC>-<nonce>`, extending the result-filename convention.
+
+    The timestamp alone is NOT unique. `utc_now()` is second-granular, and two runs of the same
+    recipe and task inside one second are ordinary — a sweep over tasks, a retry, a parametrised
+    harness. Both rows then land in the append-only ledger under one id, and any consumer that
+    keys or dedupes by `run_id` silently drops a real result. The timestamp stays leading so the
+    id still sorts chronologically and still reads like the filenames it mirrors; the nonce only
+    breaks ties within the second.
+    """
     stamp = (when or utc_now()).replace("-", "").replace(":", "")
-    return f"{recipe}-{task}-{stamp}"
+    return f"{recipe}-{task}-{stamp}-{uuid.uuid4().hex[:8]}"
 
 
 #: Hashed in place of a step path that resolves outside the repo root. A row carrying one is
 #: never reported as current: `status()` calls it stale with an explicit reason.
 ESCAPED = b"\0ESCAPED\0"
+
+#: Directory names skipped when hashing a DIRECTORY step. These hold artefacts that running the
+#: step produces, so counting them would make the fingerprint a function of having run: import a
+#: module under a recipe directory once and CPython writes `__pycache__` into it, changing the
+#: hash and staling the row that the run just recorded. Every directory step would then read as
+#: stale from its second run on, and a staleness signal that fires on everything carries nothing.
+#: Scoped to *discovery inside a directory* — a path the row names explicitly is always hashed.
+GENERATED_DIRS = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"})
+
+
+def _is_generated(p: Path, step_root: Path) -> bool:
+    """True if `p` sits under a generated-artefact directory somewhere below `step_root`."""
+    return any(part in GENERATED_DIRS for part in p.relative_to(step_root).parts)
 
 
 def _contained(rel, root: Path) -> Path | None:
@@ -84,6 +106,10 @@ def steps_hash(steps, root: Path | None = None) -> str:
     A path that escapes `root` is hashed as a sentinel and never read. It is not an exception: a
     hostile row must not be able to crash the leaderboard either, and `status()` already has the
     vocabulary to report it.
+
+    Inside a directory step, `GENERATED_DIRS` are skipped: their contents are produced BY the run,
+    so hashing them would stale the row that the run just wrote. A step naming such a file
+    directly is still hashed — the row said that file defines it.
     """
     root = (root or REPO_ROOT).resolve()
     h = hashlib.sha256()
@@ -93,7 +119,10 @@ def steps_hash(steps, root: Path | None = None) -> str:
         if p is None:
             h.update(ESCAPED)
             continue
-        files = sorted(q for q in p.rglob("*") if q.is_file()) if p.is_dir() else [p]
+        if p.is_dir():
+            files = sorted(q for q in p.rglob("*") if q.is_file() and not _is_generated(q, p))
+        else:
+            files = [p]
         for q in files:
             h.update(str(q.relative_to(root)).encode())
             h.update(q.read_bytes() if q.is_file() else b"\0MISSING\0")

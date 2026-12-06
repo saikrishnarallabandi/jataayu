@@ -46,8 +46,11 @@ class TestRowShape:
         assert row["provenance"] == R.RECORDED
 
     def test_run_id_follows_the_filename_convention(self, repo):
+        """The convention is `<recipe>-<task>-<compact UTC>` LEADING, so ids sort by time and read
+        like the result filenames. A uniqueness nonce follows it (see
+        TestRunIdsAreUniqueWithinASecond) — the prefix is what the convention pins."""
         row = _row(repo, when="2026-07-26T19:00:00Z")
-        assert row["run_id"] == "qwen_injection-leaderboard-20260726T190000Z"
+        assert row["run_id"].startswith("qwen_injection-leaderboard-20260726T190000Z")
 
     def test_append_rejects_an_incomplete_row(self, tmp_path):
         with pytest.raises(ValueError, match="missing required field"):
@@ -201,3 +204,81 @@ class TestRecordedWithoutStepsIsNotUnattributed:
         state, reason = R.status(row, repo)
         assert state == R.UNATTRIBUTED
         assert "predates the spine" in reason
+
+
+class TestGeneratedArtefactsDoNotStaleADirectoryStep:
+    """A recipe directory must not go stale because running it wrote bytecode into itself.
+
+    `rglob("*")` sweeps everything under a directory step, including the `__pycache__` CPython
+    writes on the first import of any module in there. That makes the fingerprint a function of
+    *having run*, so every directory step reads as stale from its second run onward — the module
+    would then cry stale on every row and the signal it exists to carry becomes noise.
+    """
+
+    def test_pycache_does_not_change_a_directory_hash(self, repo):
+        before = R.steps_hash(["steps"], repo)
+        cache = repo / "steps" / "__pycache__"
+        cache.mkdir()
+        (cache / "run.cpython-311.pyc").write_bytes(b"\x00\x0f\r\nbytecode")
+        assert R.steps_hash(["steps"], repo) == before
+
+    def test_a_recorded_row_survives_its_own_bytecode(self, repo):
+        row = R.build_row(topic="t", recipe="r", task="k", metrics={"x": 1}, steps=["steps"])
+        row["steps_hash"] = R.steps_hash(row["steps"], repo)
+        cache = repo / "steps" / "__pycache__"
+        cache.mkdir()
+        (cache / "run.cpython-311.pyc").write_bytes(b"bytecode")
+        assert R.status(row, repo) == ("ok", "")
+
+    def test_nested_pycache_is_also_ignored(self, repo):
+        (repo / "steps" / "pkg").mkdir()
+        (repo / "steps" / "pkg" / "m.py").write_text("x = 1\n")
+        before = R.steps_hash(["steps"], repo)
+        nested = repo / "steps" / "pkg" / "__pycache__"
+        nested.mkdir()
+        (nested / "m.cpython-312.pyc").write_bytes(b"nested")
+        assert R.steps_hash(["steps"], repo) == before
+
+    def test_a_real_source_change_is_still_stale(self, repo):
+        """The ignore must not be so broad that it stops detecting real change."""
+        row = R.build_row(topic="t", recipe="r", task="k", metrics={"x": 1}, steps=["steps"])
+        row["steps_hash"] = R.steps_hash(row["steps"], repo)
+        (repo / "steps" / "__pycache__").mkdir()
+        (repo / "steps" / "__pycache__" / "run.cpython-311.pyc").write_bytes(b"bc")
+        (repo / "steps" / "run.py").write_text("print('v2')\n")
+        state, reason = R.status(row, repo)
+        assert state == "stale"
+        assert "changed" in reason
+
+    def test_a_pyc_named_directly_as_a_step_is_still_hashed(self, repo):
+        """Ignoring bytecode found *inside* a directory is not the same as refusing to hash a
+        path the row named explicitly. If a row says a `.pyc` defines it, honour that."""
+        blob = repo / "steps" / "frozen.pyc"
+        blob.write_bytes(b"v1")
+        before = R.steps_hash(["steps/frozen.pyc"], repo)
+        blob.write_bytes(b"v2")
+        assert R.steps_hash(["steps/frozen.pyc"], repo) != before
+
+
+class TestRunIdsAreUniqueWithinASecond:
+    """Two runs of the same recipe+task in one second must not share a `run_id`.
+
+    The spine is append-only and keyed by `run_id`; a collision makes two distinct runs
+    indistinguishable, so a leaderboard that dedupes by id silently drops one real result.
+    """
+
+    def test_same_recipe_task_and_second_still_differ(self, repo):
+        when = "2026-12-06T18:00:00Z"
+        ids = {R.run_id("qwen_injection", "leaderboard", when) for _ in range(50)}
+        assert len(ids) == 50
+
+    def test_the_timestamp_is_still_in_the_id(self, repo):
+        rid = R.run_id("qwen_injection", "leaderboard", "2026-12-06T18:00:00Z")
+        assert rid.startswith("qwen_injection-leaderboard-20261206T180000Z")
+
+    def test_two_rows_built_in_the_same_second_have_distinct_ids(self, repo):
+        when = "2026-12-06T18:00:00Z"
+        a = R.build_row(topic="t", recipe="r", task="k", metrics={}, steps=[], when=when)
+        b = R.build_row(topic="t", recipe="r", task="k", metrics={}, steps=[], when=when)
+        assert a["run_id"] != b["run_id"]
+        assert a["created_utc"] == b["created_utc"]
