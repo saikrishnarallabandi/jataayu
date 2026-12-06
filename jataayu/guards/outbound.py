@@ -595,6 +595,11 @@ HARD RULES:
 """
 
 
+# A bare home directory: "/home/alice", "/home2/bob/". Its last segment is the account name,
+# so the keep-the-leaf rule below must not apply to it.
+_HOME_ROOT_ONLY = re.compile(r"^/home2?/[^/]+/?$", re.IGNORECASE)
+
+
 def _basename_only(match: re.Match) -> str:
     """Collapse a leaked path to its bare filename.
 
@@ -603,8 +608,16 @@ def _basename_only(match: re.Match) -> str:
     A path is redacted to its LAST segment rather than to "[REDACTED]" on purpose: it keeps the
     sentence useful ("the guard lives in outbound.py") instead of gutting it. The private part of
     a path is the directory tree — the filename alone reveals nothing about the machine.
+
+    That reasoning has one exception, and inverting it there leaks the very thing the rule exists
+    to suppress: a path that is *only* a home directory has no filename, and its last segment is
+    the account name. Keeping the leaf of "/home/alice" emits "alice". Such a path carries no
+    filename worth preserving, so it collapses to the generic marker instead.
     """
-    tail = match.group(0).rstrip("/").rsplit("/", 1)[-1]
+    raw = match.group(0)
+    if _HOME_ROOT_ONLY.match(raw.rstrip()):
+        return "[local path]"
+    tail = raw.rstrip("/").rsplit("/", 1)[-1]
     return tail or "[local path]"
 
 
