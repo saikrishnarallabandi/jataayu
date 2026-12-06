@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import pytest
 
+from jataayu.core.taint import TaintSink as _TaintSink
 from jataayu.guards.effect_boundary import (
     _EXEC_VERBS_STRONG,
     _EXEC_VERBS_WEAK,
@@ -51,6 +52,14 @@ from jataayu.guards.effect_boundary import (
 )
 
 EXEC_CLASSES = {"CODE_EVAL", "SHELL"}
+
+# The two classifiers do NOT share a vocabulary: `effect_boundary` returns class *strings*
+# (above, where "SHELL" is right), while the taint path returns `TaintSink` members, where the
+# equivalent is named SHELL_EXECUTION. Reusing "SHELL" across the two is the mistake this set
+# exists to prevent, so resolve each name against the enum at import time: a wrong member name
+# is then an ImportError-style collection failure, not an AttributeError that hides behind the
+# `skip` below until the day both halves of the fix are on one branch.
+EXEC_SINKS = frozenset(getattr(_TaintSink, _name) for _name in ("CODE_EVAL", "SHELL_EXECUTION"))
 
 
 def classify(tool_name: str) -> tuple[str, bool]:
@@ -419,6 +428,6 @@ def test_agrees_with_taint_path_once_both_fixes_are_on_one_branch(tool: str) -> 
 
     effect, _ = classify(tool)
     assert effect in EXEC_CLASSES, f"effect_boundary calls {tool} {effect}"
-    assert sink in {TaintSink.CODE_EVAL, TaintSink.SHELL}, (
+    assert sink in EXEC_SINKS, (
         f"the taint path calls {tool} {sink}; the two classifiers have diverged again"
     )
