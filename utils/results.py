@@ -52,21 +52,51 @@ def run_id(recipe: str, task: str, when: str | None = None) -> str:
     return f"{recipe}-{task}-{stamp}"
 
 
+#: Hashed in place of a step path that resolves outside the repo root. A row carrying one is
+#: never reported as current: `status()` calls it stale with an explicit reason.
+ESCAPED = b"\0ESCAPED\0"
+
+
+def _contained(rel, root: Path) -> Path | None:
+    """`root / rel` if it resolves inside `root`, else None.
+
+    A step path is DATA — it arrives from a JSONL row that any runner, or anything that can append
+    to `RESULTS.jsonl`, may have written. Two ways it escapes: an absolute path, which pathlib's
+    `/` adopts wholesale and silently discards `root`; and `..` segments, which walk out. Either
+    one would otherwise reach `read_bytes()` below and turn the leaderboard into a file-read
+    primitive that runs in CI. Resolving first and comparing against the resolved root catches
+    both, and symlinks pointing out, in one check.
+    """
+    try:
+        p = (root / str(rel)).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return p if p == root or root in p.parents else None
+
+
 def steps_hash(steps, root: Path | None = None) -> str:
     """sha256 over the CONTENT of each step path, order-independent.
 
     Missing paths hash as a sentinel rather than raising, so a row whose code was deleted or moved
     reads as stale instead of crashing the leaderboard. Directories hash over the files inside
     them, sorted, so a recipe directory can be named directly once recipes/ exists.
+
+    A path that escapes `root` is hashed as a sentinel and never read. It is not an exception: a
+    hostile row must not be able to crash the leaderboard either, and `status()` already has the
+    vocabulary to report it.
     """
-    root = root or REPO_ROOT
+    root = (root or REPO_ROOT).resolve()
     h = hashlib.sha256()
-    for rel in sorted(steps):
-        p = root / rel
+    for rel in sorted(steps, key=str):
+        h.update(str(rel).encode())
+        p = _contained(rel, root)
+        if p is None:
+            h.update(ESCAPED)
+            continue
         files = sorted(q for q in p.rglob("*") if q.is_file()) if p.is_dir() else [p]
         for q in files:
             h.update(str(q.relative_to(root)).encode())
-            h.update(q.read_bytes() if q.exists() else b"\0MISSING\0")
+            h.update(q.read_bytes() if q.is_file() else b"\0MISSING\0")
     return "sha256:" + h.hexdigest()
 
 
@@ -159,10 +189,18 @@ def status(row: dict, root: Path | None = None) -> tuple[str, str]:
     Collapsing the two would let a genuinely stale row hide among rows that were merely never
     instrumented.
     """
-    if row.get("provenance") == UNATTRIBUTED or not row.get("steps"):
-        return UNATTRIBUTED, "no steps recorded; staleness is not computable"
-    root = root or REPO_ROOT
-    missing = [s for s in row["steps"] if not (root / s).exists()]
+    if row.get("provenance") == UNATTRIBUTED:
+        return UNATTRIBUTED, "row predates the spine; staleness is not computable"
+    if not row.get("steps"):
+        # A `recorded` row with no steps is NOT the same as one that predates the spine: a runner
+        # claimed provenance and then recorded nothing to pin it to. Collapsing it into
+        # 'unattributed' would let an instrumentation bug read as a known historical gap.
+        return "stale", "row claims provenance but recorded no steps; runner is not instrumented"
+    root = (root or REPO_ROOT).resolve()
+    escaped = [str(s) for s in row["steps"] if _contained(s, root) is None]
+    if escaped:
+        return "stale", f"step path(s) resolve outside the repo: {', '.join(sorted(escaped))}"
+    missing = [str(s) for s in row["steps"] if not (root / str(s)).exists()]
     if missing:
         return "stale", f"step path(s) no longer exist: {', '.join(sorted(missing))}"
     now = steps_hash(row["steps"], root)

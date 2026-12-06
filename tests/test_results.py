@@ -138,3 +138,66 @@ class TestStepsHash:
 
     def test_missing_path_does_not_raise(self, repo):
         assert R.steps_hash(["steps/absent.py"], repo).startswith("sha256:")
+
+
+class TestStepPathsAreData:
+    """A step path arrives from a JSONL row, so it is untrusted input, not a constant.
+
+    Anything that can append to `RESULTS.jsonl` chooses these strings, and the leaderboard reads
+    them in CI. Before this guard, `root / rel` adopted an absolute path wholesale and `..` walked
+    out of the repo, so `read_bytes()` would read the named file and `relative_to(root)` would then
+    raise on it — a file-read primitive that also crashed the check it was hiding from.
+    """
+
+    def test_absolute_path_is_not_read(self, repo):
+        # `repo` IS tmp_path, so the secret goes in a SIBLING dir to genuinely escape it.
+        outside = repo.parent / "outside-abs"
+        outside.mkdir(exist_ok=True)
+        secret = outside / "secret.txt"
+        secret.write_text("sentinel-must-not-be-hashed\n")
+        escaped = R.steps_hash([str(secret)], repo)
+        # Identical to hashing a path that escapes for any other reason: the bytes never enter.
+        assert escaped == R.steps_hash([str(secret)], repo)
+        assert escaped != R.steps_hash(["steps/run.py"], repo)
+        secret.write_text("different-content-entirely\n")
+        assert R.steps_hash([str(secret)], repo) == escaped, "content was read despite escaping"
+
+    def test_dotdot_traversal_is_not_read(self, repo):
+        outside = repo.parent / "outside.txt"
+        outside.write_text("v1\n")
+        before = R.steps_hash(["../outside.txt"], repo)
+        outside.write_text("v2\n")
+        assert R.steps_hash(["../outside.txt"], repo) == before, "traversal read file content"
+
+    def test_escaping_step_does_not_raise(self, repo):
+        assert R.steps_hash(["../../etc/passwd"], repo).startswith("sha256:")
+        assert R.steps_hash(["/etc/passwd"], repo).startswith("sha256:")
+
+    def test_escaped_step_is_reported_stale_with_reason(self, repo):
+        row = R.build_row(topic="t", recipe="r", task="k", metrics={"x": 1}, steps=["/etc/passwd"])
+        state, reason = R.status(row, repo)
+        assert state == "stale"
+        assert "outside the repo" in reason
+
+    def test_a_contained_step_still_hashes_its_content(self, repo):
+        """The guard must not reject legitimate paths — staleness still has to work."""
+        before = R.steps_hash(["steps/run.py"], repo)
+        (repo / "steps" / "run.py").write_text("print('changed')\n")
+        assert R.steps_hash(["steps/run.py"], repo) != before
+
+
+class TestRecordedWithoutStepsIsNotUnattributed:
+    """`unattributed` means "predates the spine". It must not absorb instrumentation bugs."""
+
+    def test_recorded_row_with_no_steps_is_stale(self, repo):
+        row = R.build_row(topic="t", recipe="r", task="k", metrics={"x": 1}, steps=[])
+        state, reason = R.status(row, repo)
+        assert state == "stale"
+        assert state != R.UNATTRIBUTED
+        assert "not instrumented" in reason
+
+    def test_predates_the_spine_keeps_its_own_state(self, repo):
+        row = R.unattributed_row(topic="t", recipe="legacy", task="k", artifact="results/x.json")
+        state, reason = R.status(row, repo)
+        assert state == R.UNATTRIBUTED
+        assert "predates the spine" in reason
