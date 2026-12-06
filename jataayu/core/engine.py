@@ -40,6 +40,10 @@ class LLMBackend:
       1. Explicitly passed config
       2. JATAAYU_LLM_BACKEND env var (ollama | openai | anthropic | gateway)
       3. Default: ollama at localhost:11434
+
+    The backend name is matched case-insensitively and ignores surrounding whitespace,
+    and an unrecognized name is rejected at construction — never silently downgraded to
+    the ollama/localhost defaults.
     """
 
     BACKENDS = ("ollama", "openai", "anthropic", "gateway")
@@ -51,7 +55,29 @@ class LLMBackend:
         base_url: Optional[str] = None,
         api_key: Optional[str] = None,
     ):
-        self.backend = backend or os.environ.get("JATAAYU_LLM_BACKEND", "ollama")
+        # Normalize the backend NAME before anything reads it. Both _default_model and
+        # _default_url resolve off self.backend on the next two lines, and every transport
+        # branch in call() compares it literally, so an unnormalized name ("Gateway", a
+        # copy-pasted " gateway") used to miss every one of those lookups at once. The miss
+        # was silent and fail-quiet in the worst direction: dict.get fell through to the
+        # ollama defaults, so a backend the operator configured as the gateway constructed
+        # itself pointing at http://localhost:11434 with the llama3 default model, and only
+        # call() — one network hop later, past guard construction — raised "Unknown backend".
+        # Case and surrounding whitespace are the two ways a human writes the same name.
+        # A blank value means "not configured" and must fall through the precedence chain
+        # rather than become an error: strip FIRST so a whitespace-only arg or env var is
+        # treated exactly like an empty one (both are how "unset" arrives in practice —
+        # an unquoted shell var, a trailing newline from a secrets file).
+        _explicit = (backend or "").strip()
+        _from_env = os.environ.get("JATAAYU_LLM_BACKEND", "").strip()
+        self.backend = (_explicit or _from_env or "ollama").lower()
+        # Validate HERE rather than in call(). BACKENDS existed but nothing read it, which is
+        # why the typo survived construction; rejecting at config time means the error names
+        # the misconfiguration instead of surfacing as a silent localhost redirect.
+        if self.backend not in self.BACKENDS:
+            raise ValueError(
+                f"Unknown backend: {self.backend!r} (expected one of {', '.join(self.BACKENDS)})"
+            )
         self.model = model or os.environ.get("JATAAYU_LLM_MODEL", self._default_model())
         self.base_url = base_url or os.environ.get("JATAAYU_LLM_BASE_URL") or self._default_url()
         # Normalize regardless of source: base_url may arrive from the constructor arg, the
@@ -122,6 +148,9 @@ class LLMBackend:
         elif self.backend == "anthropic":
             return self._call_anthropic(system_prompt, user_message, max_tokens)
         else:
+            # Defensive only: __init__ rejects anything outside BACKENDS, so reaching this
+            # means self.backend was reassigned after construction. Kept so such a mutation
+            # fails loudly here rather than falling through and returning None.
             raise ValueError(f"Unknown backend: {self.backend!r}")
 
     def _call_ollama(self, system_prompt: str, user_message: str, max_tokens: int) -> str:
