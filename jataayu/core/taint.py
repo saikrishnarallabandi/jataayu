@@ -38,7 +38,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from jataayu.core.normalize import normalize_tool_name
+from jataayu.core.normalize import reject_non_str_tool_name
 from jataayu.core.threat import (
     ThreatLevel,
     ThreatResult,
@@ -362,7 +362,16 @@ class TaintTracker:
         # the name makes every `_TOOL_SINK_MAP` membership test miss. A miss here leaves
         # `detected_sink = NONE`, i.e. no sink at all, so a tainted value flowing into a spoofed
         # `bash` scores 0.00/clean instead of being reported.
-        tool_lower = normalize_tool_name(tool_name)
+        #
+        # A non-str name is refused for the same reason, one step earlier: folding maps all of
+        # them to `""`, which misses every sink set identically. When the name is the only sink
+        # signal — a tainted value sitting in an innocuous-looking param — that turns a reported
+        # 0.85/HIGH into 0.00/CLEAN. Measured with `http_request` against `None`/`123`/`[...]`.
+        tool_lower = (
+            reject_non_str_tool_name(tool_name, where="TaintTracker.check_tool_call")
+            .strip()
+            .lower()
+        )
 
         # Determine sink type from tool name
         detected_sink = TaintSink.NONE

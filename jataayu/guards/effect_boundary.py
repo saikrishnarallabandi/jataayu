@@ -38,7 +38,11 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Iterable, Optional
 
-from jataayu.core.normalize import fold_tool_name, normalize_tool_name
+from jataayu.core.normalize import (
+    NonStringToolName,
+    normalize_tool_name,
+    reject_non_str_tool_name,
+)
 from jataayu.core.taint import (
     _SHELL_SINK_TOOLS,
     _FILE_WRITE_TOOLS,
@@ -825,7 +829,13 @@ class EffectBoundary:
         # Two forms, deliberately: `t` is folded+stripped+lowercased for the exact-set lookups;
         # `folded` keeps the original case because `_name_tokens` splits on camelCase boundaries
         # and a pre-lowercased name would collapse `AmazonGetProductDetails` to a single token.
-        folded = fold_tool_name(tool_name)
+        #
+        # A non-str name is refused rather than folded. `fold_tool_name` maps every non-string to
+        # `""`, which reaches the step-4 READ fallback — the LOWEST-severity class — so
+        # `classify(None)` and `classify(["bash"])` both answered READ while `classify("bash")`
+        # answered SHELL. On the pre-fold code this raised `AttributeError` from the bare
+        # `.strip().lower()`, so folding it silently was a regression, not a pre-existing gap.
+        folded = reject_non_str_tool_name(tool_name, where="EffectBoundary.classify")
         t = folded.strip().lower()
         # 0. Caller-supplied inventory wins over everything, so a user can FIX a false
         #    positive on their own tool name — a fill-gaps-only map could not do that.
@@ -982,7 +992,22 @@ class EffectBoundary:
 
     # -- preview / commit ------------------------------------------------------
     def preview(self, tool_name: str, params: dict, values: Iterable[Value] = ()) -> PreviewResult:
-        effect, recognized = self._classify(tool_name)
+        # A non-str name cannot be classified OR bound to a token, but `preview`'s contract is to
+        # return a fail-closed verdict rather than to raise: it is the call an integration makes
+        # on every tool call, and a guard that raises where it could DENY hands the caller an
+        # unhandled exception to decide about — historically the place a broad `except` turns a
+        # refusal into a skipped check. So it is funnelled into the SAME DENY path that
+        # `UncanonicalParams` already takes below, keeping one refusal path and one telemetry
+        # record rather than a parallel early return. The effect class is only a label on that
+        # record here; the decision is DENY regardless of it, and `unrecognized` stays True.
+        # `classify()` itself still raises — it returns an effect class, with no way to say
+        # "refused".
+        try:
+            effect, recognized = self._classify(tool_name)
+            name_error: Optional[NonStringToolName] = None
+        except NonStringToolName as exc:
+            effect, recognized, name_error = EffectClass.READ, False, exc
+
         provs = [v.provenance for v in values]
         if provs:
             provenance = provs[0]
@@ -993,6 +1018,8 @@ class EffectBoundary:
 
         would_decision = None
         try:
+            if name_error is not None:
+                raise UncanonicalParams(str(name_error)) from name_error
             canonical = _canonical(tool_name, params)
         except UncanonicalParams as exc:
             # No canonical form means no token can bind this action, so ALLOW would authorize

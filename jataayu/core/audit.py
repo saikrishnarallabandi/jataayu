@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable, Optional
 
-from jataayu.core.normalize import normalize_tool_name
+from jataayu.core.normalize import reject_non_str_tool_name
 
 # ---------------------------------------------------------------------------
 # Decision sink — "which decisions did Jataayu make?"
@@ -384,7 +384,13 @@ class SessionTrace:
         # Folded for the same reason as the classifier: a homoglyph in the name would make this
         # membership test miss and record `is_memory_read=False`, hiding a read-then-write
         # laundering hop from the trace the composition guard reads.
-        t = normalize_tool_name(tool_name)
+        #
+        # Refused on the type for the same reason, and checked HERE rather than relying on the
+        # `classify` call above: that call only happens when `effect_class` is not supplied, so a
+        # caller passing one explicitly reached this line with any object at all and recorded an
+        # event whose `is_memory_read` was False because `""` is not in the set — a laundering hop
+        # written into the trace as a non-read.
+        t = reject_non_str_tool_name(tool_name, where="SessionTrace.record").strip().lower()
         event = TraceEvent(
             index=len(self.events),
             turn=turn,
