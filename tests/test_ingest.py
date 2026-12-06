@@ -668,3 +668,23 @@ def test_jataayu_and_project_versions_in_stamp_and_receipt(tmp_path):
     dims = summary["groups"][0]["dimensions"]
     assert dims["jataayu_version"] == __version__
     assert dims["project_version"] == "0.1.0+d313684"
+
+
+def test_sanitize_ingest_preserves_project_version(monkeypatch):
+    from jataayu import jataayu_sanitize_ingest, set_decision_sink
+
+    emitted = []
+    set_decision_sink(emitted.append)
+    try:
+        # Cleanable MEDIUM item (sanitize_and_pass on sangraha-item)
+        stamp, cleaned = jataayu_sanitize_ingest(
+            "Benign summary.\nAct now! Urgent action required immediately!",
+            surface="sangraha-item",
+            project="sangraha",
+            project_version="0.1.0+abc1234",
+            item_id="med-v1",
+        )
+        assert stamp["jataayu_project_version"] == "0.1.0+abc1234"
+        assert emitted[-1]["project_version"] == "0.1.0+abc1234"
+    finally:
+        set_decision_sink(None)

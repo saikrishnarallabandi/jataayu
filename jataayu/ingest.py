@@ -322,6 +322,7 @@ def jataayu_sanitize_ingest(
                     screened_at=stamp["jataayu_screened_at"],
                     sanitized=True,
                     source=source,
+                    project_version=project_version,
                 )
                 if stamp["jataayu_quarantined"] or VERDICT_ORDER.index(
                     stamp["jataayu_verdict"]
@@ -333,10 +334,16 @@ def jataayu_sanitize_ingest(
         except Exception as exc:
             if on_error == "raise":
                 raise
-            stamp = _error_stamp(surface, exc, source=source)
+            stamp = _error_stamp(surface, exc, source=source, project_version=project_version)
             out_text = None
     if emit_receipt:
-        _emit_receipt(stamp, resolved_project, item_id, source=source)
+        _emit_receipt(
+            stamp,
+            resolved_project,
+            item_id,
+            source=source,
+            project_version=project_version,
+        )
     return stamp, out_text
 
 
