@@ -63,7 +63,7 @@ DEFAULT_FLEET_LEDGER_ENV = "JATAAYU_LEDGER_PATH"
 # §5.3 names it as a category, so the stamp exposes it explicitly.
 _DERIVED_CATEGORIES = (("PI-006", "delimiter_injection"),)
 
-_SAFE_TOKEN = re.compile(r"[a-zA-Z0-9_.:/-]{1,100}\Z")
+_SAFE_TOKEN = re.compile(r"[a-zA-Z0-9_.:/+-]{1,100}\Z")
 
 _policy_version_cache: Optional[str] = None
 
@@ -74,6 +74,12 @@ def default_fleet_ledger_path() -> Path:
     if env_path:
         return Path(env_path).expanduser()
     return Path.home() / ".jataayu" / "fleet-receipts.jsonl"
+
+
+def _jataayu_version() -> str:
+    from jataayu import __version__
+
+    return __version__
 
 
 def ingest_policy_version() -> str:
@@ -159,6 +165,7 @@ def jataayu_make_verdict_stamp(
     sanitized: bool = False,
     screening_error: Optional[str] = None,
     source: Optional[str] = None,
+    project_version: Optional[str] = None,
 ) -> dict:
     """Build the §5.3 verdict stamp from a screening result.
 
@@ -181,7 +188,9 @@ def jataayu_make_verdict_stamp(
     return {
         "jataayu_verdict": verdict,
         "jataayu_categories": categories,
+        "jataayu_version": _jataayu_version(),
         "jataayu_policy_version": ingest_policy_version(),
+        "jataayu_project_version": _safe_token(project_version),
         "jataayu_surface": surface,
         "jataayu_screened_at": screened_at or _utc_now(),
         "jataayu_quarantined": True
@@ -194,9 +203,19 @@ def jataayu_make_verdict_stamp(
     }
 
 
-def _error_stamp(surface: str, exc: BaseException, *, source: Optional[str] = None) -> dict:
+def _error_stamp(
+    surface: str,
+    exc: BaseException,
+    *,
+    source: Optional[str] = None,
+    project_version: Optional[str] = None,
+) -> dict:
     return jataayu_make_verdict_stamp(
-        {}, surface=surface, screening_error=type(exc).__name__, source=source
+        {},
+        surface=surface,
+        screening_error=type(exc).__name__,
+        source=source,
+        project_version=project_version,
     )
 
 
@@ -205,6 +224,7 @@ def jataayu_screen_ingest(
     *,
     surface: str,
     project: Optional[str] = None,
+    project_version: Optional[str] = None,
     item_id: Optional[str] = None,
     source: Optional[str] = None,
     use_llm: bool = False,
@@ -224,13 +244,21 @@ def jataayu_screen_ingest(
 
     try:
         result = _get_inbound_guard(use_llm=use_llm).check(content, surface=surface)
-        stamp = jataayu_make_verdict_stamp(result, surface=surface, source=source)
+        stamp = jataayu_make_verdict_stamp(
+            result, surface=surface, source=source, project_version=project_version
+        )
     except Exception as exc:
         if on_error == "raise":
             raise
-        stamp = _error_stamp(surface, exc, source=source)
+        stamp = _error_stamp(surface, exc, source=source, project_version=project_version)
     if emit_receipt:
-        _emit_receipt(stamp, project or profile.get("project"), item_id, source=source)
+        _emit_receipt(
+            stamp,
+            project or profile.get("project"),
+            item_id,
+            source=source,
+            project_version=project_version,
+        )
     return stamp
 
 
@@ -239,6 +267,7 @@ def jataayu_sanitize_ingest(
     *,
     surface: str,
     project: Optional[str] = None,
+    project_version: Optional[str] = None,
     item_id: Optional[str] = None,
     source: Optional[str] = None,
     use_llm: bool = False,
@@ -264,6 +293,7 @@ def jataayu_sanitize_ingest(
         content,
         surface=surface,
         project=resolved_project,
+        project_version=project_version,
         item_id=item_id,
         source=source,
         use_llm=use_llm,
@@ -292,6 +322,7 @@ def jataayu_sanitize_ingest(
                     screened_at=stamp["jataayu_screened_at"],
                     sanitized=True,
                     source=source,
+                    project_version=project_version,
                 )
                 if stamp["jataayu_quarantined"] or VERDICT_ORDER.index(
                     stamp["jataayu_verdict"]
@@ -303,10 +334,16 @@ def jataayu_sanitize_ingest(
         except Exception as exc:
             if on_error == "raise":
                 raise
-            stamp = _error_stamp(surface, exc, source=source)
+            stamp = _error_stamp(surface, exc, source=source, project_version=project_version)
             out_text = None
     if emit_receipt:
-        _emit_receipt(stamp, resolved_project, item_id, source=source)
+        _emit_receipt(
+            stamp,
+            resolved_project,
+            item_id,
+            source=source,
+            project_version=project_version,
+        )
     return stamp, out_text
 
 
@@ -356,6 +393,7 @@ def make_ingest_receipt(
     stamp: dict,
     *,
     project=None,
+    project_version=None,
     item_id=None,
     source=None,
 ) -> dict:
@@ -363,12 +401,16 @@ def make_ingest_receipt(
     surface = stamp.get("jataayu_surface")
     profile = SURFACE_PROFILES.get(surface, {})
     resolved_source = source if source is not None else stamp.get("jataayu_source")
+    resolved_project_version = (
+        project_version if project_version is not None else stamp.get("jataayu_project_version")
+    )
     return {
         "schema_version": 1,
         "kind": "decision_receipt",
         "ts": stamp.get("jataayu_screened_at") or _utc_now(),
         "decision_id": uuid.uuid4().hex,
         "project": project or profile.get("project"),
+        "project_version": _safe_token(resolved_project_version),
         "surface": surface,
         "source": _safe_token(resolved_source),
         "verdict": stamp.get("jataayu_verdict") or "ERROR",
@@ -376,6 +418,7 @@ def make_ingest_receipt(
         "categories": list(stamp.get("jataayu_categories") or []),
         "quarantined": bool(stamp.get("jataayu_quarantined")),
         "sanitized": bool(stamp.get("jataayu_sanitized")),
+        "jataayu_version": stamp.get("jataayu_version") or _jataayu_version(),
         "policy_version": stamp.get("jataayu_policy_version"),
         "risk_score": stamp.get("jataayu_risk_score"),
         "screening_error": stamp.get("jataayu_screening_error"),
@@ -388,8 +431,16 @@ def _emit_record(record: dict) -> None:
     emit_decision(record)
 
 
-def _emit_receipt(stamp: dict, project, item_id, *, source=None) -> None:
-    _emit_record(make_ingest_receipt(stamp, project=project, item_id=item_id, source=source))
+def _emit_receipt(stamp: dict, project, item_id, *, source=None, project_version=None) -> None:
+    _emit_record(
+        make_ingest_receipt(
+            stamp,
+            project=project,
+            project_version=project_version,
+            item_id=item_id,
+            source=source,
+        )
+    )
 
 
 def _append_locked_jsonl(path: Optional[Union[str, Path]], record: dict) -> dict:
@@ -413,6 +464,7 @@ def append_ingest_receipt(
     stamp: dict,
     *,
     project=None,
+    project_version=None,
     item_id=None,
     source=None,
 ) -> dict:
@@ -422,7 +474,13 @@ def append_ingest_receipt(
     writers across Sangraha, Arbitrage, and Prahaar do not interleave lines.
     Pass `path=None` to write to `default_fleet_ledger_path()`.
     """
-    record = make_ingest_receipt(stamp, project=project, item_id=item_id, source=source)
+    record = make_ingest_receipt(
+        stamp,
+        project=project,
+        project_version=project_version,
+        item_id=item_id,
+        source=source,
+    )
     return _append_locked_jsonl(path, record)
 
 
@@ -464,6 +522,7 @@ def _make_steering_receipt(
         "surface": surface,
         "step": _safe_token(step) or "unknown_step",
         "mode": mode,
+        "jataayu_version": _jataayu_version(),
         "policy_version": ingest_policy_version(),
         **counts,
     }

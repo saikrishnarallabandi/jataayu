@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 
 
-SAFE_TOKEN = re.compile(r"[a-zA-Z0-9_.:/-]{1,100}\Z")
+SAFE_TOKEN = re.compile(r"[a-zA-Z0-9_.:/+-]{1,100}\Z")
 
 
 def label(value):
@@ -55,7 +55,15 @@ def summarize(lines):
         if kind == "steering_consumption":
             s_dims = {
                 k: label(row.get(k))
-                for k in ("project", "surface", "step", "mode", "policy_version")
+                for k in (
+                    "project",
+                    "project_version",
+                    "surface",
+                    "step",
+                    "mode",
+                    "jataayu_version",
+                    "policy_version",
+                )
             }
             s_key = tuple(s_dims.values())
             if s_key not in steering_groups:
@@ -107,7 +115,9 @@ def summarize(lines):
                 "mode",
                 # Ingest receipts (v0.5.0 §5.4): project/surface/verdict/item_id.
                 "project",
+                "project_version",
                 "surface",
+                "jataayu_version",
                 "policy_version",
             )
         }
