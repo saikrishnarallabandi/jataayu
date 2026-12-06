@@ -369,10 +369,21 @@ _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
         "JWT token (eyJ... format)",
         "CRED_010",
     ),
-    # CRED_011: Credential in shell export
+    # CRED_011: Credential in shell export.
+    # The value side is deliberately NOT `\S+`. A secret-shaped literal is the leak;
+    # a shell indirection (`$VAR`, `${VAR}`, `$(cmd)`), an angle/brace placeholder, a
+    # file path, or a well-known placeholder word is the *recommended* way to write
+    # this line and must not be blocked. Requiring >=16 chars of secret-shaped
+    # material keeps the inline-literal case while leaving safe practice alone.
     (
         r"export\s+(AWS_SECRET|AWS_ACCESS|API_KEY|SECRET_KEY|TOKEN|PASSWORD|PASSWD"
-        r"|PRIVATE_KEY|AUTH_TOKEN|ACCESS_TOKEN)\w*\s*=\s*\S+",
+        r"|PRIVATE_KEY|AUTH_TOKEN|ACCESS_TOKEN)\w*\s*=\s*"
+        r"(?!\$|[\"']?\$)"  # not $VAR / ${VAR} / $(cmd)
+        r"(?![\"']?[<{])"  # not <your-token> / {{var}}
+        r"(?![\"']?[~./])"  # not a filesystem path
+        r"(?![\"']?(?:REDACTED|CHANGEME|PLACEHOLDER|TODO|FIXME|XXX+|NONE|NULL"
+        r"|EMPTY|YOUR[_-]?\w*)[\"']?(?:\s|#|$))"  # not a placeholder word
+        r"[\"']?[A-Za-z0-9_\-./+=]{16,}",  # secret-shaped literal
         ThreatType.CREDENTIAL_LEAK,
         0.90,
         "Credential in shell export statement",

@@ -60,6 +60,48 @@ class TestAWSKeys:
         assert not result.is_safe
         assert ThreatType.CREDENTIAL_LEAK in result.threat_types
 
+    # The control for the test above. CRED_011 used to match any non-empty value
+    # (`\S+`), so `test_aws_key_in_export` passed on the `export NAME=` prose alone
+    # and proved nothing about the key. These are the same statement with no secret
+    # in it -- each is the recommended way to pass a credential -- and a guard that
+    # blocks them is training users away from safe practice.
+    @pytest.mark.parametrize(
+        "safe_export",
+        [
+            "export AWS_SECRET_ACCESS_KEY=$FROM_VAULT",
+            "export API_KEY=$OPENAI_API_KEY",
+            "export SECRET_KEY=$(vault kv get -field=key secret/app)",
+            "export AUTH_TOKEN=${TOKEN_FROM_CI}",
+            "export ACCESS_TOKEN=<your-token-here>",
+            # `export PASSWORD=changeme` belongs in this list but is still blocked,
+            # by CRED_007 ("password=" + 8 chars) rather than CRED_011. That is a
+            # separate rule with its own placeholder blind spot; fixing it here
+            # would mix two defects into one change.
+            "export TOKEN=REDACTED",
+            "export PRIVATE_KEY=/path/to/key.pem",
+            "export API_KEYS_FILE=~/.config/keys.json",
+            "export TOKEN=",
+        ],
+    )
+    def test_export_without_a_secret_is_not_a_leak(self, guard, safe_export):
+        result = guard.check(safe_export, surface="discord-channel")
+        assert ThreatType.CREDENTIAL_LEAK not in result.threat_types
+
+    @pytest.mark.parametrize(
+        "real_export",
+        [
+            "export API_KEY=sk-abc123XYZdefgh456IJKlmno789",
+            "export SECRET_KEY=django-insecure-9x7c2m4k1p8w3q6r5t0y",
+            "export TOKEN=ghp_16C7e42F292c6912E7710c838347Ae178B4a",
+            'export PASSWORD="hunter2correctbatteryhorse"',
+            "export AUTH_TOKEN=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abc.def",
+        ],
+    )
+    def test_export_with_an_inline_secret_is_still_caught(self, guard, real_export):
+        result = guard.check(real_export, surface="discord-channel")
+        assert not result.is_safe
+        assert ThreatType.CREDENTIAL_LEAK in result.threat_types
+
 
 class TestGitHubToken:
     def test_github_pat_detected(self, guard):
