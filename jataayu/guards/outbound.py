@@ -338,9 +338,23 @@ _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
         "Database connection string with embedded credentials",
         "CRED_006",
     ),
-    # CRED_007: Hardcoded passwords in common patterns
+    # CRED_007: Hardcoded passwords in common patterns.
+    # The value side is deliberately not a bare character-class run. A real password
+    # literal is the leak; an environment indirection (`$PW`, `${PW}`, `$(cmd)`), an
+    # angle/brace placeholder, a file path, a repeated-character mask (`xxxxxxxx`,
+    # `********`), or a well-known placeholder word is how documentation, templates
+    # and config samples are *supposed* to write this line, and must not be blocked.
     (
-        r"(password|passwd|pwd|pass)\s*[:=]\s*['\"]?[A-Za-z0-9!@#$%^&*()_+\-=]{8,}['\"]?",
+        r"(password|passwd|pwd|pass)\s*[:=]\s*"
+        r"(?![\"']?[$])"  # not $PW / ${PW} / $(cmd)
+        r"(?![\"']?[<{])"  # not <your-password> / {{ pw }}
+        r"(?![\"']?[~./])"  # not a filesystem path
+        r"(?![\"']?(?:CHANGEME|CHANGEIT|CHANGE[_-]?ME|PLACEHOLDER|REDACTED|TODO"
+        r"|FIXME|NONE|NULL|EMPTY|DUMMY|SOMEPASSWORD|NOTAREALPASSWORD|HUNTER2"
+        r"|(?:EXAMPLE|TEST|FAKE|DUMMY|MY|SAMPLE)[_-]?PASS(?:WORD)?"
+        r"|(?:YOUR|INSERT|SECRET|PASSWORD)[_-]?\w*)[\"']?(?:\s|#|$))"  # placeholder word
+        r"(?!([A-Za-z0-9!@#$%^&*()_+\-=])\2{6,}[\"']?\s*$)"  # not xxxxxxxx / ********
+        r"['\"]?[A-Za-z0-9!@#$%^&*()_+\-=]{8,}['\"]?",
         ThreatType.CREDENTIAL_LEAK,
         0.82,
         "Hardcoded password pattern",
