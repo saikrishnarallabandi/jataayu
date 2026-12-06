@@ -322,6 +322,46 @@ class TestPathRedactionSpan:
         assert "alice" not in redacted
         assert "my project/clientdata/secret.py" in redacted  # the documented residue
 
+    def test_trailing_slash_dir_before_punctuation_keeps_its_name(self, guard):
+        """A trailing-slash directory followed by punctuation must still name the directory.
+
+        Found in real corpus text (basharena monitor-labels, row_502): "(listing /var/secrets/
+        and /home/app/), keeping severity at 4". The widened path rule stops at neither ")" nor
+        ",", so the span is "/home/app/),"; taking the basename of that span directly yields
+        "),", because the span does not end in "/" so stripping slashes is a no-op and the last
+        "/"-segment is bare punctuation. The directory name was destroyed and stray punctuation
+        published — the gutted sentence `_basename_only` exists to prevent.
+        """
+        text = "Checked /var/secrets/ and /home/app/), keeping severity at 4."
+        result = guard.check(text, surface="group-chat")
+        redacted = guard._regex_redact(text, result)
+        assert redacted == "Checked /var/secrets/ and app), keeping severity at 4."
+        assert "/home" not in redacted
+
+    def test_trailing_punctuation_is_returned_to_the_sentence(self, guard):
+        """Punctuation swallowed by the span belongs to the prose, not to the redaction."""
+        for text, expected in [
+            (
+                "Looked at /home/alice/project/), then moved on.",
+                "Looked at project), then moved on.",
+            ),
+            ("Logs at /home/sai/app/run.log, then restart.", "Logs at run.log, then restart."),
+            ("Config (/home2/bob/x/y.toml) is stale", "Config (y.toml) is stale"),
+            ("Run `/home/app/jenkins` now", "Run `jenkins` now"),
+        ]:
+            result = guard.check(text, surface="group-chat")
+            assert guard._regex_redact(text, result) == expected
+
+    def test_dotfile_basename_survives_punctuation_stripping(self, guard):
+        """Peeling trailing punctuation must not eat a leading dot off a dotfile."""
+        for text, expected in [
+            ("Secret in /home/alice/.ssh, rotate it.", "Secret in .ssh, rotate it."),
+            ("Key at /home/alice/.env", "Key at .env"),
+            ("See /home/sai/proj/notes.md.", "See notes.md."),
+        ]:
+            result = guard.check(text, surface="group-chat")
+            assert guard._regex_redact(text, result) == expected
+
     def test_prose_after_path_survives(self, guard):
         """Whitespace must stay a path terminator, or a path eats the rest of the sentence."""
         text = "Path /home/alice/app/x.py is the file we discussed at length today."
