@@ -634,3 +634,37 @@ def test_phase0_fp_pact_as_and_stray_zero_width():
         ]
         is True
     )
+
+
+def test_jataayu_and_project_versions_in_stamp_and_receipt(tmp_path):
+    from jataayu import __version__, append_ingest_receipt, make_ingest_receipt
+    from jataayu.observability import summarize
+
+    stamp = jataayu_screen_ingest(
+        "RBI holds repo rate steady.",
+        surface="sangraha-item",
+        project="sangraha",
+        project_version="0.1.0+d313684",
+        item_id="item-v1",
+        source="rss:reuters",
+        emit_receipt=False,
+    )
+    assert stamp["jataayu_version"] == __version__
+    assert stamp["jataayu_project_version"] == "0.1.0+d313684"
+
+    receipt = make_ingest_receipt(stamp, project="sangraha", item_id="item-v1")
+    assert receipt["jataayu_version"] == __version__
+    assert receipt["project_version"] == "0.1.0+d313684"
+
+    ledger = tmp_path / "fleet.jsonl"
+    append_ingest_receipt(
+        ledger,
+        stamp,
+        project="sangraha",
+        project_version="0.1.0+d313684",
+        item_id="item-v1",
+    )
+    summary = summarize(ledger.read_text().splitlines())
+    dims = summary["groups"][0]["dimensions"]
+    assert dims["jataayu_version"] == __version__
+    assert dims["project_version"] == "0.1.0+d313684"
