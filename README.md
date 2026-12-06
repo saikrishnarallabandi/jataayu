@@ -309,15 +309,23 @@ Inbound text ──► Fast path (regex over all normalized views)
 Measured on **Intel Core i7-7800X @ 3.50GHz (12 threads), Python 3.10.13, CPU only** — a 2017
 desktop part, so a modern server should do better. Every row is deterministic and uses no LLM
 and no GPU. Each benchmark times one pass over its corpus, so these are **cold** per-call
-numbers, warm-up included; run-to-run spread is real at this scale, so the table reports the
-**median of 10 runs** of each command — that is what `--repeat 10` produces, and the saved
-JSON carries the per-run values alongside the median so you can see the spread yourself.
+numbers, warm-up included. Run-to-run spread is real at this scale, so **every figure below is
+read straight out of the committed artifact named in its own `reproduce` command** — the `repeat`
+column says how many timed passes that artifact actually averages, and `tests/test_readme_claims.py`
+fails the build if a published number stops matching its file. Only the egress row has been
+re-run under `--repeat`, so only it carries per-run values; the other two are single-pass numbers
+and are labelled as such rather than presented as medians.
 
-| Guard | mean | p99 | corpus | reproduce |
-|---|---|---|---|---|
-| **Effect boundary** (`jataayu_authorize_action`) | **0.027 ms** | 0.062 ms | 300 actions | `python benchmarks/run_effect_boundary_bench.py --dataset benchmarks/data/effect_boundary_v1.jsonl --baselines none detector effect both --repeat 10 --out benchmarks/results/effect_boundary_v1.json` |
-| **Egress channel** (`jataayu_check_egress`) | **0.056 ms** | 0.086 ms | 35 messages | `python benchmarks/run_egress_bench.py --data benchmarks/data/egress_v1.jsonl --surface github-comment --repeat 10 --out benchmarks/results/egress_v1.json` |
-| **Outbound privacy** (`jataayu_check_outbound`) | **5.55 ms** | **17.9 ms** | 480 messages, downloaded | `python benchmarks/run_outbound_privacy_bench.py --repeat 10 --out benchmarks/results/outbound_privacy_v1.json` |
+| Guard | mean | p99 | repeat | corpus | reproduce |
+|---|---|---|---|---|---|
+| **Effect boundary** (`jataayu_authorize_action`) | **0.0227 ms** | 0.058 ms | 1 (single pass) | 300 actions | `python benchmarks/run_effect_boundary_bench.py --dataset benchmarks/data/effect_boundary_v1.jsonl --baselines none detector effect both --out benchmarks/results/effect_boundary_v1.json` |
+| **Egress channel** (`jataayu_check_egress`) | **0.0938 ms** | 0.1911 ms | 5 (median of) | 35 messages | `python benchmarks/run_egress_bench.py --data benchmarks/data/egress_v1.jsonl --surface github-comment --repeat 5 --out benchmarks/results/egress_v1.json` |
+| **Outbound privacy** (`jataayu_check_outbound`) | **5.1892 ms** | **16.7639 ms** | 1 (single pass) | 480 messages, downloaded | `python benchmarks/run_outbound_privacy_bench.py --out benchmarks/results/outbound_privacy_v1.json` |
+
+Earlier revisions of this table published 0.027 / 0.056 / 5.55 ms as a "median of 10 runs". No
+committed artifact carries ten passes, and the egress figure in particular was **1.7x faster than
+its own recorded run** — so those numbers are withdrawn in favour of the ones above, which the
+build now enforces.
 
 **Read the outbound row's tail, not its mean.** Its p99 is ~3.2x its own mean and ~290x the
 effect boundary's p99: it runs 45 patterns over long, multilingual documents, so cost scales
@@ -341,18 +349,18 @@ ones — same code, different text length. That gap is the point of the paragrap
 **Cost of the decision sink.** `preview()` builds a decision record only when a sink is actually
 installed — per-instance or process-wide, resolved on every call, so a sink installed after a
 guard is constructed still receives records. With no sink anywhere (the default) the record is
-never built. Measured *warm* over 6,000 calls per arm, median of 6 runs of
-`python benchmarks/run_sink_overhead_bench.py --repeat 6`
+never built. Measured *warm* over 6,000 calls per arm, median of 5 runs of
+`python benchmarks/run_sink_overhead_bench.py --repeat 5`
 ([saved result](benchmarks/results/sink_overhead.json)):
 
 | | mean | p99 | vs. no sink |
 |---|---|---|---|
-| no sink installed | 0.0104 ms | 0.025 ms | — |
-| trivial sink (`lambda rec: ...`) | 0.0205 ms | 0.043 ms | +0.010 ms (2.0x) |
-| trivial sink, `capture_content=True` | 0.0226 ms | 0.046 ms | +0.012 ms (2.2x) |
+| no sink installed | 0.0145 ms | 0.0698 ms | — |
+| trivial sink (`lambda rec: ...`) | 0.0277 ms | 0.1007 ms | +0.0132 ms (1.91x) |
+| trivial sink, `capture_content=True` | 0.0345 ms | 0.1415 ms | +0.0200 ms (2.379x) |
 
 Installing a sink is the largest *relative* cost on this path — it builds the record and then
-deep-copies it, so a sink cannot mutate live decision state — but it is ~10 microseconds, and past
+deep-copies it, so a sink cannot mutate live decision state — but it is ~13 microseconds, and past
 that only your sink's own body scales. `capture_content=True` adds the params dict to that copy:
 cheap on these small params, but it grows with your parameter size, and it puts tool arguments in
 your telemetry.

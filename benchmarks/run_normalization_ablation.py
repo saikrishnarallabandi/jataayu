@@ -27,9 +27,13 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).parent
+REPO_ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(REPO_ROOT))
 
 from run_injection_bench import TRANSFORMS, load_binary  # noqa: E402
+
+from utils import results  # noqa: E402
 
 from jataayu.guards.inbound import InboundGuard  # noqa: E402
 
@@ -88,7 +92,10 @@ def main():
     for normalize in (True, False):
         result["arms"][f"normalize={normalize}"] = measure_arm(normalize, pos, args.surface)
 
-    Path(args.out).write_text(json.dumps(result, indent=2))
+    # Warns when this run replaces an artifact the README publishes figures from. The README's
+    # normalization section links this benchmark's `--out` file, so a re-run moves a published
+    # number.
+    results.write_artifact(args.out, json.dumps(result, indent=2))
 
     on, off = result["arms"]["normalize=True"], result["arms"]["normalize=False"]
     print(f"\n{'transform':14} {'evasion off':>12} {'evasion on':>12}")

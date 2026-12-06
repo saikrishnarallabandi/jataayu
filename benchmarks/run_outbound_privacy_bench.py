@@ -62,9 +62,13 @@ from collections import defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).parent
+REPO_ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(REPO_ROOT))
 
 from bench_latency import median_of_runs, summarize  # noqa: E402
+
+from utils import results  # noqa: E402
 
 from jataayu import jataayu_check_outbound  # noqa: E402
 
@@ -517,7 +521,10 @@ def main():
         ],
     }
 
-    Path(args.out).write_text(json.dumps(result, indent=2))
+    # Warns when this run replaces an artifact the README publishes figures from. The README
+    # quotes this benchmark's detection/redaction figures from its `--out` file, so a re-run moves
+    # a published number.
+    results.write_artifact(args.out, json.dumps(result, indent=2))
 
     # ---- console summary --------------------------------------------------
     d = detection_status

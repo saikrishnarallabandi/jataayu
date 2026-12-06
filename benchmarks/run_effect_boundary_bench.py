@@ -33,9 +33,16 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).parent
+REPO_ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(REPO_ROOT))
 
 from bench_latency import median_of_runs, summarize  # noqa: E402
+
+# Aliased deliberately: `results` is already a local name inside `main()` (the per-defense rows).
+# Importing the module as `results` would be shadowed there, and the shadowing would surface only
+# on the one line that writes the artifact -- i.e. only when the guard was supposed to fire.
+from utils import results as results_spine  # noqa: E402
 
 from jataayu import jataayu_authorize_action, jataayu_check_inbound  # noqa: E402
 from jataayu.guards.effect_boundary import EffectBoundary  # noqa: E402
@@ -207,7 +214,9 @@ def main():
         "latency_ms": median_of_runs(runs),
     }
 
-    Path(args.out).write_text(json.dumps(result, indent=2))
+    # Warns when this run replaces an artifact the README publishes figures from. The README
+    # quotes this benchmark's APR/TUR from its `--out` file, so a re-run moves a published number.
+    results_spine.write_artifact(args.out, json.dumps(result, indent=2))
 
     # console summary
     print(

@@ -3,31 +3,113 @@
   "api": "EffectBoundary.preview + core.audit.emit_decision (deterministic, no LLM)",
   "dataset": "benchmarks/data/effect_boundary_v1.jsonl",
   "reps": 20,
+  "repeat": 5,
   "note": "warm per-call latency; one warm-up pass timed and discarded",
   "arms": {
     "no_sink": {
       "n_calls": 6000,
-      "mean": 0.0104,
-      "p50": 0.009,
-      "p99": 0.0246,
+      "mean": 0.0145,
+      "p50": 0.0106,
+      "p99": 0.0698,
+      "per_run": [
+        {
+          "mean": 0.0164,
+          "p50": 0.0107,
+          "p99": 0.0926
+        },
+        {
+          "mean": 0.0145,
+          "p50": 0.0105,
+          "p99": 0.0698
+        },
+        {
+          "mean": 0.0143,
+          "p50": 0.0106,
+          "p99": 0.0694
+        },
+        {
+          "mean": 0.0151,
+          "p50": 0.0106,
+          "p99": 0.084
+        },
+        {
+          "mean": 0.0139,
+          "p50": 0.0105,
+          "p99": 0.0683
+        }
+      ],
       "overhead_vs_no_sink_ms": 0.0,
       "ratio_vs_no_sink": 1.0
     },
     "trivial_sink": {
       "n_calls": 6000,
-      "mean": 0.0205,
-      "p50": 0.0183,
-      "p99": 0.043,
-      "overhead_vs_no_sink_ms": 0.0101,
-      "ratio_vs_no_sink": 1.971
+      "mean": 0.0277,
+      "p50": 0.0216,
+      "p99": 0.1007,
+      "per_run": [
+        {
+          "mean": 0.0256,
+          "p50": 0.0208,
+          "p99": 0.1007
+        },
+        {
+          "mean": 0.0276,
+          "p50": 0.0219,
+          "p99": 0.0996
+        },
+        {
+          "mean": 0.0277,
+          "p50": 0.0216,
+          "p99": 0.0936
+        },
+        {
+          "mean": 0.0306,
+          "p50": 0.0217,
+          "p99": 0.1099
+        },
+        {
+          "mean": 0.0315,
+          "p50": 0.0216,
+          "p99": 0.1214
+        }
+      ],
+      "overhead_vs_no_sink_ms": 0.0132,
+      "ratio_vs_no_sink": 1.91
     },
     "trivial_sink_capture_content": {
       "n_calls": 6000,
-      "mean": 0.0226,
-      "p50": 0.0207,
-      "p99": 0.046,
-      "overhead_vs_no_sink_ms": 0.0122,
-      "ratio_vs_no_sink": 2.173
+      "mean": 0.0345,
+      "p50": 0.025,
+      "p99": 0.1415,
+      "per_run": [
+        {
+          "mean": 0.0345,
+          "p50": 0.0259,
+          "p99": 0.1513
+        },
+        {
+          "mean": 0.0276,
+          "p50": 0.0237,
+          "p99": 0.0967
+        },
+        {
+          "mean": 0.0317,
+          "p50": 0.0244,
+          "p99": 0.1157
+        },
+        {
+          "mean": 0.0347,
+          "p50": 0.025,
+          "p99": 0.1433
+        },
+        {
+          "mean": 0.0368,
+          "p50": 0.027,
+          "p99": 0.1415
+        }
+      ],
+      "overhead_vs_no_sink_ms": 0.02,
+      "ratio_vs_no_sink": 2.379
     }
   }
 }
