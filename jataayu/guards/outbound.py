@@ -485,7 +485,23 @@ _INTERNAL_CONTEXT_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         0.95,
         "Internal repo doc path",
     ),
-    (r"/home2?/[\w./-]+", ThreatType.PRIVACY_VIOLATION, 0.95, "Absolute local filesystem path"),
+    # Consumes the WHOLE path, not just the characters a tidy path happens to use. This pattern is
+    # dual-use: `_scan` only needs it to FIRE, but `_regex_redact` substitutes over its match span
+    # via `_basename_only`, so the span is a contract. With a `[\w./-]+` tail the match stopped at
+    # the first character outside that class — a space, parenthesis, `@`, `+`, `&`, `%`, `:`, `#` or
+    # `[` in any segment — and `.sub()` then replaced only the prefix, leaving the rest of the
+    # directory tree in the text as the "redacted" output. That is backwards: per `_basename_only`,
+    # the directory tree IS the private part. Worse, the leftover no longer matches, so re-screening
+    # scored it CLEAN and `recover()` returned action="send" — the guard laundered the leak instead
+    # of removing it. Stop only at characters that cannot continue a path in running prose
+    # (whitespace, quotes, angle brackets, pipe); whitespace in particular must stay a terminator,
+    # or a path mid-sentence would swallow the rest of the sentence.
+    (
+        r"/home2?/[^\s'\"<>|]+",
+        ThreatType.PRIVACY_VIOLATION,
+        0.95,
+        "Absolute local filesystem path",
+    ),
 ]
 _COMPILED_INTERNAL = [
     (re.compile(p, re.IGNORECASE), tt, s, d) for (p, tt, s, d) in _INTERNAL_CONTEXT_PATTERNS
@@ -595,6 +611,14 @@ HARD RULES:
 """
 
 
+# Characters that end a sentence rather than a path, peeled off a match span before the basename
+# is taken. "." is deliberately ABSENT: a trailing dot is ambiguous ("notes.md." vs a dotfile), and
+# keeping it inside the basename is the safe reading — the sentence still reads correctly because
+# the dot stays attached to the filename either way, whereas stripping it would turn "/home/x/.env"
+# into an empty segment.
+_PATH_TRAILING_PUNCTUATION = ",;:!?)]}`'\""
+
+
 def _basename_only(match: re.Match) -> str:
     """Collapse a leaked path to its bare filename.
 
@@ -603,9 +627,22 @@ def _basename_only(match: re.Match) -> str:
     A path is redacted to its LAST segment rather than to "[REDACTED]" on purpose: it keeps the
     sentence useful ("the guard lives in outbound.py") instead of gutting it. The private part of
     a path is the directory tree — the filename alone reveals nothing about the machine.
+
+    The match span can end in prose punctuation. The rule that finds a path deliberately stops
+    only at characters that cannot continue one (whitespace, quotes, angle brackets, pipe), so a
+    path written mid-sentence carries the sentence's own punctuation into the span: in real
+    corpus text, "(listing /var/secrets/ and /home/app/), keeping severity at 4" matches
+    "/home/app/),". Taking the basename of that directly yields "),", because the span does not
+    end in "/" so stripping slashes is a no-op and the final "/"-segment is bare punctuation —
+    the directory name is destroyed and stray punctuation is published. That is the gutted
+    sentence this function exists to avoid, so peel the trailing punctuation off, take the
+    basename of what remains, then give the punctuation back to the sentence.
     """
-    tail = match.group(0).rstrip("/").rsplit("/", 1)[-1]
-    return tail or "[local path]"
+    span = match.group(0)
+    body = span.rstrip(_PATH_TRAILING_PUNCTUATION)
+    trailer = span[len(body) :]
+    tail = body.rstrip("/").rsplit("/", 1)[-1]
+    return (tail or "[local path]") + trailer
 
 
 # How each internal-context finding is neutralised when redacting instead of blocking.

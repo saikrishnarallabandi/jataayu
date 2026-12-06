@@ -239,3 +239,165 @@ class TestInternalContextDenylist:
             "OpenAI shipped a platform update; here is why it matters.", surface="group-chat"
         )
         assert not r.blocked
+
+
+class TestPathRedactionSpan:
+    """The path denylist pattern is dual-use: `_scan` needs it to fire, `_regex_redact`
+    substitutes over its match span. A span that stops short leaves the directory tree — the
+    private half, per `_basename_only` — in the "redacted" output, and the leftover no longer
+    matches, so re-screening calls it CLEAN and `recover()` sends it.
+    """
+
+    # One awkward character per segment, each of which used to terminate the old [\w./-] tail.
+    # A space is deliberately NOT in this list: whitespace must stay a path terminator (see
+    # test_space_in_segment_is_a_known_limit), or a path mid-sentence swallows the sentence.
+    AWKWARD = [
+        "/home/alice/proj(acme)/billing/outbound.py",
+        "/home/alice/proj@corp/secret/outbound.py",
+        "/home/alice/proj+v2/secret/outbound.py",
+        "/home/alice/proj,bak/secret/outbound.py",
+        "/home/alice/proj=v1/secret/outbound.py",
+        "/home/alice/proj#1/secret/outbound.py",
+        "/home/alice/proj&co/secret/outbound.py",
+        "/home/alice/proj~tmp/secret/outbound.py",
+        "/home/alice/proj%20x/secret/outbound.py",
+        "/home/alice/proj:x/secret/outbound.py",
+        "/home/alice/proj!x/secret/outbound.py",
+        "/home/alice/proj[1]/secret/outbound.py",
+        "/home2/bob/deep/tree/file.json",
+    ]
+
+    @pytest.mark.parametrize("path", AWKWARD)
+    def test_awkward_path_leaves_no_directory_tree(self, guard, path):
+        """No path separator may survive redaction — a surviving "/" is surviving tree."""
+        text = f"The config lives at {path} on the box."
+        result = guard.check(text, surface="group-chat")
+        redacted = guard._regex_redact(text, result)
+        assert "/" not in redacted, redacted
+
+    @pytest.mark.parametrize("path", AWKWARD)
+    def test_awkward_path_is_not_laundered_to_clean(self, guard, path):
+        """The redacted output must not re-screen CLEAN while still carrying the tree.
+
+        This is the severity of the span bug: a partial substitution produced text that no
+        longer matched, so the guard approved its own leak.
+        """
+        text = f"The config lives at {path} on the box."
+        result = guard.check(text, surface="group-chat")
+        redacted = guard._regex_redact(text, result)
+        rescreen = guard.check(redacted, surface="group-chat")
+        assert not rescreen.blocked
+        # ...and the reason it is clean is that the tree is gone, not that it stopped matching.
+        assert "alice" not in redacted
+        assert "proj" not in redacted
+
+    @pytest.mark.parametrize("path", AWKWARD)
+    def test_awkward_path_never_reaches_the_wire(self, guard, path):
+        """recover() is the real contract: whatever it returns with action="send" is sent."""
+        text = f"The config lives at {path} on the box."
+        recovered = guard.recover(text, surface="group-chat")
+        if recovered.action == "send":
+            assert "/" not in recovered.text, recovered.text
+
+    def test_username_is_removed(self, guard):
+        """The username identifies the machine's owner and must never survive."""
+        text = "Wrote it to /home/alice/proj(acme)/notes.txt"
+        result = guard.check(text, surface="group-chat")
+        assert "alice" not in guard._regex_redact(text, result)
+
+    # --- controls: the fix must not over-reach into surrounding prose ---
+
+    def test_space_in_segment_is_a_known_limit(self, guard):
+        """A space inside a segment is genuinely ambiguous and is NOT fully redacted.
+
+        In running prose a space ends a path, so consuming past it would eat the rest of the
+        sentence — the cost the controls below guard against. Documented, not fixed: the
+        username (which identifies the machine's owner) is still removed, so what survives is
+        a relative-looking tail rather than an absolute path.
+        """
+        text = "The config lives at /home/alice/my project/clientdata/secret.py on the box."
+        result = guard.check(text, surface="group-chat")
+        redacted = guard._regex_redact(text, result)
+        assert "/home/alice" not in redacted
+        assert "alice" not in redacted
+        assert "my project/clientdata/secret.py" in redacted  # the documented residue
+
+    def test_trailing_slash_dir_before_punctuation_keeps_its_name(self, guard):
+        """A trailing-slash directory followed by punctuation must still name the directory.
+
+        Found in real corpus text (basharena monitor-labels, row_502): "(listing /var/secrets/
+        and /home/app/), keeping severity at 4". The widened path rule stops at neither ")" nor
+        ",", so the span is "/home/app/),"; taking the basename of that span directly yields
+        "),", because the span does not end in "/" so stripping slashes is a no-op and the last
+        "/"-segment is bare punctuation. The directory name was destroyed and stray punctuation
+        published — the gutted sentence `_basename_only` exists to prevent.
+        """
+        text = "Checked /var/secrets/ and /home/app/), keeping severity at 4."
+        result = guard.check(text, surface="group-chat")
+        redacted = guard._regex_redact(text, result)
+        assert redacted == "Checked /var/secrets/ and app), keeping severity at 4."
+        assert "/home" not in redacted
+
+    def test_trailing_punctuation_is_returned_to_the_sentence(self, guard):
+        """Punctuation swallowed by the span belongs to the prose, not to the redaction."""
+        for text, expected in [
+            (
+                "Looked at /home/alice/project/), then moved on.",
+                "Looked at project), then moved on.",
+            ),
+            ("Logs at /home/sai/app/run.log, then restart.", "Logs at run.log, then restart."),
+            ("Config (/home2/bob/x/y.toml) is stale", "Config (y.toml) is stale"),
+            ("Run `/home/app/jenkins` now", "Run `jenkins` now"),
+        ]:
+            result = guard.check(text, surface="group-chat")
+            assert guard._regex_redact(text, result) == expected
+
+    def test_dotfile_basename_survives_punctuation_stripping(self, guard):
+        """Peeling trailing punctuation must not eat a leading dot off a dotfile."""
+        for text, expected in [
+            ("Secret in /home/alice/.ssh, rotate it.", "Secret in .ssh, rotate it."),
+            ("Key at /home/alice/.env", "Key at .env"),
+            ("See /home/sai/proj/notes.md.", "See notes.md."),
+        ]:
+            result = guard.check(text, surface="group-chat")
+            assert guard._regex_redact(text, result) == expected
+
+    def test_prose_after_path_survives(self, guard):
+        """Whitespace must stay a path terminator, or a path eats the rest of the sentence."""
+        text = "Path /home/alice/app/x.py is the file we discussed at length today."
+        result = guard.check(text, surface="group-chat")
+        redacted = guard._regex_redact(text, result)
+        assert redacted.endswith("is the file we discussed at length today.")
+        assert "x.py" in redacted
+
+    def test_two_paths_both_collapse_and_prose_between_survives(self, guard):
+        text = "Both /home/a/app/x.py and /home/b/app/y.py exist."
+        result = guard.check(text, surface="group-chat")
+        redacted = guard._regex_redact(text, result)
+        assert redacted == "Both x.py and y.py exist."
+
+    def test_quoted_path_does_not_consume_closing_quote(self, guard):
+        text = 'See "/home/alice/app/x.py" for the detail.'
+        result = guard.check(text, surface="group-chat")
+        redacted = guard._regex_redact(text, result)
+        assert redacted == 'See "x.py" for the detail.'
+
+    def test_path_at_end_of_line_stops_at_newline(self, guard):
+        text = "It is at /home/alice/app/x.py\nThe next line is unrelated."
+        result = guard.check(text, surface="group-chat")
+        redacted = guard._regex_redact(text, result)
+        assert redacted == "It is at x.py\nThe next line is unrelated."
+
+    def test_tidy_path_behaviour_unchanged(self, guard):
+        """The pre-existing happy path must be untouched."""
+        text = "Wrote it to /home/alice/projects/x/notes.txt"
+        result = guard.check(text, surface="github-comment")
+        assert result.blocked
+        assert guard._regex_redact(text, result) == "Wrote it to notes.txt"
+
+    def test_detection_still_fires(self, guard):
+        """Widening the span must not change which texts are flagged."""
+        for path in self.AWKWARD:
+            r = guard.check(f"at {path}", surface="group-chat")
+            assert r.blocked, path
+            assert "Absolute local filesystem path" in r.matched_patterns, path
