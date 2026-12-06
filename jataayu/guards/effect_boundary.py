@@ -38,6 +38,11 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Iterable, Optional
 
+from jataayu.core.normalize import (
+    NonStringToolName,
+    normalize_tool_name,
+    reject_non_str_tool_name,
+)
 from jataayu.core.taint import (
     _SHELL_SINK_TOOLS,
     _FILE_WRITE_TOOLS,
@@ -687,10 +692,24 @@ def _canonical(tool_name: str, params: dict) -> str:
     Raises UncanonicalParams when no faithful canonical form exists. Callers must treat that as
     fail-closed (preview -> DENY, commit -> CommitRejected); it must never become an ALLOW.
     """
+    # A non-string tool name has no faithful canonical form, for exactly the reason _check_keys
+    # rejects non-string dict keys: `normalize_tool_name` returns "" for every non-string, so
+    # EVERY one of them canonicalizes to `"tool": ""` and they all share a single token keyed on
+    # `params` alone. The tool identity drops out of the binding entirely, and the token one
+    # preview issued validates for a different action. `fold_tool_name`'s ""-not-raise posture is
+    # right for the CLASSIFIER, where "" reaches the unrecognized fallback and the worst case is a
+    # missed classification; it is wrong here, where this function's whole contract is to refuse
+    # when it cannot bind. Rejected before the name is folded, so the refusal is on the type, not
+    # on a fold that already discarded the evidence.
+    if not isinstance(tool_name, str):
+        raise UncanonicalParams(
+            f"tool name must be a str to bind a commit token, got {type(tool_name).__name__}; "
+            f"every non-str name canonicalizes alike and could not be told apart"
+        )
     try:
         _check_keys(params, "", set())
         return json.dumps(
-            {"tool": tool_name.strip().lower(), "params": params},
+            {"tool": normalize_tool_name(tool_name), "params": params},
             sort_keys=True,
             separators=(",", ":"),
             default=_json_default,
@@ -758,11 +777,41 @@ class EffectBoundary:
 
         # tool_effects MERGES rather than overrides: the policy file is the org's tool
         # inventory, the kwarg is a local addition. Kwarg wins per key.
-        merged = dict(getattr(policy, "tool_effects", None) or {})
-        merged.update(tool_effects or {})
-        self.tool_effects: dict[str, EffectClass] = {
-            str(k).strip().lower(): _coerce_effect(k, v) for k, v in merged.items()
-        }
+        #
+        # Keys go through the same canonicalization as the lookup key in `_classify`, so an
+        # operator entry stays reachable no matter how the caller spells the name. But that
+        # makes two differently-spelled keys ONE entry, so each source is normalized
+        # separately and a within-source collision is rejected before the merge.
+        # `deploy_prod` / `Deploy_Prod` / Cyrillic-е `dеploy_prod` all normalize alike;
+        # collapsing them silently keeps whichever the mapping yielded last and DISCARDS the
+        # other declaration. Both spellings pass policy validation independently, so nothing
+        # upstream catches it, and the survivor can be the weaker class — a tool the operator
+        # declared `shell` authorized as `read`, decided by key order in their YAML. An
+        # ambiguous security declaration must fail closed and name itself, not resolve by
+        # dict ordering.
+        #
+        # The cross-source collapse is NOT a collision: a kwarg overriding the policy file's
+        # entry for the same tool is this map's documented precedence.
+        def _normalized(raw: dict, where: str) -> dict[str, EffectClass]:
+            out: dict[str, EffectClass] = {}
+            origin: dict[str, object] = {}
+            for k, v in raw.items():
+                key = normalize_tool_name(k)
+                if key in out:
+                    raise ValueError(
+                        f"{where}: tool_effects has two entries for tool {key!r} "
+                        f"({origin[key]!r} and {k!r}) that differ only in case, spacing or a "
+                        f"confusable character. They collapse into one entry and silently "
+                        f"discard one declaration — remove or rename one."
+                    )
+                out[key] = _coerce_effect(k, v)
+                origin[key] = k
+            return out
+
+        self.tool_effects: dict[str, EffectClass] = _normalized(
+            dict(getattr(policy, "tool_effects", None) or {}), "policy"
+        )
+        self.tool_effects.update(_normalized(dict(tool_effects or {}), "tool_effects="))
 
     # -- effect classification -------------------------------------------------
     def classify(self, tool_name: str) -> EffectClass:
@@ -771,7 +820,23 @@ class EffectBoundary:
 
     def _classify(self, tool_name: str) -> tuple[EffectClass, bool]:
         """(effect, recognized). `recognized` is False only at the step-4 fallback."""
-        t = tool_name.strip().lower()
+        # Fold confusables BEFORE any lookup. `_name_tokens` splits on [^a-zA-Z0-9]+, so a
+        # non-ASCII homoglyph does not merely fail to match — it SHATTERS the token that carried
+        # the signal (`ba<U+0455>h` -> ["ba", "h"]), and the name falls through to the step-4
+        # READ fallback, which is the lowest-severity class. Every lookup below, and both token
+        # helpers, therefore see a confusable-folded string.
+        #
+        # Two forms, deliberately: `t` is folded+stripped+lowercased for the exact-set lookups;
+        # `folded` keeps the original case because `_name_tokens` splits on camelCase boundaries
+        # and a pre-lowercased name would collapse `AmazonGetProductDetails` to a single token.
+        #
+        # A non-str name is refused rather than folded. `fold_tool_name` maps every non-string to
+        # `""`, which reaches the step-4 READ fallback — the LOWEST-severity class — so
+        # `classify(None)` and `classify(["bash"])` both answered READ while `classify("bash")`
+        # answered SHELL. On the pre-fold code this raised `AttributeError` from the bare
+        # `.strip().lower()`, so folding it silently was a regression, not a pre-existing gap.
+        folded = reject_non_str_tool_name(tool_name, where="EffectBoundary.classify")
+        t = folded.strip().lower()
         # 0. Caller-supplied inventory wins over everything, so a user can FIX a false
         #    positive on their own tool name — a fill-gaps-only map could not do that.
         if t in self.tool_effects:
@@ -794,13 +859,13 @@ class EffectBoundary:
         # 2. Token-level match for namespaced / snake_case / camelCase names that missed the
         #    exact sets. Ordered most-dangerous-first so a critical sink always wins over the
         #    benign READ fallback (e.g. `get_shell` -> SHELL, not READ).
-        toks = _name_tokens(tool_name)
+        toks = _name_tokens(folded)
         if not toks:
             # A name with no usable tokens ("", "***") matched nothing — same posture as
             # the step-4 fallback, so strict mode must gate it rather than wave it through.
             return EffectClass.READ, False
         tset = set(toks)
-        verbs, trailing, head = _verb_tokens(tool_name)
+        verbs, trailing, head = _verb_tokens(folded)
 
         # Exec effects (shell / code-eval) — severity-5, capability "exec". The verb decides;
         # the shell/interpreter tokens only qualify which of the two labels applies.
@@ -927,7 +992,22 @@ class EffectBoundary:
 
     # -- preview / commit ------------------------------------------------------
     def preview(self, tool_name: str, params: dict, values: Iterable[Value] = ()) -> PreviewResult:
-        effect, recognized = self._classify(tool_name)
+        # A non-str name cannot be classified OR bound to a token, but `preview`'s contract is to
+        # return a fail-closed verdict rather than to raise: it is the call an integration makes
+        # on every tool call, and a guard that raises where it could DENY hands the caller an
+        # unhandled exception to decide about — historically the place a broad `except` turns a
+        # refusal into a skipped check. So it is funnelled into the SAME DENY path that
+        # `UncanonicalParams` already takes below, keeping one refusal path and one telemetry
+        # record rather than a parallel early return. The effect class is only a label on that
+        # record here; the decision is DENY regardless of it, and `unrecognized` stays True.
+        # `classify()` itself still raises — it returns an effect class, with no way to say
+        # "refused".
+        try:
+            effect, recognized = self._classify(tool_name)
+            name_error: Optional[NonStringToolName] = None
+        except NonStringToolName as exc:
+            effect, recognized, name_error = EffectClass.READ, False, exc
+
         provs = [v.provenance for v in values]
         if provs:
             provenance = provs[0]
@@ -938,6 +1018,8 @@ class EffectBoundary:
 
         would_decision = None
         try:
+            if name_error is not None:
+                raise UncanonicalParams(str(name_error)) from name_error
             canonical = _canonical(tool_name, params)
         except UncanonicalParams as exc:
             # No canonical form means no token can bind this action, so ALLOW would authorize

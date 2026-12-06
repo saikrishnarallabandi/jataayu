@@ -119,6 +119,66 @@ def fold_confusables(text: str) -> str:
     return text.translate(_CONFUSABLE_TABLE)
 
 
+def fold_tool_name(tool_name: object) -> str:
+    """
+    Confusable-folded tool name, with original case preserved.
+
+    A tool name is an *identifier the caller supplies*, so it is attacker-reachable wherever the
+    agent's tool list is. Every lookup that decides a name's effect class must therefore see the
+    same folded form, or a name that resolves to a sink for one consumer resolves to the
+    permissive default for another.
+
+    Case is kept because the token splitters match on camelCase boundaries; lowercase only at the
+    point of an exact-set lookup (see `normalize_tool_name`). Folds exactly what the content path
+    already folds (`fold_confusables`: NFKC, zero-width/bidi strip, homoglyph -> ASCII), and
+    deliberately does NOT de-leet: `@`/`0`/`1`/`3` are legal in real tool names (`h2o_get`,
+    `s3_list`, `oauth2_token`) and mapping them would reclassify working tools.
+
+    Non-strings fold to `""` rather than raising: this is a pure string helper, and a *scanner*
+    that crashes on a malformed name is an availability bug. But `""` is NOT a safe answer for a
+    caller that then makes a security DECISION from it — it is indistinguishable from a name
+    carrying no signal, so it lands on whatever that caller's permissive default is. Any such
+    caller must reject the non-string itself, before folding; see `reject_non_str_tool_name`.
+    """
+    if not isinstance(tool_name, str):
+        return ""
+    return fold_confusables(tool_name)
+
+
+def normalize_tool_name(tool_name: object) -> str:
+    """Canonical lookup key for a tool name: `fold_tool_name`, stripped and lowercased."""
+    return fold_tool_name(tool_name).strip().lower()
+
+
+class NonStringToolName(TypeError):
+    """A tool name that must identify an action was not a string.
+
+    `TypeError` because that is what the bare `tool_name.strip().lower()` these call sites used
+    to do raised: callers that already treat a malformed name as a programming error keep
+    working, and the subclass lets a caller that wants to fail closed catch it precisely.
+    """
+
+
+def reject_non_str_tool_name(tool_name: object, *, where: str) -> str:
+    """
+    Fold `tool_name`, refusing outright if it is not a string. Returns the folded name.
+
+    For every call site that turns a tool name into a security decision: an effect class, a sink,
+    a trace fact, a commit token. `fold_tool_name` maps EVERY non-string to the single value
+    `""`, which is a legal tool name carrying no signal, so a non-string does not merely fail to
+    match — it silently inherits the permissive fallback and all non-strings become
+    indistinguishable from each other. Refusing on the type keeps the refusal independent of a
+    fold that has already discarded the evidence.
+    """
+    if not isinstance(tool_name, str):
+        raise NonStringToolName(
+            f"{where}: tool name must be a str, got {type(tool_name).__name__}. Every non-str "
+            f"name folds to the empty string, so it would be classified as an unnamed tool "
+            f"rather than the action it stands for."
+        )
+    return fold_tool_name(tool_name)
+
+
 # ---------------------------------------------------------------------------
 # Deshatter — invert character-spacing attacks ("i g n o r e   a l l")
 # ---------------------------------------------------------------------------
