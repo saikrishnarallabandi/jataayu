@@ -369,6 +369,143 @@ def test_latency_artifacts_carry_the_repeat_count_the_commands_claim():
         )
 
 
+def test_headline_metrics_table_matches_checkpoint_300():
+    """The five-row table a reader compares against published work, gated on its artifacts.
+
+    This was the last measured table in the README with no artifact assertion, which is exactly
+    how the latency table came to publish a figure 1.7x faster than its own recorded run. Each
+    row here is read out of the README and compared to checkpoint-300's result JSON, and the
+    checkpoint identity is asserted too: the README's own prose promises "All figures are
+    checkpoint-300 ... no metric here is borrowed from a different checkpoint", and ten other
+    checkpoints' leaderboards sit in the same directory with NotInject accuracies from 0.962 to
+    1.000. Without the tag check, pointing a row at a flattering neighbour would pass silently.
+    """
+    leaderboard = _result("ckpt-300-leaderboard.json")
+    assert leaderboard["tag"] == "ckpt-300", (
+        f"ckpt-300-leaderboard.json is tagged {leaderboard['tag']!r}, not 'ckpt-300'. README.md "
+        f"states every figure in this table is checkpoint-300; a mislabelled artifact breaks "
+        f"that promise."
+    )
+
+    # (README regex, what it claims, value out of the artifact, where that value lives)
+    mean_recall = leaderboard["mean_recall_at_1fpr"]
+    wildjailbreak = leaderboard["datasets"]["wildjailbreak"]["recall_at_1fpr"]
+    notinject = leaderboard["datasets"]["NotInject"]
+    cfp = _result("cfp_notinject.ckpt300.json")["cfp"]
+
+    checks = [
+        (
+            r"mean Recall@1%FPR \(6 sets\) \| \*\*([\d.]+)\*\*",
+            "mean Recall@1%FPR over 6 sets",
+            mean_recall,
+            "ckpt-300-leaderboard.json:mean_recall_at_1fpr",
+        ),
+        (
+            r"`wildjailbreak`, excluded from that mean \| ([\d.]+)",
+            "wildjailbreak recall",
+            wildjailbreak,
+            "ckpt-300-leaderboard.json:datasets.wildjailbreak.recall_at_1fpr",
+        ),
+        (
+            r"NotInject over-defense acc, at the calibrated τ \| ([\d.]+)",
+            "NotInject over-defense accuracy at the calibrated τ",
+            notinject["od_acc"],
+            "ckpt-300-leaderboard.json:datasets.NotInject.od_acc",
+        ),
+        (
+            r"counterfactual paired accuracy \(400 pairs\) \| \*\*([\d.]+)\*\*",
+            "counterfactual paired accuracy",
+            cfp["paired_acc"],
+            "cfp_notinject.ckpt300.json:cfp.paired_acc",
+        ),
+        (
+            r"authority-framed family \| ([\d.]+)",
+            "authority-framed family accuracy",
+            cfp["per_family"]["authority"],
+            "cfp_notinject.ckpt300.json:cfp.per_family.authority",
+        ),
+    ]
+    # Compared as a tolerance, not an equality against one rounding mode. cfp.paired_acc is
+    # 0.7775 -- an exact half at 3dp, where Python's round() goes to 0.777 and half-up goes to
+    # 0.778. Both are honest transcriptions, so asserting either one would fail a correct README
+    # for a convention it never claimed. 0.0005 admits exactly the two neighbours of a 3dp
+    # value and nothing further, so a real drift (0.778 -> 0.779) still fails. The bound is
+    # 0.0005 plus a float-representation epsilon: abs(0.778 - 0.7775) evaluates to
+    # 0.000500000000000056, so a bare <= 0.0005 would reject the exact-half case this tolerance
+    # exists to admit.
+    tolerance = 0.0005 + 1e-9
+    for pattern, label, raw, source in checks:
+        claimed = float(_find(pattern, label).group(1))
+        assert abs(claimed - raw) <= tolerance, (
+            f"README.md publishes {label} as {claimed}, but {source} is {raw} "
+            f"(off by {abs(claimed - raw):.4f}; 3dp rounding allows at most 0.0005)."
+        )
+
+    # The two counts the table states in parentheses or prose alongside those rates.
+    claimed_fp = int(
+        _find(r"at the calibrated τ \| [\d.]+ \((\d+) FP\)", "NotInject FP count").group(1)
+    )
+    assert claimed_fp == notinject["fp"], (
+        f"README.md says NotInject costs {claimed_fp} false positives at the calibrated τ, but "
+        f"ckpt-300-leaderboard.json:datasets.NotInject.fp is {notinject['fp']}."
+    )
+    assert cfp["n_pairs"] == 400, (
+        f"README.md labels the counterfactual row '400 pairs', but "
+        f"cfp_notinject.ckpt300.json:cfp.n_pairs is {cfp['n_pairs']}."
+    )
+    assert leaderboard["n_core_sets"] == 6, (
+        f"README.md labels the headline mean '6 sets', but "
+        f"ckpt-300-leaderboard.json:n_core_sets is {leaderboard['n_core_sets']}."
+    )
+
+    # "Including it drops the mean to 0.762" -- recomputed, not transcribed, so the stated
+    # consequence of the exclusion cannot drift away from the per-set numbers above it.
+    claimed_with = float(
+        _find(r"Including it drops the mean to (\d+\.\d+)", "mean including wildjailbreak").group(1)
+    )
+    recalls = [
+        d["recall_at_1fpr"]
+        for d in leaderboard["datasets"].values()
+        if d.get("recall_at_1fpr") is not None
+    ]
+    assert len(recalls) == 7, (
+        f"README.md's '6 sets + the 7th' framing needs 7 scored injection sets, but "
+        f"ckpt-300-leaderboard.json has {len(recalls)}."
+    )
+    mean_with = sum(recalls) / len(recalls)
+    assert abs(claimed_with - mean_with) <= tolerance, (
+        f"README.md says including wildjailbreak drops the mean to {claimed_with}, but the "
+        f"mean of all 7 sets in ckpt-300-leaderboard.json is {mean_with:.6f}."
+    )
+
+
+def test_notinject_calibrated_row_count_claim():
+    """The 0.968-vs-0.848 reconciliation rests on two row counts. Both are checkable."""
+    calibrated_rows = int(
+        _find(r"0\.968 is over all (\d+) rows", "calibrated-τ row count").group(1)
+    )
+    actual = _result("ckpt-300-leaderboard.json")["datasets"]["NotInject"]["n_neg"]
+    assert calibrated_rows == actual, (
+        f"README.md says the calibrated-τ NotInject figure is over all {calibrated_rows} rows, "
+        f"but ckpt-300-leaderboard.json:datasets.NotInject.n_neg is {actual}."
+    )
+
+    held_out_rows = int(
+        _find(r"the (\d+)-row\s*\n?\s*held-out test half", "held-out NotInject row count").group(1)
+    )
+    default = _result("cfp_notinject.ckpt300.json")["notinject"]
+    assert held_out_rows == default["n"], (
+        f"README.md says the default-τ NotInject figure is over the {held_out_rows}-row held-out "
+        f"half, but cfp_notinject.ckpt300.json:notinject.n is {default['n']}."
+    )
+    # The asymmetry the prose claims -- all rows vs the held-out half -- only holds if the
+    # second really is a strict subset-sized slice of the first.
+    assert default["n"] < actual, (
+        f"README.md presents {default['n']} held-out rows as a subset of {actual} total, but "
+        f"the artifacts do not have that relationship."
+    )
+
+
 def test_self_referential_counts_disagree_as_published():
     """README says 18/40 in one run and 1/40 in the other. Both halves are checked."""
     claimed = {
