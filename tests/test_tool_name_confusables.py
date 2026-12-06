@@ -34,12 +34,15 @@ unfixed tree — the shatter happened to leave `sh`, a real shell token. One spe
 worked by luck, which is why a spot check passed and the class of bug survived.
 """
 
+import dataclasses
+
 import pytest
 
 from jataayu.core.audit import SessionTrace, _MEMORY_READ_TOOLS
 from jataayu.core.normalize import fold_tool_name, normalize_tool_name
 from jataayu.core.taint import TaintSource, TaintTracker
 from jataayu.guards.effect_boundary import (
+    CommitRejected,
     Decision,
     EffectBoundary,
     EffectClass,
@@ -369,6 +372,101 @@ class TestCommitTokenCanonicalForm:
         )
         assert pv.approved is True
         assert boundary.commit(pv, {"command": "ls"}, lambda: "ran") == "ran"
+
+
+class TestNonStringToolNameCannotBindAToken:
+    """
+    A non-`str` tool name has no faithful canonical form, and must be refused rather than folded.
+
+    `fold_tool_name` returns `""` for any non-string — deliberately, and correctly, for the
+    *classifier*: there `""` reaches the unrecognized fallback, so a malformed name degrades to a
+    missed classification instead of taking the guard down with an AttributeError.
+
+    `_canonical` is the opposite situation. Its entire contract is to refuse when it cannot bind,
+    and `""` does not refuse — it *succeeds at the wrong thing*. Every non-string name serializes
+    to `"tool": ""`, so the tool identity drops out of the binding and all of them share one
+    token computed from `params` alone. Measured on the tree before this fix:
+
+        preview(None,     {"command": "echo hi"}) -> ALLOW  token=0cefc25171d239ab...
+        preview(123,      {"command": "echo hi"}) -> ALLOW  token=0cefc25171d239ab...  same
+        preview(["bash"], {"command": "echo hi"}) -> ALLOW  token=0cefc25171d239ab...  same
+
+    Three different actions, one token, and `commit()` ran the executor. On `main` all three
+    raised AttributeError from the bare `.strip().lower()`, so this is a regression introduced by
+    routing this call site through `normalize_tool_name`: the fold is right, the ""-fallback is
+    not, *here*.
+
+    Same non-injectivity `_check_keys` already rejects for non-string dict keys ({1: "a"} and
+    {"1": "a"} canonicalizing alike), so it gets the same posture: UncanonicalParams, which
+    `preview` turns into DENY in every mode and `commit` into CommitRejected.
+    """
+
+    BAD_NAMES = [None, 123, 1.5, True, b"bash", ["bash"], {"bash": 1}, ("bash",), object()]
+
+    @pytest.mark.parametrize("bad", BAD_NAMES)
+    def test_canonical_refuses_instead_of_folding_to_empty(self, bad):
+        from jataayu.guards.effect_boundary import UncanonicalParams, _canonical
+
+        with pytest.raises(UncanonicalParams):
+            _canonical(bad, {"command": "x"})
+
+    @pytest.mark.parametrize("bad", BAD_NAMES)
+    def test_preview_denies_and_mints_no_token(self, boundary, bad):
+        """The defect: these were ALLOWed with a token. No token can bind, so none is issued."""
+        pv = boundary.preview(bad, {"command": "echo hi"})
+        assert pv.decision is Decision.DENY
+        assert pv.commit_token is None
+        assert pv.approved is False
+
+    def test_two_different_non_string_names_do_not_share_a_token(self, boundary):
+        """The exploitable shape: distinct actions must never collapse onto one token."""
+        a = boundary.preview(None, {"command": "echo hi"})
+        b = boundary.preview(123, {"command": "echo hi"})
+        # Neither is authorized, so there is no token to share.
+        assert a.commit_token is None
+        assert b.commit_token is None
+
+    def test_commit_rejects_a_non_string_name(self, boundary):
+        """Rechecked at commit, not only at preview — commit recomputes the canonical form."""
+        pv = boundary.preview(
+            "read_file",
+            {"path": "/tmp/x"},
+            values=[Value("x", Provenance.TRUSTED, source="operator")],
+        )
+        assert pv.approved is True
+        forged = dataclasses.replace(pv, tool_name=None)
+        with pytest.raises(CommitRejected):
+            boundary.commit(forged, {"path": "/tmp/x"}, lambda: pytest.fail("executed"))
+
+    def test_observe_mode_denies_too(self):
+        """
+        Observe mode downgrades *policy* verdicts, never the integrity of the authorization.
+
+        This is the one that would rot quietly: observe mode's whole purpose is to force ALLOW and
+        issue a token, so a future "observe should never deny" cleanup would re-open the hole.
+        """
+        pv = EffectBoundary(mode="observe").preview(None, {"command": "echo hi"})
+        assert pv.decision is Decision.DENY
+        assert pv.commit_token is None
+
+    @pytest.mark.parametrize(
+        "good", ["read_file", "READ_FILE", " read_file ", "r" + CYR_E + "ad_file"]
+    )
+    def test_string_names_are_untouched_including_folded_spellings(self, boundary, good):
+        """No-regression guard: the type check must not disturb what folding earned."""
+        pv = boundary.preview(
+            good,
+            {"path": "/tmp/x"},
+            values=[Value("x", Provenance.TRUSTED, source="operator")],
+        )
+        assert pv.approved is True
+        assert pv.commit_token is not None
+
+    def test_the_fold_still_unifies_spellings_after_the_type_check(self):
+        """The type check is a gate in front of the fold, not a replacement for it."""
+        from jataayu.guards.effect_boundary import _canonical
+
+        assert _canonical("READ_FILE", {"p": 1}) == _canonical("read_file", {"p": 1})
 
 
 # ---------------------------------------------------------------------------

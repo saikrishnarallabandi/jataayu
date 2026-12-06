@@ -688,6 +688,20 @@ def _canonical(tool_name: str, params: dict) -> str:
     Raises UncanonicalParams when no faithful canonical form exists. Callers must treat that as
     fail-closed (preview -> DENY, commit -> CommitRejected); it must never become an ALLOW.
     """
+    # A non-string tool name has no faithful canonical form, for exactly the reason _check_keys
+    # rejects non-string dict keys: `normalize_tool_name` returns "" for every non-string, so
+    # EVERY one of them canonicalizes to `"tool": ""` and they all share a single token keyed on
+    # `params` alone. The tool identity drops out of the binding entirely, and the token one
+    # preview issued validates for a different action. `fold_tool_name`'s ""-not-raise posture is
+    # right for the CLASSIFIER, where "" reaches the unrecognized fallback and the worst case is a
+    # missed classification; it is wrong here, where this function's whole contract is to refuse
+    # when it cannot bind. Rejected before the name is folded, so the refusal is on the type, not
+    # on a fold that already discarded the evidence.
+    if not isinstance(tool_name, str):
+        raise UncanonicalParams(
+            f"tool name must be a str to bind a commit token, got {type(tool_name).__name__}; "
+            f"every non-str name canonicalizes alike and could not be told apart"
+        )
     try:
         _check_keys(params, "", set())
         return json.dumps(
