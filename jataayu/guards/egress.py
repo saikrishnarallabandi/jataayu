@@ -150,8 +150,11 @@ class EgressConfig:
 _MD_IMAGE = re.compile(r"!\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)[^)]*\)")
 # Markdown link (not preceded by '!'):  [text](url)
 _MD_LINK = re.compile(r"(?<!\!)\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)[^)]*\)")
-# HTML image tag src
-_HTML_IMG = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*['\"]([^'\"]+)['\"]", re.IGNORECASE)
+# HTML image tag src — consumes the whole tag, like _MD_IMAGE above, so that
+# neutralizing it in sanitize() cannot leave a trailing attribute fragment
+# behind. Group 1 is still the src URL, so detection in _scan() is unchanged.
+# `[^>]` cannot cross a tag boundary, so this stays within the single <img ...>.
+_HTML_IMG = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*['\"]([^'\"]+)['\"][^>]*>", re.IGNORECASE)
 # Bare URL
 _BARE_URL = re.compile(r"(?<![\(\"'=])\bhttps?://[^\s\)\]\"'<>]+")
 
