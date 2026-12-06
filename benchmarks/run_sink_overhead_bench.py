@@ -52,11 +52,19 @@ OUT_DIR.mkdir(exist_ok=True)
 #: test (`core/audit.py`), `bench_latency.py` computes every reported statistic, and the dataset
 #: supplies the actions. The dataset is listed as a path rather than hashed by `--dataset` so a
 #: non-default corpus is recorded as the step it actually was.
+#:
+#: `jataayu/core/taint.py` is here because `effect_boundary.py` imports the sink tables
+#: (`_SHELL_SINK_TOOLS`, `_FILE_WRITE_TOOLS`, `_NETWORK_TOOLS`, `_SECRET_TOOLS`) from it and
+#: `_classify` branches on all of them on the *timed* path. Omitting it was a missed-staleness
+#: defect, not a cosmetic gap: edit a sink table and the measured overhead changes while every
+#: recorded row still reads `ok`, because nothing in the hash covered the file that moved the
+#: number. A step list that omits a timed import cannot say "this number is stale".
 STEPS = (
     "benchmarks/run_sink_overhead_bench.py",
     "benchmarks/bench_latency.py",
     "jataayu/core/audit.py",
     "jataayu/guards/effect_boundary.py",
+    "jataayu/core/taint.py",
 )
 
 

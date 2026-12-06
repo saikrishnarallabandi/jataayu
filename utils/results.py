@@ -240,11 +240,35 @@ def assert_distinct_artifact(artifact: Path | str, ledger: Path | str | None = N
 
     `None` means the caller is using the default ledger, which the default artifact path never
     collides with; it is still compared, so a runner whose `--out` names RESULTS.jsonl is caught.
-    Resolution follows symlinks, so two names for one file are caught rather than compared as
-    strings.
+
+    Identity is `(st_dev, st_ino)`, not the resolved path. `Path.resolve()` collapses symlinks
+    but **not** hard links: two hard-linked names share one inode while resolving to different
+    strings, so a path comparison let `--out` destroy the ledger through a second name for it.
+    Reproduced before this check existed: `same inode? True` / `resolve equal? False`, the guard
+    passed, and the ledger read `{"overwritten": true}` afterwards. The inode pair catches hard
+    links, symlinks and `~`-expansion collisions alike, because it asks the question the defect
+    is actually about — "is this the ledger?" — rather than "is this spelled like the ledger?".
+
+    Falls back to the resolved-path comparison when either side cannot be stat'd. The artifact
+    normally does **not** exist yet (this is a pre-write check), and a non-existent path cannot
+    be an alias for the ledger, so that branch is the ordinary case, not a weakening.
     """
-    target = Path(ledger).resolve() if ledger is not None else RESULTS.resolve()
-    if Path(artifact).resolve() == target:
+    artifact_path = Path(artifact)
+    ledger_path = Path(ledger) if ledger is not None else RESULTS
+    target = ledger_path.resolve()
+
+    try:
+        artifact_id = artifact_path.stat()
+        ledger_id = ledger_path.stat()
+    except OSError:
+        same_file = artifact_path.resolve() == target
+    else:
+        same_file = (artifact_id.st_dev, artifact_id.st_ino) == (
+            ledger_id.st_dev,
+            ledger_id.st_ino,
+        )
+
+    if same_file:
         raise ValueError(
             f"refusing to run: the artifact path and the results ledger are the same file "
             f"({target}). Writing the artifact would truncate the append-only provenance "

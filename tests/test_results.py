@@ -8,6 +8,7 @@ instrumented.
 """
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -365,6 +366,29 @@ class TestTheLedgerCannotBeDestroyedByAnArtifactWrite:
         link.symlink_to(real)
         with pytest.raises(ValueError, match="same file"):
             R.assert_distinct_artifact(link, real)
+
+    def test_a_hard_link_to_the_ledger_is_still_the_ledger(self, tmp_path):
+        """The case `resolve()` could not see: one inode, two names, two resolved strings.
+
+        `Path.resolve()` collapses symlinks but not hard links, so the path comparison this
+        guard used to do let a hard-linked `--out` through and the artifact write truncated the
+        append-only ledger. Asserted on identity — `(st_dev, st_ino)` — the alias is caught.
+        """
+        real = tmp_path / "RESULTS.jsonl"
+        real.write_text('{"ok": 1}\n')
+        link = tmp_path / "alias.jsonl"
+        os.link(real, link)
+        # The precondition that makes this test non-trivial: the old check would have passed.
+        assert link.resolve() != real.resolve()
+        assert link.stat().st_ino == real.stat().st_ino
+        with pytest.raises(ValueError, match="same file"):
+            R.assert_distinct_artifact(link, real)
+
+    def test_an_artifact_that_does_not_exist_yet_is_allowed(self, tmp_path):
+        """The ordinary pre-write case: a path with no inode cannot alias the ledger."""
+        real = tmp_path / "RESULTS.jsonl"
+        real.write_text("")
+        R.assert_distinct_artifact(tmp_path / "not-written-yet.json", real)
 
     def test_a_relative_and_absolute_spelling_of_one_path_collide(self, tmp_path, monkeypatch):
         """`--out RESULTS.jsonl` from the repo root is the exact reported invocation."""
