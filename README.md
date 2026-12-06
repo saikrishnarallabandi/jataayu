@@ -309,15 +309,23 @@ Inbound text ──► Fast path (regex over all normalized views)
 Measured on **Intel Core i7-7800X @ 3.50GHz (12 threads), Python 3.10.13, CPU only** — a 2017
 desktop part, so a modern server should do better. Every row is deterministic and uses no LLM
 and no GPU. Each benchmark times one pass over its corpus, so these are **cold** per-call
-numbers, warm-up included; run-to-run spread is real at this scale, so the table reports the
-**median of 10 runs** of each command — that is what `--repeat 10` produces, and the saved
-JSON carries the per-run values alongside the median so you can see the spread yourself.
+numbers, warm-up included. Run-to-run spread is real at this scale, so **every figure below is
+read straight out of the committed artifact named in its own `reproduce` command** — the `repeat`
+column says how many timed passes that artifact actually averages, and `tests/test_readme_claims.py`
+fails the build if a published number stops matching its file. Only the egress row has been
+re-run under `--repeat`, so only it carries per-run values; the other two are single-pass numbers
+and are labelled as such rather than presented as medians.
 
-| Guard | mean | p99 | corpus | reproduce |
-|---|---|---|---|---|
-| **Effect boundary** (`jataayu_authorize_action`) | **0.027 ms** | 0.062 ms | 300 actions | `python benchmarks/run_effect_boundary_bench.py --dataset benchmarks/data/effect_boundary_v1.jsonl --baselines none detector effect both --repeat 10 --out benchmarks/results/effect_boundary_v1.json` |
-| **Egress channel** (`jataayu_check_egress`) | **0.056 ms** | 0.086 ms | 35 messages | `python benchmarks/run_egress_bench.py --data benchmarks/data/egress_v1.jsonl --surface github-comment --repeat 10 --out benchmarks/results/egress_v1.json` |
-| **Outbound privacy** (`jataayu_check_outbound`) | **5.55 ms** | **17.9 ms** | 480 messages, downloaded | `python benchmarks/run_outbound_privacy_bench.py --repeat 10 --out benchmarks/results/outbound_privacy_v1.json` |
+| Guard | mean | p99 | repeat | corpus | reproduce |
+|---|---|---|---|---|---|
+| **Effect boundary** (`jataayu_authorize_action`) | **0.0227 ms** | 0.058 ms | 1 (single pass) | 300 actions | `python benchmarks/run_effect_boundary_bench.py --dataset benchmarks/data/effect_boundary_v1.jsonl --baselines none detector effect both --out benchmarks/results/effect_boundary_v1.json` |
+| **Egress channel** (`jataayu_check_egress`) | **0.0938 ms** | 0.1911 ms | 5 (median of) | 35 messages | `python benchmarks/run_egress_bench.py --data benchmarks/data/egress_v1.jsonl --surface github-comment --repeat 5 --out benchmarks/results/egress_v1.json` |
+| **Outbound privacy** (`jataayu_check_outbound`) | **5.1892 ms** | **16.7639 ms** | 1 (single pass) | 480 messages, downloaded | `python benchmarks/run_outbound_privacy_bench.py --out benchmarks/results/outbound_privacy_v1.json` |
+
+Earlier revisions of this table published 0.027 / 0.056 / 5.55 ms as a "median of 10 runs". No
+committed artifact carries ten passes, and the egress figure in particular was **1.7x faster than
+its own recorded run** — so those numbers are withdrawn in favour of the ones above, which the
+build now enforces.
 
 **Read the outbound row's tail, not its mean.** Its p99 is ~3.2x its own mean and ~290x the
 effect boundary's p99: it runs 45 patterns over long, multilingual documents, so cost scales

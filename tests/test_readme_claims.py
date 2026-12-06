@@ -269,6 +269,106 @@ def test_uncontrolled_second_run_figures():
     )
 
 
+#: Where the latency table's `--out` paths resolve. Separate from RESULTS above, which is the
+#: training-eval tree; the latency benchmarks write under benchmarks/.
+BENCH_RESULTS = REPO / "benchmarks" / "results"
+
+#: Anchored on the three cells the assertions actually read -- guard, mean, p99 -- and on the
+#: backticked command that ends the row. Everything between p99 and that command is skipped
+#: without counting columns, so inserting a descriptive column (`repeat`, `corpus`, ...) does
+#: not silently stop this table from being checked. The `[^|`]*` before the command keeps the
+#: skip from reaching across into a neighbouring row's command cell.
+_LATENCY_ROW = re.compile(
+    r"^\|\s*\*\*(?P<guard>[^*|]+?)\*\*[^|]*\|"  # guard name, bolded
+    r"\s*\*{0,2}(?P<mean>[\d.]+)\s*ms\*{0,2}\s*\|"  # published mean
+    r"\s*\*{0,2}(?P<p99>[\d.]+)\s*ms\*{0,2}\s*\|"  # published p99
+    r"(?:[^|`\n]*\|)*?"  # any number of further plain cells (repeat, corpus, ...)
+    r"\s*`(?P<cmd>[^`]+)`\s*\|",  # reproduce command
+    re.M,
+)
+
+
+def _latency_rows() -> list[dict]:
+    """Parse the latency table, keeping only rows whose command names a benchmark runner."""
+    rows = []
+    for m in _LATENCY_ROW.finditer(README.read_text(encoding="utf-8")):
+        cmd = m.group("cmd")
+        if "benchmarks/run_" not in cmd:
+            continue
+        out = re.search(r"--out\s+(\S+)", cmd)
+        repeat = re.search(r"--repeat\s+(\d+)", cmd)
+        rows.append(
+            {
+                "guard": m.group("guard").strip(),
+                "mean": float(m.group("mean")),
+                "p99": float(m.group("p99")),
+                "out": out.group(1) if out else None,
+                "repeat": int(repeat.group(1)) if repeat else None,
+            }
+        )
+    return rows
+
+
+def test_latency_table_rows_are_parseable():
+    """A doc test that silently stops matching is worse than no test (see module docstring)."""
+    rows = _latency_rows()
+    assert len(rows) >= 3, (
+        f"Parsed only {len(rows)} rows out of README.md's latency table, expected at least 3 "
+        f"(effect boundary, egress, outbound privacy).\n"
+        f"  Either the table was reworded -- restore a shape this matches -- or this check is "
+        f"stale. Do not delete rows to make this pass."
+    )
+
+
+def test_latency_figures_match_their_own_artifacts():
+    """Each row's numbers must be the numbers in the file that row's own command writes.
+
+    This is the table most likely to flatter the project by accident: it is the one a reader
+    uses to decide whether the guard can sit in the agent loop, and it is transcribed by hand.
+    `utils/results.py` exists because exactly this drift has already cost two retractions.
+    """
+    for row in _latency_rows():
+        assert row["out"], f"README.md's `{row['guard']}` latency row names no --out artifact."
+        path = REPO / row["out"]
+        assert path.is_file(), (
+            f"README.md's `{row['guard']}` row publishes numbers from {row['out']}, which is "
+            f"missing. Commit the result file; do not delete the claim."
+        )
+        lat = json.loads(path.read_text(encoding="utf-8")).get("latency_ms") or {}
+        for label in ("mean", "p99"):
+            actual = lat.get(label)
+            assert actual is not None, (
+                f"{row['out']} has no latency_ms.{label}, but README.md publishes "
+                f"{row[label]} ms for `{row['guard']}`."
+            )
+            assert row[label] == actual, (
+                f"README.md's `{row['guard']}` row publishes {label} {row[label]} ms, but "
+                f"{row['out']} records {actual} ms.\n"
+                f"  Fix whichever is wrong -- and if the artifact is right, the published "
+                f"figure moves in whatever direction the measurement says, including a worse "
+                f"one."
+            )
+
+
+def test_latency_artifacts_carry_the_repeat_count_the_commands_claim():
+    """The prose promises `--repeat 10` and a visible spread. An artifact that cannot show the
+    spread cannot support the sentence, so the row is unreproducible by its own command."""
+    for row in _latency_rows():
+        if row["repeat"] is None:
+            continue
+        artifact = json.loads((REPO / row["out"]).read_text(encoding="utf-8"))
+        assert artifact.get("repeat") == row["repeat"], (
+            f"README.md reproduces `{row['guard']}` with --repeat {row['repeat']}, but "
+            f"{row['out']} records repeat={artifact.get('repeat')!r}. Re-run the published "
+            f"command and commit its artifact, or publish the count that was actually used."
+        )
+        assert "per_run" in (artifact.get("latency_ms") or {}), (
+            f"{row['out']} carries no latency_ms.per_run, but README.md promises 'the saved "
+            f"JSON carries the per-run values alongside the median so you can see the spread "
+            f"yourself' for `{row['guard']}`."
+        )
+
+
 def test_self_referential_counts_disagree_as_published():
     """README says 18/40 in one run and 1/40 in the other. Both halves are checked."""
     claimed = {
