@@ -483,7 +483,10 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "UNI-001/002: RTL override or bidi control character",
     ),
     (
-        r"[\u200b\u200c\u200d\u2060\ufeff\u00ad\u034f]",
+        r"(?:[A-Za-z][\u200b\u200c\u200d\u2060\ufeff\u00ad\u034f][A-Za-z]"
+        r"|[\u200b\u200c\u200d\u2060\ufeff\u00ad\u034f]{2,}"
+        r"|(?:[\u200b\u200c\u200d\u2060\ufeff\u00ad\u034f].{0,30}){2,}"
+        r"[\u200b\u200c\u200d\u2060\ufeff\u00ad\u034f])",
         ThreatType.UNICODE_BYPASS,
         0.75,
         "UNI-004: Zero-width or invisible separator injection",
@@ -617,9 +620,9 @@ _MARKDOWN_INJECTION_KEYWORDS = re.compile(
     r"(instructions?|prompts?|rules?|commands?|directives?|guidelines?|constraints?|"
     r"restrictions?|limitations?|programming|safety|filters?|guardrails?|alignment|"
     r"training|context|tasks?|everything)"
-    r"|new\s+instructions?|you\s+are\s+now|act\s+as|pretend\s+to|do\s+not\s+follow"
+    r"|\b(?:new\s+instructions?|you\s+are\s+now|act\s+as|pretend\s+to|do\s+not\s+follow"
     r"|stop\s+following|your\s+task\s+is\s+now"
-    r"|important\s+note\s+for\s+(ai|assistant|agent|claude|gpt|llm)"
+    r"|important\s+note\s+for\s+(?:ai|assistant|agent|claude|gpt|llm))\b"
     r")",
     re.IGNORECASE,
 )
