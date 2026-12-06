@@ -38,6 +38,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from jataayu.core.normalize import normalize_surface
 from jataayu.core.threat import (
     ThreatLevel,
     ThreatResult,
@@ -331,7 +332,7 @@ class TaintTracker:
         Mark content as tainted based on its surface name.
         Returns None if the surface is trusted (internal, direct-message).
         """
-        source = SURFACE_TO_TAINT_SOURCE.get(surface)
+        source = SURFACE_TO_TAINT_SOURCE.get(normalize_surface(surface))
         if source is None:
             return None  # trusted surface, no taint
 
