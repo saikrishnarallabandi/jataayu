@@ -759,13 +759,41 @@ class EffectBoundary:
 
         # tool_effects MERGES rather than overrides: the policy file is the org's tool
         # inventory, the kwarg is a local addition. Kwarg wins per key.
-        merged = dict(getattr(policy, "tool_effects", None) or {})
-        merged.update(tool_effects or {})
+        #
         # Keys go through the same canonicalization as the lookup key in `_classify`, so an
-        # operator entry stays reachable no matter how the caller spells the name.
-        self.tool_effects: dict[str, EffectClass] = {
-            normalize_tool_name(k): _coerce_effect(k, v) for k, v in merged.items()
-        }
+        # operator entry stays reachable no matter how the caller spells the name. But that
+        # makes two differently-spelled keys ONE entry, so each source is normalized
+        # separately and a within-source collision is rejected before the merge.
+        # `deploy_prod` / `Deploy_Prod` / Cyrillic-е `dеploy_prod` all normalize alike;
+        # collapsing them silently keeps whichever the mapping yielded last and DISCARDS the
+        # other declaration. Both spellings pass policy validation independently, so nothing
+        # upstream catches it, and the survivor can be the weaker class — a tool the operator
+        # declared `shell` authorized as `read`, decided by key order in their YAML. An
+        # ambiguous security declaration must fail closed and name itself, not resolve by
+        # dict ordering.
+        #
+        # The cross-source collapse is NOT a collision: a kwarg overriding the policy file's
+        # entry for the same tool is this map's documented precedence.
+        def _normalized(raw: dict, where: str) -> dict[str, EffectClass]:
+            out: dict[str, EffectClass] = {}
+            origin: dict[str, object] = {}
+            for k, v in raw.items():
+                key = normalize_tool_name(k)
+                if key in out:
+                    raise ValueError(
+                        f"{where}: tool_effects has two entries for tool {key!r} "
+                        f"({origin[key]!r} and {k!r}) that differ only in case, spacing or a "
+                        f"confusable character. They collapse into one entry and silently "
+                        f"discard one declaration — remove or rename one."
+                    )
+                out[key] = _coerce_effect(k, v)
+                origin[key] = k
+            return out
+
+        self.tool_effects: dict[str, EffectClass] = _normalized(
+            dict(getattr(policy, "tool_effects", None) or {}), "policy"
+        )
+        self.tool_effects.update(_normalized(dict(tool_effects or {}), "tool_effects="))
 
     # -- effect classification -------------------------------------------------
     def classify(self, tool_name: str) -> EffectClass:
