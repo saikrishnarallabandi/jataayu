@@ -31,6 +31,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable, Optional
 
+from jataayu.core.normalize import normalize_tool_name
+
 # ---------------------------------------------------------------------------
 # Decision sink — "which decisions did Jataayu make?"
 #
@@ -379,7 +381,10 @@ class SessionTrace:
         else:
             self._auto_turn = max(self._auto_turn, turn)
 
-        t = tool_name.strip().lower()
+        # Folded for the same reason as the classifier: a homoglyph in the name would make this
+        # membership test miss and record `is_memory_read=False`, hiding a read-then-write
+        # laundering hop from the trace the composition guard reads.
+        t = normalize_tool_name(tool_name)
         event = TraceEvent(
             index=len(self.events),
             turn=turn,

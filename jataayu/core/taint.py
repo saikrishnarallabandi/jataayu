@@ -38,6 +38,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from jataayu.core.normalize import normalize_tool_name
 from jataayu.core.threat import (
     ThreatLevel,
     ThreatResult,
@@ -357,7 +358,11 @@ class TaintTracker:
         Returns:
             ThreatResult indicating whether the tool call is safe.
         """
-        tool_lower = tool_name.lower().strip()
+        # Folded, not just lowercased: this is an independent sink detector, and a homoglyph in
+        # the name makes every `_TOOL_SINK_MAP` membership test miss. A miss here leaves
+        # `detected_sink = NONE`, i.e. no sink at all, so a tainted value flowing into a spoofed
+        # `bash` scores 0.00/clean instead of being reported.
+        tool_lower = normalize_tool_name(tool_name)
 
         # Determine sink type from tool name
         detected_sink = TaintSink.NONE

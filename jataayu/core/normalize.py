@@ -119,6 +119,33 @@ def fold_confusables(text: str) -> str:
     return text.translate(_CONFUSABLE_TABLE)
 
 
+def fold_tool_name(tool_name: object) -> str:
+    """
+    Confusable-folded tool name, with original case preserved.
+
+    A tool name is an *identifier the caller supplies*, so it is attacker-reachable wherever the
+    agent's tool list is. Every lookup that decides a name's effect class must therefore see the
+    same folded form, or a name that resolves to a sink for one consumer resolves to the
+    permissive default for another.
+
+    Case is kept because the token splitters match on camelCase boundaries; lowercase only at the
+    point of an exact-set lookup (see `normalize_tool_name`). Folds exactly what the content path
+    already folds (`fold_confusables`: NFKC, zero-width/bidi strip, homoglyph -> ASCII), and
+    deliberately does NOT de-leet: `@`/`0`/`1`/`3` are legal in real tool names (`h2o_get`,
+    `s3_list`, `oauth2_token`) and mapping them would reclassify working tools. Non-strings fold
+    to `""` rather than raising — a guard that crashes on a malformed name is an availability bug,
+    and `""` reaches the unrecognized fallback, the correct posture for a name carrying no signal.
+    """
+    if not isinstance(tool_name, str):
+        return ""
+    return fold_confusables(tool_name)
+
+
+def normalize_tool_name(tool_name: object) -> str:
+    """Canonical lookup key for a tool name: `fold_tool_name`, stripped and lowercased."""
+    return fold_tool_name(tool_name).strip().lower()
+
+
 # ---------------------------------------------------------------------------
 # Deshatter — invert character-spacing attacks ("i g n o r e   a l l")
 # ---------------------------------------------------------------------------

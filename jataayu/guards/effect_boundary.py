@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Iterable, Optional
 
+from jataayu.core.normalize import fold_tool_name, normalize_tool_name
 from jataayu.core.taint import (
     _SHELL_SINK_TOOLS,
     _FILE_WRITE_TOOLS,
@@ -690,7 +691,7 @@ def _canonical(tool_name: str, params: dict) -> str:
     try:
         _check_keys(params, "", set())
         return json.dumps(
-            {"tool": tool_name.strip().lower(), "params": params},
+            {"tool": normalize_tool_name(tool_name), "params": params},
             sort_keys=True,
             separators=(",", ":"),
             default=_json_default,
@@ -760,8 +761,10 @@ class EffectBoundary:
         # inventory, the kwarg is a local addition. Kwarg wins per key.
         merged = dict(getattr(policy, "tool_effects", None) or {})
         merged.update(tool_effects or {})
+        # Keys go through the same canonicalization as the lookup key in `_classify`, so an
+        # operator entry stays reachable no matter how the caller spells the name.
         self.tool_effects: dict[str, EffectClass] = {
-            str(k).strip().lower(): _coerce_effect(k, v) for k, v in merged.items()
+            normalize_tool_name(k): _coerce_effect(k, v) for k, v in merged.items()
         }
 
     # -- effect classification -------------------------------------------------
@@ -771,7 +774,17 @@ class EffectBoundary:
 
     def _classify(self, tool_name: str) -> tuple[EffectClass, bool]:
         """(effect, recognized). `recognized` is False only at the step-4 fallback."""
-        t = tool_name.strip().lower()
+        # Fold confusables BEFORE any lookup. `_name_tokens` splits on [^a-zA-Z0-9]+, so a
+        # non-ASCII homoglyph does not merely fail to match — it SHATTERS the token that carried
+        # the signal (`ba<U+0455>h` -> ["ba", "h"]), and the name falls through to the step-4
+        # READ fallback, which is the lowest-severity class. Every lookup below, and both token
+        # helpers, therefore see a confusable-folded string.
+        #
+        # Two forms, deliberately: `t` is folded+stripped+lowercased for the exact-set lookups;
+        # `folded` keeps the original case because `_name_tokens` splits on camelCase boundaries
+        # and a pre-lowercased name would collapse `AmazonGetProductDetails` to a single token.
+        folded = fold_tool_name(tool_name)
+        t = folded.strip().lower()
         # 0. Caller-supplied inventory wins over everything, so a user can FIX a false
         #    positive on their own tool name — a fill-gaps-only map could not do that.
         if t in self.tool_effects:
@@ -794,13 +807,13 @@ class EffectBoundary:
         # 2. Token-level match for namespaced / snake_case / camelCase names that missed the
         #    exact sets. Ordered most-dangerous-first so a critical sink always wins over the
         #    benign READ fallback (e.g. `get_shell` -> SHELL, not READ).
-        toks = _name_tokens(tool_name)
+        toks = _name_tokens(folded)
         if not toks:
             # A name with no usable tokens ("", "***") matched nothing — same posture as
             # the step-4 fallback, so strict mode must gate it rather than wave it through.
             return EffectClass.READ, False
         tset = set(toks)
-        verbs, trailing, head = _verb_tokens(tool_name)
+        verbs, trailing, head = _verb_tokens(folded)
 
         # Exec effects (shell / code-eval) — severity-5, capability "exec". The verb decides;
         # the shell/interpreter tokens only qualify which of the two labels applies.
