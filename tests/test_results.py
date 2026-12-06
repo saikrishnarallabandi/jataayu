@@ -454,3 +454,114 @@ class TestArchiveArtifact:
 
         archive = art.with_name(f"bench.{run}.json")
         assert json.loads(archive.read_text())["repeat"] == 2, "the first run's copy was clobbered"
+
+
+class TestPublishedArtifactWarning:
+    """A run that invalidates a published figure must say so.
+
+    THE DEFECT THIS CLOSES. `cbbaf7b` re-ran the sink-overhead benchmark, rewrote
+    `benchmarks/results/sink_overhead.json` with slower numbers, and exited 0. The README kept
+    publishing the previous run's figures — every cell understated, p99 by up to 3.1x — and the
+    drift survived 140 days until an audit read the two side by side. The same failure mode had
+    already forced a second table to be withdrawn entirely.
+
+    The run is the only moment anyone is looking at both the artifact and the README, and it was
+    silent. These tests are about making it speak — and, just as load-bearing, about staying quiet
+    on the three shapes that are not the defect, since a warning that fires on every run is a
+    warning nobody reads.
+    """
+
+    @pytest.fixture
+    def published(self, tmp_path):
+        """A fake repo whose README cites one artifact and ignores another."""
+        (tmp_path / "benchmarks" / "results").mkdir(parents=True)
+        cited = tmp_path / "benchmarks" / "results" / "cited.json"
+        cited.write_text(json.dumps({"mean": 0.0104}))
+        uncited = tmp_path / "benchmarks" / "results" / "uncited.json"
+        uncited.write_text(json.dumps({"mean": 0.5}))
+        (tmp_path / "README.md").write_text(
+            "mean is **0.0104 ms** ([saved result](benchmarks/results/cited.json))\n"
+        )
+        return tmp_path, cited, uncited
+
+    def _warn(self, repo_root, artifact, content):
+        return R.warn_if_published_artifact_changed(
+            artifact, content, readme=repo_root / "README.md", root=repo_root
+        )
+
+    def test_changing_a_cited_artifact_warns(self, published):
+        """The historical defect, reproduced: new numbers under an unchanged README."""
+        root, cited, _ = published
+        warning = self._warn(root, cited, json.dumps({"mean": 0.0145}))
+        assert warning is not None, "a re-run that moved a published number said nothing"
+        assert "benchmarks/results/cited.json" in warning
+        assert "README" in warning
+
+    def test_identical_content_is_silent(self, published):
+        """A confirming re-run publishes nothing new, so it must not cry wolf."""
+        root, cited, _ = published
+        assert self._warn(root, cited, json.dumps({"mean": 0.0104})) is None
+
+    def test_uncited_artifact_is_silent(self, published):
+        """Most artifacts are not published. Warning on those trains the reader to ignore it."""
+        root, _, uncited = published
+        assert self._warn(root, uncited, json.dumps({"mean": 9.9})) is None
+
+    def test_first_run_is_silent(self, published):
+        """Nothing is invalidated by creating a file the README cannot yet be quoting."""
+        root, cited, _ = published
+        assert self._warn(root, cited.with_name("brand_new.json"), "{}") is None
+
+    def test_artifact_outside_the_repo_is_silent(self, published, tmp_path):
+        """`--out /tmp/x.json` cannot be what the README cites, and must not be guessed at."""
+        root, _, _ = published
+        outside = tmp_path / "elsewhere.json"
+        outside.write_text("{}")
+        assert self._warn(root, outside, '{"a": 1}') is None
+
+    def test_both_citation_forms_are_recognized(self, tmp_path):
+        """Neither form subsumes the other, and knowing only one is how the drift survived.
+
+        The latency table carries its producing command inline with `--out`; the sink-overhead
+        section links the saved file as prose and gives a command with no `--out` at all. The
+        existing README gate matched only the command form, which is precisely why the sink table
+        was structurally invisible to it.
+        """
+        (tmp_path / "README.md").write_text(
+            "run `python b.py --out benchmarks/results/from_cmd.json`\n"
+            "and see ([saved result](benchmarks/results/from_link.json))\n"
+        )
+        cited = R.readme_cited_artifacts(tmp_path / "README.md")
+        assert cited == {
+            "benchmarks/results/from_cmd.json",
+            "benchmarks/results/from_link.json",
+        }
+
+    def test_write_artifact_writes_even_when_it_warns(self, published, capsys):
+        """The measurement is the deliverable; the warning must not cost it.
+
+        A runner that failed here would punish the correct act of re-running a benchmark. The
+        bytes land, the warning goes to stderr, and the human decides.
+        """
+        root, cited, _ = published
+        new = json.dumps({"mean": 0.0145})
+        warning = R.write_artifact(
+            cited, new, readme=root / "README.md", root=root, stream=sys.stderr
+        )
+        assert warning is not None
+        assert json.loads(cited.read_text())["mean"] == 0.0145, "the measurement was lost"
+        assert "WARNING" in capsys.readouterr().err
+
+    def test_the_real_readme_cites_artifacts_that_exist(self):
+        """Against the REAL repo, not a fixture.
+
+        Every test above runs on a synthetic tree, so the extractor's logic could be flawless
+        while matching nothing in the actual README — a gate well covered and never fired. This
+        asserts the extraction works on the file it ships against, and that each path it claims
+        the README publishes is a real file. A citation pointing at nothing means either the
+        pattern drifted or the artifact was deleted out from under a published number.
+        """
+        cited = R.readme_cited_artifacts()
+        assert cited, "extracted no citations from the real README; the patterns match nothing"
+        missing = sorted(c for c in cited if not (R.REPO_ROOT / c).exists())
+        assert not missing, f"README cites artifact(s) that do not exist: {missing}"

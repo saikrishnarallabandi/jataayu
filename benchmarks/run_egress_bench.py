@@ -364,7 +364,9 @@ def main():
             # message and exit 2, not a traceback that reads like a crash in the benchmark.
             ap.error(str(exc))
 
-    Path(args.out).write_text(json.dumps(result, indent=2))
+    # Warns when this run replaces an artifact the README publishes figures from. The README's
+    # latency table quotes this benchmark's `--out` file, so a re-run moves a published number.
+    results.write_artifact(args.out, json.dumps(result, indent=2))
 
     row = None
     if not args.no_record:

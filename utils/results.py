@@ -25,7 +25,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
+import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -316,6 +318,102 @@ def archive_artifact(artifact: Path | str, run_id_: str) -> Path:
         )
     archive.write_bytes(artifact.read_bytes())
     return archive
+
+
+#: Ways the README names an artifact it publishes numbers from. Both forms are load-bearing and
+#: neither subsumes the other: the latency and surface tables carry the producing command inline
+#: with its `--out`, while the sink-overhead and normalization sections link the saved file as
+#: prose (`([saved result](benchmarks/results/sink_overhead.json))`) and give the command without
+#: an `--out` at all. A gate that knew only the command form was structurally blind to the second
+#: group -- which is exactly how the sink-overhead table drifted for 140 days.
+_CITATION_PATTERNS = (
+    # `--out <path>` / `--out=<path>`, anywhere in a backticked reproduce command.
+    re.compile(r"--out[=\s]+([\w./-]+\.json)"),
+    # A markdown link to a result file: [saved result](benchmarks/results/x.json)
+    re.compile(r"\]\(([\w./-]+\.json)\)"),
+)
+
+
+def readme_cited_artifacts(readme: Path | None = None) -> set[str]:
+    """Repo-relative paths of every `.json` artifact the README cites.
+
+    This is the set of files whose contents the README makes claims about. It is derived from the
+    README rather than from a hand-maintained list on purpose: a list is a second place to forget,
+    and the failure this guards against *is* forgetting.
+    """
+    readme = readme or (REPO_ROOT / "README.md")
+    if not readme.exists():
+        return set()
+    text = readme.read_text(encoding="utf-8")
+    return {m.group(1) for pat in _CITATION_PATTERNS for m in pat.finditer(text)}
+
+
+def warn_if_published_artifact_changed(
+    artifact: Path | str,
+    new_content: str | bytes,
+    *,
+    readme: Path | None = None,
+    root: Path | None = None,
+) -> str | None:
+    """Return a warning if overwriting `artifact` would change a file the README publishes.
+
+    WHY THIS EXISTS. `cbbaf7b` re-ran the sink-overhead benchmark, rewrote
+    `benchmarks/results/sink_overhead.json` with slower numbers, and exited 0. The README kept
+    publishing the previous run's figures, and the drift -- every cell understated, p99 by up to
+    3.1x -- survived until a later audit read the two side by side. The same failure mode had
+    already forced one table to be withdrawn. In both cases the run that invalidated the published
+    number was the only moment anyone was looking at both the artifact and the README, and it said
+    nothing.
+
+    So the check is: the run is about to replace a file the README quotes, and the new bytes differ
+    from the old. That is not an error -- re-running a benchmark is the correct thing to do, and
+    numbers are *supposed* to move. It is a prompt to update the prose in the same change, which is
+    the step that was missed. A runner that fails here would punish the measurement; one that warns
+    puts the fact in front of the only person positioned to act on it.
+
+    Returns None when there is nothing to say: the artifact is not cited, does not exist yet (a
+    first run publishes nothing), or the new content is byte-identical (a confirming re-run).
+    """
+    root = (root or REPO_ROOT).resolve()
+    path = Path(artifact)
+    try:
+        rel = str(path.resolve().relative_to(root))
+    except ValueError:
+        # Outside the repo: the README cannot be citing it.
+        return None
+    if rel not in readme_cited_artifacts(readme):
+        return None
+    if not path.exists():
+        return None
+    old = path.read_bytes()
+    new = new_content.encode("utf-8") if isinstance(new_content, str) else new_content
+    if old == new:
+        return None
+    return (
+        f"{rel} is cited by README.md and its contents changed. Any figure the README quotes "
+        f"from this file is now unverified -- update the README in the same change, or the "
+        f"published number silently describes the previous run."
+    )
+
+
+def write_artifact(
+    artifact: Path | str,
+    content: str,
+    *,
+    readme: Path | None = None,
+    root: Path | None = None,
+    stream=None,
+) -> str | None:
+    """Write `content` to `artifact`, warning first if the README publishes what it replaces.
+
+    One call so that every runner gets the check by construction instead of by remembering to ask.
+    Returns the warning text (also printed to `stream`, default stderr) or None.
+    """
+    warning = warn_if_published_artifact_changed(artifact, content, readme=readme, root=root)
+    if warning:
+        print(f"[results] WARNING: {warning}", file=stream if stream is not None else sys.stderr)
+    Path(artifact).write_text(content, encoding="utf-8")
+    return warning
 
 
 def load(path: Path | None = None) -> list[dict]:

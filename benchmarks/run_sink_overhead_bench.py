@@ -240,7 +240,9 @@ def main():
         except ValueError as exc:
             ap.error(str(exc))
 
-    Path(args.out).write_text(json.dumps(result, indent=2))
+    # Warns when this run replaces an artifact the README publishes figures from. `cbbaf7b` did
+    # exactly that to THIS file and said nothing; the table stayed wrong until an audit caught it.
+    results.write_artifact(args.out, json.dumps(result, indent=2))
 
     row = None
     if not args.no_record:
