@@ -14,10 +14,14 @@ Three arms, same actions:
 Reports WARM per-call latency (a warm-up pass is timed and discarded), because this measures a
 fixed overhead rather than a corpus, and cold numbers here are dominated by import/compile.
 
+Every run also appends one `recorded` row to the results spine (`RESULTS.jsonl`), so the number
+this prints can later be told apart from a stale one. See `utils/results.py` for why.
+
 Usage:
   python benchmarks/run_sink_overhead_bench.py
   python benchmarks/run_sink_overhead_bench.py --reps 20 --json
   python benchmarks/run_sink_overhead_bench.py --repeat 6      # median-of-6 latency
+  python benchmarks/run_sink_overhead_bench.py --no-record     # skip the spine row
 """
 
 import argparse
@@ -27,15 +31,85 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).parent
+REPO_ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(REPO_ROOT))
 
 from bench_latency import median_of_runs, summarize  # noqa: E402
 
 from jataayu.core.audit import set_decision_sink  # noqa: E402
 from jataayu.guards.effect_boundary import EffectBoundary  # noqa: E402
+from utils import results  # noqa: E402
 
 OUT_DIR = HERE / "results"
 OUT_DIR.mkdir(exist_ok=True)
+
+#: The paths whose content DEFINES this run, relative to the repo root. Changing any of them
+#: changes what the benchmark measures, so a row recorded before such a change must read stale.
+#:
+#: These are the runner's own imports, not a guess: `preview()` is the measured call
+#: (`guards/effect_boundary.py`), `emit_decision` plus the sink plumbing is the overhead under
+#: test (`core/audit.py`), `bench_latency.py` computes every reported statistic, and the dataset
+#: supplies the actions. The dataset is listed as a path rather than hashed by `--dataset` so a
+#: non-default corpus is recorded as the step it actually was.
+STEPS = (
+    "benchmarks/run_sink_overhead_bench.py",
+    "benchmarks/bench_latency.py",
+    "jataayu/core/audit.py",
+    "jataayu/guards/effect_boundary.py",
+)
+
+
+def repo_relative(path):
+    """`path` relative to the repo root when it is inside it, else unchanged.
+
+    Both the committed artifact and the spine row record paths, and an absolute one leaks the
+    machine it ran on into a public repo while being useless to every other reader. Paths
+    outside the root (a dataset or `--out` elsewhere) are kept verbatim: that IS the honest
+    record of what ran, and inventing a relative form for it would be worse.
+    """
+    try:
+        return str(Path(path).resolve().relative_to(REPO_ROOT))
+    except ValueError:
+        return str(path)
+
+
+def record_run(result, artifact, dataset, steps=STEPS, ledger=None):
+    """Append one `recorded` row for this run and return it (None if the append failed).
+
+    Bookkeeping must never be why a benchmark reports failure: the measurement is the
+    deliverable, and it has already been written to `artifact` by the time this runs. So a
+    broken or read-only spine degrades to a printed warning — which is itself the honest
+    outcome, because an unrecorded run reads as absent rather than as current.
+
+    `ledger` overrides the destination so that anything exercising this function can write to a
+    throwaway file. Without it, every test run would append rows to the repo's real ledger and
+    the append-only record of what actually ran would fill with artifacts under `/tmp` — a
+    provenance store whose contents depend on how often the suite ran is not a provenance store.
+    """
+    arms = result.get("arms", {})
+    metrics = {
+        f"{name}_{k}": arm[k]
+        for name, arm in arms.items()
+        for k in ("mean", "p50", "p99", "overhead_vs_no_sink_ms", "ratio_vs_no_sink")
+        if arm.get(k) is not None
+    }
+    metrics["n_calls_per_arm"] = next(iter(arms.values()), {}).get("n_calls")
+    try:
+        return results.append(
+            results.build_row(
+                topic="overhead",
+                recipe="sink_overhead",
+                task="effect_boundary_preview",
+                metrics=metrics,
+                steps=[*steps, dataset],
+                artifact=repo_relative(artifact),
+            ),
+            path=ledger,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"[sink-overhead] WARNING: results spine not updated ({exc})", file=sys.stderr)
+        return None
 
 
 def load_actions(path):
@@ -76,6 +150,16 @@ def main():
         "median of the per-run statistics",
     )
     ap.add_argument("--json", action="store_true")
+    ap.add_argument(
+        "--no-record",
+        action="store_true",
+        help="do not append a row to the results spine (RESULTS.jsonl)",
+    )
+    ap.add_argument(
+        "--results",
+        default=None,
+        help="append the spine row here instead of the repo's RESULTS.jsonl",
+    )
     args = ap.parse_args()
     if args.repeat < 1:
         raise SystemExit("--repeat must be >= 1")
@@ -118,13 +202,18 @@ def main():
     result = {
         "benchmark": "Jataayu decision-sink overhead (effect boundary preview)",
         "api": "EffectBoundary.preview + core.audit.emit_decision (deterministic, no LLM)",
-        "dataset": args.dataset,
+        "dataset": repo_relative(args.dataset),
         "reps": args.reps,
         "repeat": args.repeat,
         "note": "warm per-call latency; one warm-up pass timed and discarded",
         "arms": arms,
     }
     Path(args.out).write_text(json.dumps(result, indent=2))
+
+    row = None
+    ledger = Path(args.results) if args.results else None
+    if not args.no_record:
+        row = record_run(result, args.out, repo_relative(args.dataset), ledger=ledger)
 
     print(
         f"\n{'arm':32} {'mean':>8} {'p50':>8} {'p99':>8} {'vs none':>9}"
@@ -136,6 +225,8 @@ def main():
             f"{arm['ratio_vs_no_sink']:>8.2f}x"
         )
     print(f"\nwrote {args.out}")
+    if row is not None:
+        print(f"recorded {row['run_id']} -> {ledger or results.RESULTS}")
 
     if args.json:
         print(json.dumps(result, indent=2))
