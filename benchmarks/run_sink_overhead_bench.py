@@ -69,17 +69,28 @@ STEPS = (
 
 
 def repo_relative(path):
-    """`path` relative to the repo root when it is inside it, else unchanged.
+    """`path` relative to the repo root when it is inside it, else RESOLVED ABSOLUTE.
 
-    Both the committed artifact and the spine row record paths, and an absolute one leaks the
-    machine it ran on into a public repo while being useless to every other reader. Paths
-    outside the root (a dataset or `--out` elsewhere) are kept verbatim: that IS the honest
-    record of what ran, and inventing a relative form for it would be worse.
+    Both the committed artifact and the spine row record paths, and an inside path recorded
+    absolute leaks the machine it ran on into a public repo while being useless to every other
+    reader. A path outside the root (a dataset or `--out` elsewhere) cannot be made relative
+    honestly, so it is recorded as what it was -- but it must be recorded *unambiguously*.
+
+    Returning an outside path verbatim was wrong whenever it arrived relative to a cwd that is
+    not the repo root, which is the ordinary way to name a corpus living beside the caller.
+    `results.status()` resolves every step against the REPO ROOT (`_contained`), so a bare
+    relative name like `corpus.jsonl` was looked up as `<repo>/corpus.jsonl`: if a file of that
+    name happened to exist in the repo, the row read `ok` with its freshness hashed over THAT
+    file, which the run never opened. Reproduced with `--dataset README.md` from an outside
+    directory: editing the real corpus left the hash unchanged, editing the repo's `README.md`
+    moved it. Resolving makes the escape visible, so `status()` reports the row stale with
+    "resolve outside the repo" instead of inventing freshness from an unrelated file.
     """
+    resolved = Path(path).resolve()
     try:
-        return str(Path(path).resolve().relative_to(REPO_ROOT))
+        return str(resolved.relative_to(REPO_ROOT))
     except ValueError:
-        return str(path)
+        return str(resolved)
 
 
 def record_run(result, artifact, dataset, steps=STEPS, ledger=None):

@@ -300,3 +300,64 @@ def test_the_cli_records_a_row_that_reads_ok(tmp_path):
     state, reason = R.status(rows[0])
     assert state == "ok", f"row recorded by the CLI is not current: {reason}"
     assert "benchmarks/data/effect_boundary_v1.jsonl" in rows[0]["steps"]
+
+
+def test_an_outside_dataset_named_relatively_does_not_borrow_a_repo_file(tmp_path, monkeypatch):
+    """A corpus outside the repo, named relative to the caller's cwd, must not read as `ok`.
+
+    This is the defect, not a style point. `repo_relative` returned an outside path verbatim, so
+    a dataset named `README.md` from a directory holding it was recorded as the bare string
+    `"README.md"`. `status()` resolves every step against the REPO ROOT, so the row's freshness
+    was hashed over the repo's own `README.md` — a file the benchmark never opened. The row read
+    `ok` while tracking nothing it had used.
+
+    The assertions below are what distinguishes the fix from a cosmetic change: the recorded step
+    must point at the file that was actually read, and `status()` must refuse to call the row
+    current. Against the pre-fix code the recorded step is `"README.md"` and the state is `ok`,
+    so this test goes red.
+    """
+    collider = "README.md"
+    assert (REPO_ROOT / collider).is_file(), "the colliding repo file must exist"
+
+    outside = tmp_path / collider
+    outside.write_text('{"tool": "x", "args": {}}\n', encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    recorded = runner.repo_relative(collider)
+
+    assert Path(recorded).resolve() == outside.resolve(), (
+        f"the step {recorded!r} does not name the corpus that was read; it would be looked up "
+        f"as {REPO_ROOT / recorded}"
+    )
+
+    row = R.build_row(
+        topic="overhead",
+        recipe="sink_overhead",
+        task="effect_boundary_preview",
+        metrics={"n_calls_per_arm": 1},
+        steps=[recorded],
+        artifact="benchmarks/results/probe.json",
+    )
+    state, reason = R.status(row)
+    assert state == "stale", (
+        "a row whose only step is a corpus outside the repo cannot be current: its content is "
+        f"not under the repo's control. Got {state!r} ({reason!r})"
+    )
+    assert "outside the repo" in reason
+
+
+def test_an_inside_dataset_is_still_recorded_relative(tmp_path, monkeypatch):
+    """The fix must not turn repo paths absolute — that was the leak it exists to prevent.
+
+    Resolving before the `relative_to` is what makes the outside case unambiguous, and it would
+    be easy to resolve and then return the absolute form for everything. This pins the other
+    half: a path inside the repo stays repo-relative no matter which cwd named it, so nothing of
+    this machine's layout reaches a committed file.
+    """
+    monkeypatch.chdir(tmp_path)
+    inside = REPO_ROOT / "benchmarks" / "data" / "effect_boundary_v1.jsonl"
+    recorded = runner.repo_relative(str(inside))
+
+    assert recorded == "benchmarks/data/effect_boundary_v1.jsonl"
+    assert not Path(recorded).is_absolute()
+    assert str(REPO_ROOT) not in recorded

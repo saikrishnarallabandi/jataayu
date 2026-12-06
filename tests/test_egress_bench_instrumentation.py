@@ -349,3 +349,48 @@ def test_the_two_runners_rows_are_comparable_in_one_ledger(tmp_path, result_doc)
     for row in rows:
         state, reason = R.status(row)
         assert state == "ok", f"{row['recipe']} row is not current: {reason}"
+
+
+def test_an_outside_corpus_named_relatively_does_not_borrow_a_repo_file(tmp_path, monkeypatch):
+    """Same defect as the sink runner carried: an outside corpus must not read as `ok`.
+
+    `repo_relative` returned an outside path verbatim, so a corpus named relative to the
+    caller's cwd was recorded as a bare name. `status()` resolves steps against the REPO ROOT,
+    so a name that also exists in the repo pinned the row's freshness to that unrelated file.
+    Both runners define their own copy of this function, so both need the assertion.
+    """
+    collider = "README.md"
+    assert (REPO_ROOT / collider).is_file(), "the colliding repo file must exist"
+
+    outside = tmp_path / collider
+    outside.write_text('{"text": "x"}\n', encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    recorded = runner.repo_relative(collider)
+
+    assert Path(recorded).resolve() == outside.resolve(), (
+        f"the step {recorded!r} does not name the corpus that was read; it would be looked up "
+        f"as {REPO_ROOT / recorded}"
+    )
+
+    row = R.build_row(
+        topic="overhead",
+        recipe="egress",
+        task="egress_screen",
+        metrics={"n": 1},
+        steps=[recorded],
+        artifact="benchmarks/results/probe.json",
+    )
+    state, reason = R.status(row)
+    assert state == "stale", f"expected stale for an outside corpus, got {state!r} ({reason!r})"
+    assert "outside the repo" in reason
+
+
+def test_an_inside_corpus_is_still_recorded_relative(tmp_path, monkeypatch):
+    """Resolving must not leak absolute repo paths into committed files."""
+    monkeypatch.chdir(tmp_path)
+    recorded = runner.repo_relative(str(REPO_ROOT / "benchmarks" / "run_egress_bench.py"))
+
+    assert recorded == "benchmarks/run_egress_bench.py"
+    assert not Path(recorded).is_absolute()
+    assert str(REPO_ROOT) not in recorded
