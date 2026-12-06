@@ -7,7 +7,7 @@ import json
 import pytest
 
 from utils.results import build_row, steps_hash, unattributed_row
-from utils.staleness import ACK_FIELD, ack_of, classify, main, report
+from utils.staleness import ACK_FIELD, ack_of, classify, main, report, since_of
 
 
 @pytest.fixture
@@ -167,6 +167,63 @@ def test_ack_does_not_make_the_row_look_current(repo):
     table = render([row], repo)
     assert STALE_CELL in table
     assert "0.9" not in table
+
+
+# --- the ack's `since` --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("2026-12-06T00:00:00Z", "2026-12-06T00:00:00Z"),
+        ("2026-12-06T00:00:00+00:00", "2026-12-06T00:00:00+00:00"),
+        ("  2026-12-06T00:00:00Z  ", "2026-12-06T00:00:00Z"),
+        ("2026-12-06", "2026-12-06"),
+    ],
+    ids=["zulu", "offset", "padded", "date-only"],
+)
+def test_since_of_accepts_iso8601(raw, expected):
+    assert since_of({"reason": "moved", "since": raw}) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [None, "", "   ", "last Tuesday", "2026-13-45T00:00:00Z", 20261206, {"when": "then"}],
+    ids=["absent", "empty", "blank", "prose", "impossible-date", "int", "object"],
+)
+def test_since_of_rejects_what_cannot_be_dated(raw):
+    """A value nobody can parse is not a moment, and must not be printed as if it were one."""
+    ack = {"reason": "moved"} if raw is None else {"reason": "moved", "since": raw}
+    assert since_of(ack) is None
+
+
+def test_a_bad_since_does_not_invalidate_the_ack(repo):
+    """The reason is what a reviewer acts on. Failing the build over an undateable `since` would
+    fire on acks that are doing their job — the ack is still honoured, it just reports as undated."""
+    row = recorded(repo, **{ACK_FIELD: {"reason": "moved to recipes/", "since": "whenever"}})
+    (repo / "code" / "runner.py").write_text("moved\n")
+    assert ack_of(row) is not None
+    assert run(repo, [row], "--check", "--allow-acked") == 0
+
+
+def test_report_prints_the_since_so_a_reviewer_can_date_the_ack(repo):
+    """The field existed, was never read and was never displayed; an ack nobody can date is
+    indistinguishable from one citing a migration two years old."""
+    row = recorded(
+        repo, **{ACK_FIELD: {"reason": "moved to recipes/", "since": "2026-12-06T00:00:00Z"}}
+    )
+    (repo / "code" / "runner.py").write_text("moved\n")
+    text = report(classify([row], repo))
+    assert "2026-12-06T00:00:00Z" in text
+    assert "moved to recipes/" in text
+
+
+def test_report_says_so_when_the_ack_cannot_be_dated(repo):
+    row = recorded(repo, **{ACK_FIELD: {"reason": "moved to recipes/"}})
+    (repo / "code" / "runner.py").write_text("moved\n")
+    text = report(classify([row], repo))
+    assert "no valid `since`" in text
+    assert "moved to recipes/" in text
 
 
 # --- the report ---------------------------------------------------------------------------------
