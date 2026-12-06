@@ -15,15 +15,44 @@ ancestry check over adjacent links can see it.
 Usage::
 
     python utils/check_stack_integrity.py main feat/base judith/mid judith/tip
+    python utils/check_stack_integrity.py --known-stacks
 
 Exits 0 when every adjacent link holds, 1 when any link is broken, printing the commits
 that the child no longer contains.
+
+Naming the refs by hand only audits a stack someone remembered to audit. ``KNOWN_STACKS``
+records the chains this repository actually has, so ``--known-stacks`` checks all of them
+in one run; a chain that is not listed is a chain that drifts unobserved.
 """
 
 from __future__ import annotations
 
 import subprocess
 import sys
+
+# The stacked-PR chains in this repository, bottom-first -- the order they must merge in.
+# Keep this current when a stack is opened, retargeted or merged: an omitted chain is
+# never audited, and that is how a six-commit drift sat unnoticed for months while every
+# pull request in the stack reported itself mergeable.
+KNOWN_STACKS: dict[str, list[str]] = {
+    "phase1-results-spine": [
+        "origin/main",
+        "origin/feat/phase1-results-spine",
+        "origin/judith/results-spine-step-paths-v2-2026-12-06",
+        "origin/judith/leaderboard-render-2026-12-06",
+        "origin/judith/results-backfill-2026-12-06",
+        "origin/judith/staleness-gate-2026-12-06",
+    ],
+    "codex-security": [
+        "origin/main",
+        "origin/feat/phase1-results-spine",
+        "origin/codex/security-boundaries",
+        "origin/codex/shared-agent-adapters",
+        "origin/codex/decision-receipts",
+        "origin/codex/awaited-tool-screening",
+        "origin/codex/live-screening-reuse",
+    ],
+}
 
 
 def _git(*args: str) -> str:
@@ -58,23 +87,45 @@ def check_chain(refs: list[str]) -> list[tuple[str, str, list[str]]]:
     return broken
 
 
-def main(argv: list[str]) -> int:
-    refs = argv[1:]
-    if len(refs) < 2:
-        print(f"usage: {argv[0]} <bottom-ref> <next-ref> [...<tip-ref>]", file=sys.stderr)
-        return 2
-
-    broken = check_chain(refs)
+def _report(refs: list[str], broken: list[tuple[str, str, list[str]]]) -> None:
+    """Print one chain's verdict, naming every commit a merge in order would drop."""
     if not broken:
         print(f"stack intact: {len(refs) - 1} link(s) hold")
-        return 0
-
+        return
     for parent, child, dropped in broken:
         print(f"BROKEN: {child} does not contain {parent}")
         for line in dropped:
             print(f"    dropped: {line}")
-    print(f"\n{len(broken)} of {len(refs) - 1} link(s) broken", file=sys.stderr)
-    return 1
+    print(f"{len(broken)} of {len(refs) - 1} link(s) broken", file=sys.stderr)
+
+
+def main(argv: list[str]) -> int:
+    refs = argv[1:]
+
+    if refs[:1] == ["--known-stacks"]:
+        if len(refs) > 1:
+            print(f"usage: {argv[0]} --known-stacks", file=sys.stderr)
+            return 2
+        worst = 0
+        for name, chain in KNOWN_STACKS.items():
+            print(f"== {name} ==")
+            broken = check_chain(chain)
+            _report(chain, broken)
+            if broken:
+                worst = 1
+        return worst
+
+    if len(refs) < 2:
+        print(
+            f"usage: {argv[0]} <bottom-ref> <next-ref> [...<tip-ref>]\n"
+            f"       {argv[0]} --known-stacks",
+            file=sys.stderr,
+        )
+        return 2
+
+    broken = check_chain(refs)
+    _report(refs, broken)
+    return 1 if broken else 0
 
 
 if __name__ == "__main__":

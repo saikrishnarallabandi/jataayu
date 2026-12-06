@@ -14,7 +14,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from utils.check_stack_integrity import check_chain  # noqa: E402
+from utils.check_stack_integrity import KNOWN_STACKS, check_chain, main  # noqa: E402
 
 
 def _run(repo: Path, *args: str) -> str:
@@ -94,3 +94,47 @@ def test_a_clean_merge_is_not_enough_to_call_a_stack_intact(repo: Path, monkeypa
     assert merge.returncode == 0, "expected a clean merge, which is the trap"
 
     assert check_chain(["main", "base", "mid"]), "ancestry must still report the break"
+
+
+def test_known_stacks_are_declared_bottom_first_and_rooted_at_main() -> None:
+    """The registry is the audit's only input, so its shape is part of the contract.
+
+    ``--known-stacks`` walks each chain with the same adjacency rule as a hand-written
+    invocation. A chain recorded tip-first, or one that forgets its trunk, would report
+    breaks that are an artifact of the declaration rather than real drift -- and a noisy
+    audit is one that gets ignored, which is the failure this file exists to prevent.
+    """
+    assert KNOWN_STACKS, "an empty registry audits nothing"
+    for name, chain in KNOWN_STACKS.items():
+        assert len(chain) >= 2, f"{name}: a chain needs at least one link"
+        assert chain[0] == "origin/main", f"{name}: chains must start at the trunk"
+        assert len(set(chain)) == len(chain), f"{name}: a ref repeats in the chain"
+
+
+def test_known_stacks_mode_checks_every_chain_and_fails_on_any_break(monkeypatch, capsys) -> None:
+    """One broken chain must fail the run even when the others are intact.
+
+    The codex stack drifted while the phase-1 chain above it was fine, so an audit that
+    reported only the first chain, or exited 0 because something passed, would have kept
+    the defect hidden.
+    """
+    monkeypatch.setattr(
+        "utils.check_stack_integrity.KNOWN_STACKS",
+        {"good": ["origin/main", "origin/a"], "bad": ["origin/main", "origin/b"]},
+    )
+    monkeypatch.setattr(
+        "utils.check_stack_integrity.check_chain",
+        lambda chain: [] if chain[1] == "origin/a" else [("origin/main", "origin/b", ["c0ffee x"])],
+    )
+
+    rc = main(["prog", "--known-stacks"])
+    out = capsys.readouterr().out
+
+    assert rc == 1, "a break anywhere must fail the audit"
+    assert "== good ==" in out and "== bad ==" in out, "every chain must be reported"
+    assert "c0ffee x" in out, "the dropped commit must be named"
+
+
+def test_known_stacks_rejects_extra_arguments(capsys) -> None:
+    """Refs passed alongside --known-stacks would be silently ignored, auditing the wrong thing."""
+    assert main(["prog", "--known-stacks", "origin/main"]) == 2
