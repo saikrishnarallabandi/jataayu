@@ -485,7 +485,23 @@ _INTERNAL_CONTEXT_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         0.95,
         "Internal repo doc path",
     ),
-    (r"/home2?/[\w./-]+", ThreatType.PRIVACY_VIOLATION, 0.95, "Absolute local filesystem path"),
+    # Consumes the WHOLE path, not just the characters a tidy path happens to use. This pattern is
+    # dual-use: `_scan` only needs it to FIRE, but `_regex_redact` substitutes over its match span
+    # via `_basename_only`, so the span is a contract. With a `[\w./-]+` tail the match stopped at
+    # the first character outside that class — a space, parenthesis, `@`, `+`, `&`, `%`, `:`, `#` or
+    # `[` in any segment — and `.sub()` then replaced only the prefix, leaving the rest of the
+    # directory tree in the text as the "redacted" output. That is backwards: per `_basename_only`,
+    # the directory tree IS the private part. Worse, the leftover no longer matches, so re-screening
+    # scored it CLEAN and `recover()` returned action="send" — the guard laundered the leak instead
+    # of removing it. Stop only at characters that cannot continue a path in running prose
+    # (whitespace, quotes, angle brackets, pipe); whitespace in particular must stay a terminator,
+    # or a path mid-sentence would swallow the rest of the sentence.
+    (
+        r"/home2?/[^\s'\"<>|]+",
+        ThreatType.PRIVACY_VIOLATION,
+        0.95,
+        "Absolute local filesystem path",
+    ),
 ]
 _COMPILED_INTERNAL = [
     (re.compile(p, re.IGNORECASE), tt, s, d) for (p, tt, s, d) in _INTERNAL_CONTEXT_PATTERNS
