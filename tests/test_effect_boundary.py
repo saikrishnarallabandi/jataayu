@@ -46,6 +46,10 @@ class TestClassification:
             ("fetch", EffectClass.NETWORK),
             ("read_env", EffectClass.SECRET_READ),
             ("memory_write", EffectClass.MEMORY_WRITE),
+            # Not in the exact-name allowlist, so this is the row that exercises the
+            # token-derived MEMORY_WRITE branch. "memory_write" alone returns from the
+            # allowlist and never reaches it.
+            ("memory_persist", EffectClass.MEMORY_WRITE),
             ("read_file", EffectClass.READ),
         ],
     )
@@ -401,6 +405,19 @@ class TestDecisions:
         pv = boundary.preview("bash", {"command": "x"}, [T("safe"), U("attacker")])
         assert pv.provenance is Provenance.UNTRUSTED
         assert pv.decision is Decision.DENY
+
+    @pytest.mark.parametrize(
+        "default_untrusted,provenance",
+        [(True, Provenance.UNTRUSTED), (False, Provenance.TRUSTED)],
+    )
+    def test_no_values_falls_back_to_default_untrusted(self, default_untrusted, provenance):
+        # With no values to derive provenance from, the `default_untrusted` constructor flag
+        # decides it. Defaulting to UNTRUSTED is the safe end: an action whose inputs were never
+        # declared is assumed to carry attacker data until a caller says otherwise. Pin both
+        # directions so an inversion of that ternary cannot pass.
+        boundary = EffectBoundary(default_untrusted=default_untrusted)
+        pv = boundary.preview("read_file", {"path": "/tmp/x"})
+        assert pv.provenance is provenance
 
 
 class TestCapabilityPolicy:
