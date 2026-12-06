@@ -115,17 +115,20 @@ def record_run(result, artifact, dataset, steps=STEPS, ledger=None):
     }
     metrics["n_calls_per_arm"] = next(iter(arms.values()), {}).get("n_calls")
     try:
-        return results.append(
-            results.build_row(
-                topic="overhead",
-                recipe="sink_overhead",
-                task="effect_boundary_preview",
-                metrics=metrics,
-                steps=[*steps, dataset],
-                artifact=repo_relative(artifact),
-            ),
-            path=ledger,
+        row = results.build_row(
+            topic="overhead",
+            recipe="sink_overhead",
+            task="effect_boundary_preview",
+            metrics=metrics,
+            steps=[*steps, dataset],
+            artifact=repo_relative(artifact),
         )
+        # Point the row at an immutable per-run copy, not at `--out`. `--out` is one fixed path
+        # by default, so the next default run overwrites it and this row would then open that
+        # later run's numbers while still reading `ok`. The archive is named for this row's
+        # run_id, so the binding cannot drift. `--out` remains the latest snapshot.
+        row["artifact"] = repo_relative(results.archive_artifact(artifact, row["run_id"]))
+        return results.append(row, path=ledger)
     except (OSError, ValueError) as exc:
         print(f"[sink-overhead] WARNING: results spine not updated ({exc})", file=sys.stderr)
         return None

@@ -150,17 +150,19 @@ def record_run(result, artifact, corpus, steps=STEPS, ledger=None):
         if latency.get(k) is not None:
             metrics[f"latency_{k}_ms"] = latency[k]
     try:
-        return results.append(
-            results.build_row(
-                topic="egress",
-                recipe="egress_v1",
-                task="egress_channel_detection",
-                metrics=metrics,
-                steps=[*steps, corpus],
-                artifact=repo_relative(artifact),
-            ),
-            path=ledger,
+        row = results.build_row(
+            topic="egress",
+            recipe="egress_v1",
+            task="egress_channel_detection",
+            metrics=metrics,
+            steps=[*steps, corpus],
+            artifact=repo_relative(artifact),
         )
+        # Point the row at an immutable per-run copy, not at `--out`. See the identical call in
+        # run_sink_overhead_bench.py: `--out` is one fixed path by default, so the next default
+        # run overwrites it and this row would open that later run's numbers while reading `ok`.
+        row["artifact"] = repo_relative(results.archive_artifact(artifact, row["run_id"]))
+        return results.append(row, path=ledger)
     except (OSError, ValueError) as exc:
         print(f"[egress] WARNING: results spine not updated ({exc})", file=sys.stderr)
         return None

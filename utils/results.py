@@ -287,6 +287,37 @@ def append(row: dict, path: Path | None = None) -> dict:
     return row
 
 
+def archive_artifact(artifact: Path | str, run_id_: str) -> Path:
+    """Copy `artifact` to an immutable, run-ID-specific sibling and return that path.
+
+    WHY. `--out` defaults to one fixed path per runner, so a second default run overwrites the
+    first run's result file in place. The row is not what loses the data — the row's summary
+    metrics survive — but only the artifact carries the repeat count and the per-run
+    distribution, and after a rerun both rows point at the *later* run's artifact. Row N then
+    opens run N+1's numbers while still reading `ok`, because `status()` hashes the producing
+    code, not the artifact: nothing in the spine notices that the file moved underneath the row.
+    Measured on the real runner (two runs, `--repeat 2` then `--repeat 3`): row 1's artifact
+    reported 3 repeats and row 1's state was `ok`.
+
+    The copy is named for the `run_id` that will appear in the row, so the row and its artifact
+    are bound by construction rather than by convention. `--out` keeps its meaning as the latest
+    snapshot, so anything that reads the stable filename is unaffected.
+
+    Refusing to clobber is deliberate. A `run_id` carries a UUID suffix, so a collision means the
+    caller passed a `run_id` it did not get from `build_row` — reusing one archive for two runs
+    would recreate exactly the defect this function exists to close, so it fails loudly instead.
+    """
+    artifact = Path(artifact)
+    archive = artifact.with_name(f"{artifact.stem}.{run_id_}{artifact.suffix}")
+    if archive.exists():
+        raise ValueError(
+            f"{archive} already exists; refusing to overwrite a run-specific archive. "
+            f"run_id {run_id_!r} is not unique to this run."
+        )
+    archive.write_bytes(artifact.read_bytes())
+    return archive
+
+
 def load(path: Path | None = None) -> list[dict]:
     path = path or RESULTS
     if not path.exists():

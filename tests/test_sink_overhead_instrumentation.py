@@ -32,6 +32,20 @@ runner = pytest.importorskip(
 )
 
 
+@pytest.fixture(autouse=True)
+def _artifact_exists_like_production(tmp_path):
+    """Create the artifact files these tests name, because `main()` always has.
+
+    `record_run` now archives the artifact to a run-ID-specific copy, so it reads the file. In
+    the real runner the artifact is written immediately before the call, so "the artifact exists"
+    is a property of every production invocation. Tests that passed a path to a file they never
+    wrote were exercising a shape `main()` cannot produce; without this, they would measure
+    `record_run`'s warn-and-degrade path instead of the recording behaviour they assert on.
+    """
+    for name in ("out.json", "sink_overhead.json", "egress_v1.json"):
+        (tmp_path / name).write_text("{}")
+
+
 @pytest.fixture
 def result_doc():
     """The shape `main()` builds, with the derived overhead fields it adds before recording."""
@@ -361,3 +375,54 @@ def test_an_inside_dataset_is_still_recorded_relative(tmp_path, monkeypatch):
     assert recorded == "benchmarks/data/effect_boundary_v1.jsonl"
     assert not Path(recorded).is_absolute()
     assert str(REPO_ROOT) not in recorded
+
+
+def test_a_rerun_to_the_same_out_leaves_both_runs_independently_readable(tmp_path, result_doc):
+    """Regression guard for history erasure: two runs, one `--out`, two readable artifacts.
+
+    `--out` defaults to one fixed path, so a second default run overwrote the first run's result
+    file. The rows survived -- their summary metrics are copied into the row -- but only the
+    artifact carries the repeat count and the per-run distribution, so row N silently started
+    opening run N+1's numbers. `status()` could not catch it: it hashes the producing code, not
+    the artifact, so the superseded row kept reading `ok`.
+
+    The assertion is on what a reader following each row actually opens, not on the paths being
+    unequal. Distinct names that both resolve to the overwritten file would pass a path check
+    while losing exactly the same data.
+    """
+    out = tmp_path / "sink_overhead.json"
+    ledger = tmp_path / "RESULTS.jsonl"
+
+    out.write_text(json.dumps({**result_doc, "repeat": 2}))
+    first = runner.record_run(result_doc, artifact=out, dataset="d.jsonl", ledger=ledger)
+
+    out.write_text(json.dumps({**result_doc, "repeat": 3}))
+    second = runner.record_run(result_doc, artifact=out, dataset="d.jsonl", ledger=ledger)
+
+    assert first is not None and second is not None
+    assert first["artifact"] != second["artifact"], "both rows still name one artifact"
+
+    opened = [
+        json.loads((tmp_path / Path(r["artifact"]).name).read_text()) for r in (first, second)
+    ]
+    assert [d["repeat"] for d in opened] == [2, 3], (
+        "each row must open the run it recorded, not the latest run"
+    )
+    assert out.exists(), "`--out` must survive as the latest snapshot"
+
+
+def test_the_archive_name_carries_the_rows_own_run_id(tmp_path, result_doc):
+    """The archive must be bound to the row by construction, not by convention.
+
+    If the copy were named by timestamp or a counter, nothing would stop a row and its artifact
+    from drifting apart during a sweep. Naming it for the `run_id` that appears in the row makes
+    the pairing checkable from the ledger alone -- which is the property a provenance store needs.
+    """
+    out = tmp_path / "sink_overhead.json"
+    out.write_text("{}")
+    row = runner.record_run(
+        result_doc, artifact=out, dataset="d.jsonl", ledger=tmp_path / "RESULTS.jsonl"
+    )
+
+    assert row["run_id"] in row["artifact"]
+    assert (tmp_path / Path(row["artifact"]).name).exists()

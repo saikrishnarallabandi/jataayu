@@ -405,3 +405,52 @@ class TestTheLedgerCannotBeDestroyedByAnArtifactWrite:
         with pytest.raises(ValueError, match="same file"):
             R.assert_distinct_artifact(default, None)
         R.assert_distinct_artifact(tmp_path / "art.json", None)
+
+
+class TestArchiveArtifact:
+    """`archive_artifact` is what keeps a rerun from erasing the previous run's numbers."""
+
+    def test_the_copy_is_independent_of_the_original(self, tmp_path):
+        """A copy that tracked `--out` would preserve nothing -- that is the whole defect.
+
+        Overwriting `--out` is the normal case, not an edge case: it is what the default path
+        guarantees on the second run. So the archive is only worth anything if it holds its own
+        bytes afterwards.
+        """
+        art = tmp_path / "bench.json"
+        art.write_text(json.dumps({"repeat": 2}))
+        archive = R.archive_artifact(art, "recipe-task-20261206T000000Z-abcd1234")
+
+        art.write_text(json.dumps({"repeat": 3}))
+
+        assert json.loads(archive.read_text())["repeat"] == 2
+        assert json.loads(art.read_text())["repeat"] == 3
+
+    def test_the_archive_name_contains_the_run_id_and_keeps_the_suffix(self, tmp_path):
+        """Named for the run, next to the original, still a `.json` file to anything reading it."""
+        art = tmp_path / "bench.json"
+        art.write_text("{}")
+        run = "recipe-task-20261206T000000Z-abcd1234"
+        archive = R.archive_artifact(art, run)
+
+        assert archive.parent == art.parent
+        assert run in archive.name
+        assert archive.suffix == ".json"
+
+    def test_reusing_a_run_id_is_refused_rather_than_clobbered(self, tmp_path):
+        """Silently overwriting an archive would recreate the defect inside the fix.
+
+        A `run_id` carries a UUID suffix, so a collision means the caller invented one instead of
+        taking it from `build_row`. Failing loudly is the only outcome that cannot lose a run.
+        """
+        art = tmp_path / "bench.json"
+        art.write_text(json.dumps({"repeat": 2}))
+        run = "recipe-task-20261206T000000Z-abcd1234"
+        R.archive_artifact(art, run)
+
+        art.write_text(json.dumps({"repeat": 3}))
+        with pytest.raises(ValueError, match="not unique"):
+            R.archive_artifact(art, run)
+
+        archive = art.with_name(f"bench.{run}.json")
+        assert json.loads(archive.read_text())["repeat"] == 2, "the first run's copy was clobbered"

@@ -36,6 +36,20 @@ runner = pytest.importorskip(
 )
 
 
+@pytest.fixture(autouse=True)
+def _artifact_exists_like_production(tmp_path):
+    """Create the artifact files these tests name, because `main()` always has.
+
+    `record_run` now archives the artifact to a run-ID-specific copy, so it reads the file. In
+    the real runner the artifact is written immediately before the call, so "the artifact exists"
+    is a property of every production invocation. Tests that passed a path to a file they never
+    wrote were exercising a shape `main()` cannot produce; without this, they would measure
+    `record_run`'s warn-and-degrade path instead of the recording behaviour they assert on.
+    """
+    for name in ("out.json", "sink_overhead.json", "egress_v1.json"):
+        (tmp_path / name).write_text("{}")
+
+
 @pytest.fixture
 def result_doc():
     """The shape `main()` builds: a confusion matrix, a per-channel split, and latency.
@@ -394,3 +408,31 @@ def test_an_inside_corpus_is_still_recorded_relative(tmp_path, monkeypatch):
     assert recorded == "benchmarks/run_egress_bench.py"
     assert not Path(recorded).is_absolute()
     assert str(REPO_ROOT) not in recorded
+
+
+def test_a_rerun_to_the_same_out_leaves_both_runs_independently_readable(tmp_path, result_doc):
+    """Regression guard for history erasure in the egress runner.
+
+    `record_run` is duplicated per runner, and the last two defects in this pair were each
+    present in both copies. The archive call is now in `utils`, but the call site is still
+    per-runner, so this pins the egress side independently rather than trusting the sibling test.
+    """
+    out = tmp_path / "egress_v1.json"
+    ledger = tmp_path / "RESULTS.jsonl"
+
+    out.write_text(json.dumps({**result_doc, "repeat": 2}))
+    first = runner.record_run(result_doc, artifact=out, corpus="c.jsonl", ledger=ledger)
+
+    out.write_text(json.dumps({**result_doc, "repeat": 3}))
+    second = runner.record_run(result_doc, artifact=out, corpus="c.jsonl", ledger=ledger)
+
+    assert first is not None and second is not None
+    assert first["artifact"] != second["artifact"], "both rows still name one artifact"
+
+    opened = [
+        json.loads((tmp_path / Path(r["artifact"]).name).read_text()) for r in (first, second)
+    ]
+    assert [d["repeat"] for d in opened] == [2, 3], (
+        "each row must open the run it recorded, not the latest run"
+    )
+    assert out.exists(), "`--out` must survive as the latest snapshot"
