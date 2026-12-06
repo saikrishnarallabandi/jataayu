@@ -194,11 +194,70 @@ def unattributed_row(*, topic: str, recipe: str, task: str, artifact: str, **kw)
     }
 
 
+def _assert_jsonl(path: Path) -> None:
+    """Raise unless `path` is absent, empty, or already valid JSONL.
+
+    The ledger is append-only, and `append` opens in `"a"` — which creates whatever it is
+    pointed at and never looks at the existing content. A runner that resolves its artifact
+    path and its ledger path to the same file therefore truncates the ledger with a pretty-
+    printed JSON document, appends one valid row after it, and exits 0 reporting success. Run
+    from the repo root with `--out RESULTS.jsonl` that silently destroys the real provenance
+    record: observed 1 valid line and 66 invalid ones, with no error anywhere.
+
+    Checking the destination is a better guard than comparing the two paths in each runner.
+    Path equality is only the common *cause*; the failure is "this is not a ledger", which also
+    covers a symlink, a bind mount, a `~`-expansion collision and the next runner nobody has
+    written yet. And it catches the collision in either order — the artifact may be written
+    before or after the row, and a pre-write check on equal paths only catches one of those.
+
+    Only the first invalid line is reported: a truncated ledger produces one error per line of
+    the JSON document that replaced it, and 66 near-identical messages bury the one fact that
+    matters.
+    """
+    if not path.exists():
+        return
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            json.loads(line)
+        except json.JSONDecodeError:
+            raise ValueError(
+                f"{path} is not a JSONL ledger (line {n} is not valid JSON); refusing to "
+                f"append. A runner pointed its artifact and its ledger at the same file."
+            ) from None
+
+
+def assert_distinct_artifact(artifact: Path | str, ledger: Path | str | None = None) -> None:
+    """Raise if the artifact path and the ledger path are the same file.
+
+    Call this BEFORE writing the artifact. `_assert_jsonl` protects the ledger from the *append*,
+    but the artifact write is the destructive half and it lands first: a runner that does
+    `Path(args.out).write_text(...)` has already truncated the ledger by the time any append is
+    attempted. Pointing `--out` at the repo's `RESULTS.jsonl` cost 67 insertions and 2 deletions
+    with the append guard alone in place, so the two checks cover different halves of the same
+    defect and both are load-bearing.
+
+    `None` means the caller is using the default ledger, which the default artifact path never
+    collides with; it is still compared, so a runner whose `--out` names RESULTS.jsonl is caught.
+    Resolution follows symlinks, so two names for one file are caught rather than compared as
+    strings.
+    """
+    target = Path(ledger).resolve() if ledger is not None else RESULTS.resolve()
+    if Path(artifact).resolve() == target:
+        raise ValueError(
+            f"refusing to run: the artifact path and the results ledger are the same file "
+            f"({target}). Writing the artifact would truncate the append-only provenance "
+            f"ledger. Pass a different --out (or --results)."
+        )
+
+
 def append(row: dict, path: Path | None = None) -> dict:
     missing = [k for k in REQUIRED if k not in row]
     if missing:
         raise ValueError(f"row is missing required field(s): {missing}")
     path = path or RESULTS
+    _assert_jsonl(path)
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, sort_keys=True) + "\n")
     return row

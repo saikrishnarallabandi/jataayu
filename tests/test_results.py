@@ -282,3 +282,102 @@ class TestRunIdsAreUniqueWithinASecond:
         b = R.build_row(topic="t", recipe="r", task="k", metrics={}, steps=[], when=when)
         assert a["run_id"] != b["run_id"]
         assert a["created_utc"] == b["created_utc"]
+
+
+class TestTheLedgerCannotBeDestroyedByAnArtifactWrite:
+    """A runner pointing its artifact and its ledger at one file must not destroy the ledger.
+
+    Reported as two review findings on PR #49 and reproduced before fixing: running
+    `--out X --results X` exited **0**, reporting success, and left a file holding 1 valid JSONL
+    line and 66 invalid ones. With `--out RESULTS.jsonl` from the repo root that silently
+    destroys the repo's real append-only provenance record — the one artefact whose whole purpose
+    is to still be true later.
+
+    The defect has TWO halves and needs two guards, which is why both are tested here:
+      * `append` opens `"a"` and never inspects the destination, so it will happily add a row to
+        a file that is no longer a ledger;
+      * the artifact write is `write_text`, which TRUNCATES, and it lands FIRST. A guard only on
+        the append reports a loss it was positioned to prevent — measured at 67 insertions and 2
+        deletions against the real ledger with the append guard alone in place.
+    """
+
+    def test_append_refuses_a_destination_that_is_not_jsonl(self, repo, tmp_path):
+        """The ledger guard: a pretty-printed JSON document is not a ledger."""
+        p = tmp_path / "RESULTS.jsonl"
+        p.write_text(json.dumps({"overall": {"recall": 1.0}}, indent=2))
+        with pytest.raises(ValueError, match="not a JSONL ledger"):
+            R.append(_row(repo), p)
+
+    def test_the_refused_append_leaves_the_file_byte_identical(self, repo, tmp_path):
+        """Refusing must not be a partial write: no row appended, nothing truncated."""
+        p = tmp_path / "RESULTS.jsonl"
+        p.write_text(json.dumps({"overall": {"recall": 1.0}}, indent=2))
+        before = p.read_bytes()
+        with pytest.raises(ValueError):
+            R.append(_row(repo), p)
+        assert p.read_bytes() == before
+
+    def test_a_real_ledger_still_appends(self, repo, tmp_path):
+        """The guard must not break the normal path: valid JSONL accepts more rows."""
+        p = tmp_path / "RESULTS.jsonl"
+        R.append(_row(repo), p)
+        R.append(_row(repo), p)
+        assert len(R.load(p)) == 2
+
+    def test_an_absent_or_empty_destination_is_fine(self, repo, tmp_path):
+        """First-ever run, and a file touched but not yet written, both append."""
+        R.append(_row(repo), tmp_path / "fresh.jsonl")
+        empty = tmp_path / "empty.jsonl"
+        empty.write_text("")
+        R.append(_row(repo), empty)
+        assert len(R.load(empty)) == 1
+
+    def test_blank_lines_in_a_ledger_are_not_corruption(self, repo, tmp_path):
+        """A trailing newline is ordinary; it must not read as a destroyed ledger."""
+        p = tmp_path / "RESULTS.jsonl"
+        R.append(_row(repo), p)
+        p.write_text(p.read_text() + "\n\n")
+        R.append(_row(repo), p)
+        assert len(R.load(p)) == 2
+
+    def test_the_error_names_the_first_bad_line_only(self, repo, tmp_path):
+        """A truncated ledger yields one error per line of the document that replaced it; 66
+        near-identical messages bury the single fact that matters."""
+        p = tmp_path / "RESULTS.jsonl"
+        p.write_text(json.dumps({"a": 1, "b": 2, "c": 3}, indent=2))
+        with pytest.raises(ValueError, match="line 1 is not valid JSON"):
+            R.append(_row(repo), p)
+
+    def test_artifact_equal_to_ledger_is_refused_before_any_write(self, tmp_path):
+        """The pre-write guard: the destructive half, caught before it can truncate."""
+        p = tmp_path / "RESULTS.jsonl"
+        with pytest.raises(ValueError, match="same file"):
+            R.assert_distinct_artifact(p, p)
+
+    def test_distinct_artifact_and_ledger_are_allowed(self, tmp_path):
+        R.assert_distinct_artifact(tmp_path / "art.json", tmp_path / "RESULTS.jsonl")
+
+    def test_a_symlink_to_the_ledger_is_still_the_ledger(self, tmp_path):
+        """Compared after resolution, so two names for one file do not slip through as strings."""
+        real = tmp_path / "RESULTS.jsonl"
+        real.write_text("")
+        link = tmp_path / "alias.jsonl"
+        link.symlink_to(real)
+        with pytest.raises(ValueError, match="same file"):
+            R.assert_distinct_artifact(link, real)
+
+    def test_a_relative_and_absolute_spelling_of_one_path_collide(self, tmp_path, monkeypatch):
+        """`--out RESULTS.jsonl` from the repo root is the exact reported invocation."""
+        real = tmp_path / "RESULTS.jsonl"
+        real.write_text("")
+        monkeypatch.chdir(tmp_path)
+        with pytest.raises(ValueError, match="same file"):
+            R.assert_distinct_artifact("RESULTS.jsonl", real)
+
+    def test_omitting_the_ledger_compares_against_the_default(self, monkeypatch, tmp_path):
+        """`ledger=None` means the repo's RESULTS.jsonl, so `--out` naming it is still caught."""
+        default = tmp_path / "RESULTS.jsonl"
+        monkeypatch.setattr(R, "RESULTS", default)
+        with pytest.raises(ValueError, match="same file"):
+            R.assert_distinct_artifact(default, None)
+        R.assert_distinct_artifact(tmp_path / "art.json", None)

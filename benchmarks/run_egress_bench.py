@@ -339,10 +339,22 @@ def main():
         ],
     }
 
+    ledger = Path(args.results) if args.results else None
+    # Before the write, not after: writing the artifact is what truncates the ledger, so a check
+    # that runs afterwards reports a loss it could have prevented. Fatal rather than a warning —
+    # the "bookkeeping must never fail the benchmark" rule protects the measurement, and here
+    # continuing would destroy the provenance of every run that came before this one.
+    if not args.no_record:
+        try:
+            results.assert_distinct_artifact(args.out, ledger)
+        except ValueError as exc:
+            # A bad flag combination, so report it the way argparse reports one: a one-line
+            # message and exit 2, not a traceback that reads like a crash in the benchmark.
+            ap.error(str(exc))
+
     Path(args.out).write_text(json.dumps(result, indent=2))
 
     row = None
-    ledger = Path(args.results) if args.results else None
     if not args.no_record:
         row = record_run(result, args.out, repo_relative(args.data), ledger=ledger)
 

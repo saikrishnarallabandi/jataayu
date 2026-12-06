@@ -208,10 +208,19 @@ def main():
         "note": "warm per-call latency; one warm-up pass timed and discarded",
         "arms": arms,
     }
+    ledger = Path(args.results) if args.results else None
+    # Before the write: writing the artifact is the step that truncates the ledger. See the
+    # identical guard in run_egress_bench.py — this is a property of the shared record_run
+    # pattern, not of either benchmark.
+    if not args.no_record:
+        try:
+            results.assert_distinct_artifact(args.out, ledger)
+        except ValueError as exc:
+            ap.error(str(exc))
+
     Path(args.out).write_text(json.dumps(result, indent=2))
 
     row = None
-    ledger = Path(args.results) if args.results else None
     if not args.no_record:
         row = record_run(result, args.out, repo_relative(args.dataset), ledger=ledger)
 
