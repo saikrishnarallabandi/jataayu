@@ -315,3 +315,42 @@ class TestOutboundSurfaceMultiplierCoverage:
             guard.check(text, surface="github-pr").threat_level
             == guard.check(text, surface="github-issue").threat_level
         )
+
+
+class TestOutboundDocstringMatchesTable:
+    """The outbound docstring is the contract a caller reads to learn which surfaces exist.
+
+    A surface that is scored but undocumented is unreachable in practice: nobody passes a
+    string the API does not advertise, so the uplift silently never applies. `github-pr` and
+    `web-page` were both implemented and both missing from this list.
+    """
+
+    @staticmethod
+    def _documented_surfaces() -> set[str]:
+        """Parse the `Supported:` surfaces out of jataayu_check_outbound's own docstring."""
+        import re
+
+        from jataayu.api import jataayu_check_outbound
+
+        doc = jataayu_check_outbound.__doc__ or ""
+        body = doc.split("Supported:", 1)[1].split(".", 1)[0]
+        return {s.strip() for s in re.split(r"[,\s]+", body) if s.strip()}
+
+    def test_every_documented_surface_is_actually_scored(self):
+        documented = self._documented_surfaces()
+        missing = sorted(s for s in documented if s not in OUTBOUND_SURFACE_MULTIPLIERS)
+        assert missing == [], f"docstring advertises surfaces the table does not score: {missing}"
+
+    def test_every_public_scored_surface_is_documented(self):
+        """An uplifted (>1.0) surface must be discoverable, or the uplift is dead code."""
+        documented = self._documented_surfaces()
+        undocumented = sorted(
+            s
+            for s, mult in OUTBOUND_SURFACE_MULTIPLIERS.items()
+            if mult > 1.0 and s not in documented
+        )
+        assert undocumented == [], f"uplifted surfaces missing from the docstring: {undocumented}"
+
+    def test_github_pr_specifically_is_documented(self):
+        """Regression pin for this branch: the surface whose multiplier was just added."""
+        assert "github-pr" in self._documented_surfaces()
