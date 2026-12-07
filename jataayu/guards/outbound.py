@@ -618,6 +618,10 @@ HARD RULES:
 # into an empty segment.
 _PATH_TRAILING_PUNCTUATION = ",;:!?)]}`'\""
 
+# A bare home directory: "/home/alice", "/home2/bob/". Its last segment is the account name,
+# so the keep-the-leaf rule below must not apply to it.
+_HOME_ROOT_ONLY = re.compile(r"^/home2?/[^/]+/?$", re.IGNORECASE)
+
 
 def _basename_only(match: re.Match) -> str:
     """Collapse a leaked path to its bare filename.
@@ -637,10 +641,23 @@ def _basename_only(match: re.Match) -> str:
     the directory name is destroyed and stray punctuation is published. That is the gutted
     sentence this function exists to avoid, so peel the trailing punctuation off, take the
     basename of what remains, then give the punctuation back to the sentence.
+
+    The keep-the-leaf rule has one exception, and inverting it there leaks the very thing the
+    rule exists to suppress: a path that is *only* a home directory has no filename, and its
+    last segment is the account name. Keeping the leaf of "/home/alice" emits "alice". Such a
+    path carries no filename worth preserving, so it collapses to the generic marker instead.
+
+    The two rules compose in ONE order only: peel the punctuation BEFORE testing for a home
+    root. Tested against the raw span, "/home/alice," does not match the home-root pattern (the
+    comma is not "/" or end-of-string), so the account name escapes through the very case the
+    exception exists to catch. Peeling first makes the test see "/home/alice"; the trailer is
+    then returned to the sentence as usual, giving "[local path],".
     """
     span = match.group(0)
     body = span.rstrip(_PATH_TRAILING_PUNCTUATION)
     trailer = span[len(body) :]
+    if _HOME_ROOT_ONLY.match(body.rstrip()):
+        return "[local path]" + trailer
     tail = body.rstrip("/").rsplit("/", 1)[-1]
     return (tail or "[local path]") + trailer
 

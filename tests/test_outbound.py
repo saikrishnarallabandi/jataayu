@@ -331,12 +331,55 @@ class TestPathRedactionSpan:
         "),", because the span does not end in "/" so stripping slashes is a no-op and the last
         "/"-segment is bare punctuation. The directory name was destroyed and stray punctuation
         published — the gutted sentence `_basename_only` exists to prevent.
+
+        The corpus row's own path moved to the home-root case below: "/home/app/" is a bare home
+        directory, so its leaf is an account name and the stricter rule suppresses it. The
+        detection pattern is "/home2?/..." — every path it matches begins at a home root — so
+        this test keeps the segment-preserving assertion on a path with DEPTH, where the leaf is
+        a real directory name rather than an account. That is what punctuation must not destroy.
+        """
+        text = "Checked /var/secrets/ and /home/app/releases/), keeping severity at 4."
+        result = guard.check(text, surface="group-chat")
+        redacted = guard._regex_redact(text, result)
+        assert redacted == "Checked /var/secrets/ and releases), keeping severity at 4."
+        assert "/home" not in redacted
+
+    def test_home_root_before_punctuation_suppresses_the_account_name(self, guard):
+        """Peeling punctuation happens BEFORE the home-root test, or the account name escapes.
+
+        The two path hardenings compose in one order only. Tested against the raw span,
+        "/home/app/)," does not match the home-root pattern — the comma is neither "/" nor
+        end-of-string — so the leaf "app" would be published, which is exactly the account-name
+        leak the home-root exception exists to stop. Peeling first makes the test see
+        "/home/app/", and the trailer is returned to the sentence afterwards.
         """
         text = "Checked /var/secrets/ and /home/app/), keeping severity at 4."
         result = guard.check(text, surface="group-chat")
         redacted = guard._regex_redact(text, result)
-        assert redacted == "Checked /var/secrets/ and app), keeping severity at 4."
+        assert redacted == "Checked /var/secrets/ and [local path]), keeping severity at 4."
         assert "/home" not in redacted
+        assert "app)" not in redacted
+
+    @pytest.mark.parametrize(
+        "text,expected",
+        [
+            (
+                "Workspace is /home/alice, then moved on.",
+                "Workspace is [local path], then moved on.",
+            ),
+            ("Logs under /home2/bob/; rotate them.", "Logs under [local path]; rotate them."),
+            ("Check (/home/alice) for it", "Check ([local path]) for it"),
+        ],
+    )
+    def test_home_root_with_trailing_punctuation_never_emits_the_account(
+        self, guard, text, expected
+    ):
+        """The account name must not survive any sentence punctuation that the span swallowed."""
+        result = guard.check(text, surface="group-chat")
+        redacted = guard._regex_redact(text, result)
+        assert redacted == expected
+        for account in ("alice", "bob"):
+            assert account not in redacted, redacted
 
     def test_trailing_punctuation_is_returned_to_the_sentence(self, guard):
         """Punctuation swallowed by the span belongs to the prose, not to the redaction."""
@@ -401,3 +444,58 @@ class TestPathRedactionSpan:
             r = guard.check(f"at {path}", surface="group-chat")
             assert r.blocked, path
             assert "Absolute local filesystem path" in r.matched_patterns, path
+
+
+class TestPathRedactionKeepsNoAccountName:
+    """`_basename_only` keeps a leaked path's last segment so the sentence stays useful.
+
+    A path that is only a home directory has no filename, and its last segment is the account
+    name — so the keep-the-leaf rule, applied there, publishes exactly what the rule suppresses.
+    These lock the exception without loosening the documented behaviour elsewhere.
+    """
+
+    # Bare home directories. The redacted text must not contain the account name.
+    HOME_ROOTS = [
+        ("/home/alice", "alice"),
+        ("/home/alice/", "alice"),
+        ("/home2/bob", "bob"),
+        ("/home2/bob/", "bob"),
+        ("/home/sai_krishna/", "sai_krishna"),
+        ("/home/Alice", "Alice"),
+    ]
+
+    @pytest.mark.parametrize("path,account", HOME_ROOTS)
+    def test_home_root_does_not_emit_account_name(self, guard, path, account):
+        redacted = guard.sanitize(f"My workspace is {path} on this box", surface="github-comment")
+        assert account not in redacted, redacted
+        assert "[local path]" in redacted, redacted
+
+    @pytest.mark.parametrize("path,account", HOME_ROOTS)
+    def test_home_root_account_name_absent_from_recovered_wire_text(self, guard, path, account):
+        """`recover()` is what actually reaches the wire; assert on that text too."""
+        rec = guard.recover(f"Logs are under {path}", surface="github-comment")
+        assert account not in rec.text, rec.text
+
+    # The documented contract: a path WITH a filename still collapses to that filename.
+    @pytest.mark.parametrize(
+        "path,leaf",
+        [
+            ("/home/alice/projects/example/guards/outbound.py", "outbound.py"),
+            ("/home/alice/projects/x/notes.txt", "notes.txt"),
+            ("/home/user/.config/jataayu/policy.yaml", "policy.yaml"),
+            ("/home2/bob/logs/out.log", "out.log"),
+            ("/home/alice/projects/", "projects"),
+        ],
+    )
+    def test_deeper_path_still_redacts_to_its_leaf(self, guard, path, leaf):
+        redacted = guard.sanitize(f"See {path} for details", surface="github-comment")
+        assert leaf in redacted, redacted
+        assert path not in redacted, redacted
+
+    def test_deeper_path_does_not_leak_the_account_name(self, guard):
+        """The directory tree, including the account name, is still dropped."""
+        redacted = guard.sanitize(
+            "See /home/alice/projects/x/notes.txt for details", surface="github-comment"
+        )
+        assert "alice" not in redacted, redacted
+        assert "notes.txt" in redacted, redacted
