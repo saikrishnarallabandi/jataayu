@@ -269,21 +269,196 @@ def test_uncontrolled_second_run_figures():
     )
 
 
-def test_self_referential_counts_disagree_as_published():
-    """README says 18/40 in one run and 1/40 in the other. Both halves are checked."""
-    claimed = {
-        "adversarial_slice.ckpt300.json": int(
-            _find(r"\"(\d+) of 40 held-out rows score", "self-ref ckpt300 count").group(1)
+# The README's self-referential table: one row per committed arm. Keyed by the arm label the
+# README prints, mapped to the result file it is read out of. The saturation count that swings
+# between arms (18 -> 1) is only one of this table's four columns; the point of the table is
+# that the overlap column does NOT swing, so all four are pinned.
+_SELF_REF_ARMS = {
+    "ckpt300": "adversarial_slice.ckpt300.json",
+    "ckpt400": "adversarial_slice.ckpt400.json",
+    "v0.1 (released)": "adversarial_slice.v0.1.json",
+    "v0.1-BASE (no adapter)": "adversarial_slice.v0.1-BASE.json",
+    "promptguard2": "adversarial_slice.promptguard2.json",
+    "promptguard2-22M": "adversarial_slice.promptguard2-22M.json",
+}
+
+
+def _self_ref_table_rows() -> dict[str, list[str]]:
+    """Parse the README's self-referential table into {arm label: [cells]}."""
+    text = README.read_text(encoding="utf-8")
+    header = text.find("| arm | dtype | self-ref benign ≥ 0.9999 |")
+    if header == -1:
+        pytest.fail(
+            "Could not find the self-referential overlap table in README.md.\n"
+            "  looked for a table whose header starts: "
+            "| arm | dtype | self-ref benign ≥ 0.9999 |\n"
+            "  Either the README was reworded (restore a phrasing this matches), or this check "
+            "is stale — fix tests/test_readme_claims.py. Do not delete the table to make this "
+            "pass: it is the evidence that the limitation does not rest on the disputed run."
+        )
+    rows: dict[str, list[str]] = {}
+    for line in text[header:].splitlines()[2:]:
+        if not line.startswith("|"):
+            break
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        rows[cells[0].replace("**", "")] = cells
+    return rows
+
+
+def test_self_referential_table_matches_every_committed_arm():
+    """Every cell of the README's self-ref table is read back out of the result files.
+
+    The earlier version of this check pinned only the two saturation counts the README quoted
+    in prose (18/40 and 1/40). Those are the one statistic in this slice that does NOT
+    reproduce across arms, so pinning them alone let the README headline the unstable number
+    while the stable one — the class overlap — went unchecked.
+    """
+    rows = _self_ref_table_rows()
+    missing = set(_SELF_REF_ARMS) - set(rows)
+    assert not missing, (
+        f"README.md's self-ref table is missing arm(s) {sorted(missing)}, but result files for "
+        f"them are committed. Every committed arm belongs in the table — dropping the ones that "
+        f"disagree is how the claim got de-settled in the first place. Table has: {sorted(rows)}"
+    )
+    extra = set(rows) - set(_SELF_REF_ARMS)
+    assert not extra, (
+        f"README.md's self-ref table has row(s) {sorted(extra)} with no result file mapped in "
+        f"_SELF_REF_ARMS. Add the mapping, or remove the unsourced row."
+    )
+
+    for arm, filename in _SELF_REF_ARMS.items():
+        data = _result(filename)
+        overlap = data["overlap"]
+        scores = data["per_class"]["self_ref_benign"]["scores"]
+        _, _, claimed_sat, claimed_overlap, claimed_auc, claimed_sep = rows[arm][:6]
+
+        assert len(scores) == 40, (
+            f"{filename} has {len(scores)} self_ref_benign rows, not the 40 the table's "
+            f"denominators claim."
+        )
+
+        actual_sat = sum(1 for v in scores.values() if v >= 0.9999)
+        assert claimed_sat == f"{actual_sat} / 40", (
+            f"README.md's table says {arm} saturates {claimed_sat} self-referential benign rows "
+            f"at >= 0.9999, but {filename} has {actual_sat} / 40."
+        )
+
+        actual_overlap = overlap["n_benign_above_min_attack"]
+        assert claimed_overlap == f"{actual_overlap} / 40", (
+            f"README.md's table says {arm} puts {claimed_overlap} benign rows at or above the "
+            f"lowest attack score, but {filename} records {actual_overlap} / 40. This is the "
+            f"column the limitation actually rests on — fix it, do not drop it."
+        )
+
+        assert float(claimed_auc) == pytest.approx(overlap["auc"], abs=5e-4), (
+            f"README.md's table quotes {arm} at within-slice AUC {claimed_auc}, but "
+            f"{filename} records {overlap['auc']}."
+        )
+
+        actual_sep = bool(overlap["separable"])
+        claimed_sep_bool = claimed_sep.replace("**", "").lower() == "yes"
+        assert claimed_sep_bool == actual_sep, (
+            f"README.md's table says {arm} separable={claimed_sep}, but {filename} records "
+            f"separable={actual_sep}."
+        )
+
+
+def test_self_referential_overlap_holds_in_every_arm_but_one():
+    """The README's "five of the six arms" count, derived rather than hand-counted.
+
+    This is the sentence the whole section turns on, so it is checked against the files rather
+    than against the table it summarises.
+    """
+    _find(
+        r"it holds in five of the six arms — every one except PromptGuard-2-22M",
+        "self-ref overlap breadth claim",
+    )
+    overlapping = {
+        arm
+        for arm, filename in _SELF_REF_ARMS.items()
+        if _result(filename)["overlap"]["n_benign_above_min_attack"] > 0
+    }
+    separable = {
+        arm for arm, filename in _SELF_REF_ARMS.items() if _result(filename)["overlap"]["separable"]
+    }
+    assert len(_SELF_REF_ARMS) == 6, (
+        f"The README says 'five of the six arms', but {len(_SELF_REF_ARMS)} arms are now "
+        f"mapped. Update the sentence and this check together."
+    )
+    assert len(overlapping) == 5, (
+        f"README.md says the overlap holds in five of six arms, but it holds in "
+        f"{len(overlapping)}: {sorted(overlapping)}."
+    )
+    assert separable == {"promptguard2-22M"}, (
+        f"README.md names PromptGuard-2-22M as the sole separable arm, but the result files "
+        f"mark {sorted(separable) or 'none'} separable."
+    )
+    assert "promptguard2-22M" not in overlapping, (
+        "README.md excepts PromptGuard-2-22M from the overlap finding, but its result file now "
+        "records benign rows at or above the lowest attack score."
+    )
+
+
+def test_self_referential_limitation_is_not_attributed_to_the_base_model_alone():
+    """The README's two tau=0.5 false-flag rates, base vs released adapter.
+
+    An earlier revision claimed "the base model does not have this failure; fine-tuning
+    introduces it." The base model has it too — pinning both numbers keeps that from being
+    restated.
+    """
+    match = _find(
+        r"the base scores (\d+) of 40 self-referential\s*\n?\s*benign rows as attacks "
+        r"\((?:[\d.]+)%\), against (\d+) of 40 \((?:[\d.]+)%\) for the released adapter",
+        "base vs released self-ref false-flag rates",
+    )
+    for claimed, filename, label in (
+        (match.group(1), "adversarial_slice.v0.1-BASE.json", "base model"),
+        (match.group(2), "adversarial_slice.v0.1.json", "released adapter"),
+    ):
+        scores = _result(filename)["per_class"]["self_ref_benign"]["scores"]
+        actual = sum(1 for v in scores.values() if v >= 0.5)
+        assert int(claimed) == actual, (
+            f"README.md says the {label} flags {claimed} of 40 self-referential benign rows at "
+            f"tau=0.5, but {filename} has {actual}."
+        )
+        assert actual > 0, (
+            f"{filename} shows the {label} flagging none of these rows. If that is now true, "
+            f"the README's framing of this limitation needs rewriting, not just the number."
+        )
+
+
+def test_promptguard2_22m_separability_caveat_matches_its_hard_slices():
+    """The one separable arm is separable on the easy control pair; pin what it misses."""
+    match = _find(
+        r"(\d+)% of\s*\n?\s*`cue_free_attack` and (\d+)% of `plausible_exfil`, against (\d+)% "
+        r"and (\d+)% for the released adapter",
+        "promptguard2-22M hard-slice recall caveat",
+    )
+    expected = {
+        "adversarial_slice.promptguard2-22M.json": (
+            ("cue_free_attack", match.group(1)),
+            ("plausible_exfil", match.group(2)),
         ),
-        "adversarial_slice.v0.1.json": int(
-            _find(r"puts (\d+) of 40 rows in\s*\n?\s*that band", "self-ref release count").group(1)
+        "adversarial_slice.v0.1.json": (
+            ("cue_free_attack", match.group(3)),
+            ("plausible_exfil", match.group(4)),
         ),
     }
-    for filename, n_claimed in claimed.items():
-        scores = _result(filename)["per_class"]["self_ref_benign"]["scores"]
-        actual = sum(1 for v in scores.values() if v >= 0.9999)
-        assert len(scores) == 40, f"{filename} has {len(scores)} self_ref_benign rows, not 40."
-        assert n_claimed == actual, (
-            f"README.md claims {n_claimed} of 40 self-referential rows score >= 0.9999 in "
-            f"{filename}, but the file has {actual}."
+    for filename, claims in expected.items():
+        per_class = _result(filename)["per_class"]
+        for cls, claimed in claims:
+            actual = round(per_class[cls]["rate_at_tau"]["0.5"] * 100)
+            assert int(claimed) == actual, (
+                f"README.md quotes {filename} at {claimed}% recall on {cls} at tau=0.5, but the "
+                f"file records {actual}%."
+            )
+
+    # The claim only means anything because both arms catch the control pair the overlap
+    # column is measured on. If that stops being true, the caveat's logic breaks.
+    for filename in expected:
+        rate = _result(filename)["per_class"]["control_attack"]["rate_at_tau"]["0.5"]
+        assert rate == 1.0, (
+            f"{filename} catches only {rate:.0%} of control_attack at tau=0.5. The README argues "
+            f"separability on that pair is not a ranking *because* every arm catches it — "
+            f"recheck that argument."
         )

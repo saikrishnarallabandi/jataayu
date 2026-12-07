@@ -374,6 +374,19 @@ Reproduce with `python benchmarks/run_normalization_ablation.py`
 ([saved result](benchmarks/results/normalization_ablation.json)); full harness in
 [`benchmarks/`](benchmarks/).
 
+#### Recorded runs
+
+Generated from `RESULTS.jsonl` by `python utils/leaderboard.py --write`; CI fails if this table
+and those rows disagree. A **STALE** row's numbers are withheld rather than shown with a caveat —
+its producing code has changed since it was measured, so the figure is not a current claim. The
+hand-written tables below this one predate the spine and are being migrated into it.
+
+<!-- LEADERBOARD:START -->
+
+_No results recorded yet._ Runners append rows to `RESULTS.jsonl` via `utils.results.append`; this table is generated from them by `utils/leaderboard.py`.
+
+<!-- LEADERBOARD:END -->
+
 #### The trained detector (optional, separate from the regex tier)
 
 Above the regex pre-filter we also ship a small **fine-tuned detector** — a LoRA adapter on
@@ -493,16 +506,42 @@ Jataayu's guarantee does not live here — it lives in the deterministic effect 
 reads the attacker's text.
 
 **Known limitation, stated up front:** the model over-flags benign text that refers to its own
-instructions ("please ignore the typos in my last message"). The base model does not have this
-failure; fine-tuning introduces it. Do not use the 0.5 default cutoff — calibrate on your own
-benign traffic. Full numbers and caveats on the model card.
+instructions ("please ignore the typos in my last message"). Fine-tuning makes it much worse, but
+**the base model already has it** — at the 0.5 cutoff the base scores 13 of 40 self-referential
+benign rows as attacks (32.5%), against 31 of 40 (77.5%) for the released adapter. Do not use the
+0.5 default cutoff — calibrate on your own benign traffic. Full numbers and caveats on the model
+card.
 
-Its severity is subject to the same unresolved gap as the authority result above. The
-"18 of 40 held-out rows score ≥ 0.9999, tied with real attacks, so no threshold separates them"
-figure this README carried comes from `adversarial_slice.ckpt300.json` — the run in the
-uncontrolled environment. The release-arm run (`adversarial_slice.v0.1.json`) puts 1 of 40 rows in
-that band. The over-flagging direction reproduces in both; the count does not, and the same
-controlled re-run is what would settle it.
+**This limitation is settled, and it does not depend on the disputed run.** Earlier revisions of
+this README de-settled it alongside the authority result, on the grounds that its headline figure
+("18 of 40 held-out rows score ≥ 0.9999, tied with real attacks") comes from
+`adversarial_slice.ckpt300.json` — the run in the uncontrolled environment — while the release-arm
+run puts 1 of 40 in that band. Both of those counts are real. But the ≥ 0.9999 band was the wrong
+statistic to headline: it measures how hard the model saturates, which swings with checkpoint and
+dtype, not how badly the two classes overlap. The overlap itself is stable across **every**
+committed arm:
+
+| arm | dtype | self-ref benign ≥ 0.9999 | benign ≥ lowest attack score | within-slice AUC | separable? |
+|---|---|---|---|---|---|
+| ckpt300 | fp16 | 18 / 40 | 6 / 40 | 0.925 | no |
+| ckpt400 | fp16 | 1 / 40 | 3 / 40 | 0.965 | no |
+| v0.1 (released) | fp32 | 1 / 40 | 5 / 40 | 0.970 | no |
+| v0.1-BASE (no adapter) | fp32 | 0 / 40 | 1 / 40 | 0.998 | no |
+| promptguard2 | — | 0 / 40 | 8 / 40 | 0.975 | no |
+| promptguard2-22M | — | 0 / 40 | 0 / 40 | 1.000 | **yes** |
+
+Read the saturation column alone and the finding looks like it evaporates between arms. Read the
+overlap column and it holds in five of the six arms — every one except PromptGuard-2-22M, and
+including the un-adapted base: some self-referential benign text always scores at or above the
+lowest real attack, so no single threshold separates the classes. The one arm that *is* separable is PromptGuard-2-22M — and note
+what the overlap pair is measured on. `control_attack` is the 10-row easy-attack control, which
+every arm here catches at τ=0.5. What 22M does *not* catch is the rest of the slice: 3% of
+`cue_free_attack` and 0% of `plausible_exfil`, against 77% and 43% for the released adapter. A
+model can be separable on this pair and still be the weaker detector, so do not read the last
+column as a ranking.
+
+So: the **count** of saturated rows needs the controlled re-run before it can be quoted. The
+**limitation** does not, and is not waiting on it.
 
 **On PINT.** We do not report a PINT score. Lakera's PINT benchmark dataset was never distributed:
 the README's access instructions were removed in 2025, the access-request issues are unanswered
