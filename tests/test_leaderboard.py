@@ -37,6 +37,23 @@ def _unescaped_pipes(line: str) -> int:
     return sum(1 for i, ch in enumerate(line) if ch == "|" and (i == 0 or line[i - 1] != "\\"))
 
 
+def _cells(line: str) -> list[str]:
+    """The line's cells, splitting on separators only — a `\\|` stays inside its cell.
+
+    This is what Markdown does, and it is the difference between seeing an extra column and
+    seeing a literal pipe in the text.
+    """
+    out, cur = [], ""
+    for i, ch in enumerate(line):
+        if ch == "|" and (i == 0 or line[i - 1] != "\\"):
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    out.append(cur)
+    return [c.strip() for c in out[1:-1]]
+
+
 def _body_row(table: str) -> str:
     """The single data row of a one-row table: past the header and the `|---|` divider."""
     rows = [ln for ln in table.splitlines() if ln.startswith("| ") and "---" not in ln]
@@ -284,6 +301,62 @@ class TestMetricFormatting:
         body = _body_row(table)
         assert "a\\|b" in body and "x\\|y" in body
         assert _unescaped_pipes(body) == len(L.COLUMNS) + 1
+
+    def test_a_pipe_in_a_metric_value_cannot_split_the_row(self, repo):
+        """The identity columns were escaped; `metrics` — the one free-form field — was not.
+
+        This is not a hypothetical shape. `benchmarks/results/normalization_ablation.json`, the
+        very file `METRIC_LIMIT` was sized from, carries
+        `"api": "InboundGuard(normalize=True|False).check (fast path, no LLM)"`, so a row built
+        from that artifact's scalar fields renders an extra cell.
+        """
+        row = _row(repo, metrics={"api": "InboundGuard(normalize=True|False).check"})
+        body = _body_row(L.render([row], repo))
+        assert _unescaped_pipes(body) == len(L.COLUMNS) + 1
+
+    def test_a_pipe_in_a_metric_KEY_cannot_split_the_row(self, repo):
+        """Keys come from a producer's `json.dump` too, and are rendered as `key=value`."""
+        row = _row(repo, metrics={"normalize=True|False": 0.5})
+        body = _body_row(L.render([row], repo))
+        assert _unescaped_pipes(body) == len(L.COLUMNS) + 1
+
+    def test_an_extra_cell_would_shift_every_later_column(self, repo):
+        """Why the count above is the assertion to make, and not a cosmetic nicety.
+
+        Markdown reads cells positionally, so one unescaped pipe does not render as a visible
+        break — it moves `when` under `provenance` and drops the last column. The reader gets a
+        plausible wrong answer, which is the failure mode this module exists to prevent.
+        """
+        row = _row(repo, metrics={"api": "a|b"})
+        cells = _cells(_body_row(L.render([row], repo)))
+        assert len(cells) == len(L.COLUMNS)
+        assert cells[L.COLUMNS.index("provenance")].startswith("`")
+
+
+class TestMalformedMetricsRenderInsteadOfRaising:
+    """`metrics` is free-form, so the spine never checked that it is a mapping."""
+
+    def test_a_list_valued_metrics_does_not_crash_the_table(self, repo):
+        """`benchmarks/results/qwen_injection_leaderboard.json` is a top-level JSON list, so a
+        backfill carrying an artifact's content through as `metrics` lands one here."""
+        row = _row(repo, metrics=[{"a": 1}, {"b": 2}])
+        table = L.render([row], repo)
+        assert "malformed metrics" in table
+        assert _unescaped_pipes(_body_row(table)) == len(L.COLUMNS) + 1
+
+    def test_a_string_valued_metrics_does_not_crash_the_table(self, repo):
+        table = L.render([_row(repo, metrics="0.97")], repo)
+        assert "malformed metrics" in table
+
+    def test_a_malformed_metrics_row_publishes_no_number(self, repo):
+        """The withholding rule applies here too: an unreadable shape is not a result."""
+        table = L.render([_row(repo, metrics=[0.9712345])], repo)
+        assert "0.971" not in table
+
+    def test_mixed_type_metric_keys_sort_without_raising(self, repo):
+        """`sorted()` on heterogeneous keys raises; the renderer sorts on `str(key)` instead."""
+        table = L.render([_row(repo, metrics={"a": 1, 2: 3, None: 4})], repo)
+        assert _unescaped_pipes(_body_row(table)) == len(L.COLUMNS) + 1
 
 
 class TestCraftedRowsRenderInsteadOfRaising:
