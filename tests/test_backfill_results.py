@@ -284,6 +284,57 @@ def test_a_missing_result_directory_is_not_an_error(tmp_path):
     assert B.result_files(tmp_path) == []
 
 
+# --- discovery parses every name `git ls-files` can emit ----------------------------------------
+# Every fixture above is space-free and ASCII, so none of them exercises the parser itself. These
+# cover what the PRODUCER can emit: `git ls-files` is NUL- or newline-delimited, never
+# whitespace-delimited, and by default (`core.quotePath`) it backslash-quotes unusual bytes.
+
+
+def _commit_named(repo: Path, name: str) -> None:
+    """Commit one result file called `name` into the repo's results directory."""
+    (repo / "benchmarks" / "results" / name).write_text(json.dumps({"n": 1}), encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "commit", "-q", "-m", "add"],
+        cwd=repo,
+        check=True,
+        env={"PATH": __import__("os").environ["PATH"], "HOME": str(repo)},
+    )
+
+
+def test_a_result_filename_containing_a_space_is_discovered_whole(repo):
+    # Whitespace-splitting `ls-files` shreds this name into "benchmarks/results/a" + "b.json".
+    # The fragment ending in .json survives the suffix filter, so the real file silently loses
+    # its row and a phantom row is written for a path that does not exist.
+    _commit_named(repo, "a b.json")
+    assert "benchmarks/results/a b.json" in {str(p) for p in B.result_files(repo)}
+
+
+def test_discovery_never_reports_a_path_that_is_not_on_disk(repo):
+    # The property that matters: a row is only honest if its artifact exists. Any parse that can
+    # invent a path can publish a row about a file no commit contains.
+    _commit_named(repo, "a b.json")
+    assert [p for p in B.result_files(repo) if not (repo / p).exists()] == []
+
+
+def test_a_non_ascii_result_filename_is_discovered(repo):
+    # `ls-files` returns this as the quoted literal "benchmarks/results/caf\303\251.json" —
+    # a string that is not a path on disk and does not even end in `.json`, so splitting on
+    # newlines (the plausible fix) still drops the file entirely. Only `-z` is correct.
+    _commit_named(repo, "café.json")
+    found = {str(p) for p in B.result_files(repo)}
+    assert "benchmarks/results/café.json" in found
+
+
+def test_a_spacey_result_file_is_reported_missing_rather_than_silently_skipped(repo):
+    # End-to-end through the gate: if discovery drops the file, `--check` has nothing to report
+    # and passes, so CI confirms the gap instead of catching it.
+    _commit_named(repo, "a b.json")
+    files = B.result_files(repo)
+    gaps = {str(p) for p in B.missing(rows=[], files=files, root=repo)}
+    assert "benchmarks/results/a b.json" in gaps
+
+
 # --- idempotence ---------------------------------------------------------------------------------
 
 

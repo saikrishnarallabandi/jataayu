@@ -129,6 +129,15 @@ def result_files(root: Path | None = None) -> list[Path]:
     An untracked result file in the working tree is not part of the repo's record yet, so giving
     it a row would publish a number that no commit contains. `git ls-files` also keeps this in
         step with what CI sees, which is the tree at a commit and nothing else.
+
+    `-z` is load-bearing, not a style choice. Without it `ls-files` separates names with newlines
+    AND backslash-quotes unusual bytes (`core.quotePath`, on by default), so neither `.split()`
+    nor `.splitlines()` can parse the output correctly: whitespace-splitting shreds a name
+    containing a space into fragments whose `.json` tail passes the filter below as a path that
+    does not exist, and both leave a non-ASCII name as the quoted literal `"caf\303\251.json"`.
+    A dropped file loses its row silently, and because idempotence keys on `artifact`, `--check`
+    then reports clean forever. `-z` emits raw bytes NUL-separated, which is unambiguous for
+    every name git can track.
     """
     root = (root or REPO_ROOT).resolve()
     out: list[Path] = []
@@ -136,12 +145,12 @@ def result_files(root: Path | None = None) -> list[Path]:
         if not (root / d).is_dir():
             continue
         listed = subprocess.run(
-            ["git", "ls-files", "--", d],
+            ["git", "ls-files", "-z", "--", d],
             cwd=root,
             capture_output=True,
             text=True,
             timeout=30,
-        ).stdout.split()
+        ).stdout.split("\0")
         out.extend(Path(p) for p in listed if p.endswith(".json"))
     return sorted(set(out))
 
