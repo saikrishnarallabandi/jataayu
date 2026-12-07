@@ -247,6 +247,33 @@ def derives_from(tainted_content: str, param_text: str) -> bool:
     return len(ta & tb) >= 3
 
 
+def _earliest(entries: list[TaintEntry]) -> TaintEntry:
+    """
+    The entry that entered the session first, by `timestamp`.
+
+    LOAD-BEARING — this is not a style preference, do not revert it to `entries[0]`.
+
+    When several taints match one tool call, the one reported as `primary` becomes the
+    `source`, `taint_id` and `propagation_path` on the result — the pointer a responder
+    follows back to the origin of the flow. Picking positionally attributes the call to
+    whichever taint happens to sit first in `dict.values()` (registration order) or first
+    in the caller's `taint_ids` list (argument order), neither of which carries any
+    meaning about which source the data actually came from. Registering a benign
+    `direct-message` taint before a malicious `github-issue` one is enough to make a
+    Clinejection report name the *trusted* surface as the source.
+
+    `timestamp` is the ordering this module already uses as authoritative for the same
+    registry (see eviction in `mark_tainted`), so earliest-first keeps one rule rather
+    than two. `min` is stable, so entries sharing a timestamp retain insertion order and
+    the choice stays deterministic.
+
+    Severity is unaffected either way: `is_tainted` and the sink set the score, not the
+    source. The defect is forensic attribution, which is the thing an incident
+    responder reads.
+    """
+    return min(entries, key=lambda e: e.timestamp)
+
+
 class TaintTracker:
     """
     Tracks taint flow through the agent's processing pipeline.
@@ -411,11 +438,11 @@ class TaintTracker:
         match_kind = "none"
         if value_taints:
             # Highest-confidence: confirmed data flow from an untrusted source into this call.
-            primary = value_taints[0]
+            primary = _earliest(value_taints)
             match_kind = "value"
         elif explicit_taints:
             # Session-present but value not matched — coarse, legacy presence-based flag.
-            primary = explicit_taints[0]
+            primary = _earliest(explicit_taints)
             match_kind = "session"
 
         if primary is not None:
