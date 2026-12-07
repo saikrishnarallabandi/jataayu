@@ -217,6 +217,16 @@ retained as a cheap pre-filter/telemetry layer.
   - Fast+LLM slow path: recall ~0.27 → ~0.50 (AUC 0.63 → 0.81), precision ~0.98.
   - `run_injection_bench.py` (fast path) and `run_slowpath_bench.py` (LLM slow path,
     points at any tailnet/local ollama endpoint).
+  - **Superseded — the fast-path half of the line above no longer matches the shipped
+    detector.** `4911b04` (0.3.x) changed inbound normalization and regenerated the
+    committed result: fast-path AUC **0.63 → 0.596** and best-threshold recall
+    **0.27 → 0.1977**. That commit updated the paper's ranges and a later entry fixed
+    the README, but this line was missed, so it kept publishing the pre-change numbers.
+    The slow-path half still holds (recall 0.4981 at `MEDIUM>=0.45`, AUC 0.8149,
+    precision 0.985). Current numbers:
+    `benchmarks/results/deepset_prompt-injections_unknown_fastpath.json` and
+    `benchmarks/results/deepset_slowpath_qwen3.6_35b-a3b.json` (`qwen3.6:35b-a3b`);
+    guarded by `tests/test_changelog_deepset_claims.py`.
 
 ### Changed
 - Build now uses the standard `setuptools.build_meta` backend.
