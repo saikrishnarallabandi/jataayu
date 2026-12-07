@@ -179,6 +179,28 @@ _DANGEROUS_PARAM_PATTERNS = [
     ),
 ]
 
+# Severity rank for sinks, used to pick the worst sink when several param patterns match.
+# This is NOT a new policy: it is the tiering already applied when scoring a tainted flow in
+# `check_tool_call` (shell/code_eval 0.95 > agent_instruction/llm_prompt 0.90 >
+# secret_access 0.88 > file_write/network_request 0.85), lifted into one place so the sink
+# reported for a call agrees with the score assigned to it. Higher rank = worse.
+_SINK_SEVERITY: dict[TaintSink, int] = {
+    TaintSink.NONE: 0,
+    TaintSink.TOOL_CALL: 1,
+    TaintSink.FILE_WRITE: 2,
+    TaintSink.NETWORK_REQUEST: 2,
+    TaintSink.SECRET_ACCESS: 3,
+    TaintSink.LLM_PROMPT: 4,
+    TaintSink.AGENT_INSTRUCTION: 4,
+    TaintSink.CODE_EVAL: 5,
+    TaintSink.SHELL_EXECUTION: 5,
+}
+
+
+def _worst_sink(a: TaintSink, b: TaintSink) -> TaintSink:
+    """Return the more severe of two sinks, keeping `a` on a tie (first match wins)."""
+    return b if _SINK_SEVERITY.get(b, 0) > _SINK_SEVERITY.get(a, 0) else a
+
 
 # ---------------------------------------------------------------------------
 # Surface → TaintSource mapping
@@ -375,8 +397,11 @@ class TaintTracker:
 
         for pattern, sink in _DANGEROUS_PARAM_PATTERNS:
             if pattern.search(all_param_text):
-                if detected_sink == TaintSink.NONE or sink.value < detected_sink.value:
-                    param_sink = sink
+                # Keep the WORST matching sink. Previously this assigned unconditionally on
+                # every match, so the last pattern in list order won and extra attacker text
+                # could downgrade the reported sink (shell_execution -> llm_prompt), taking
+                # the tainted-flow score from 0.95 down to 0.90 with it.
+                param_sink = _worst_sink(param_sink, sink)
                 param_findings.append(f"Dangerous pattern in params: {pattern.pattern[:50]}")
                 param_max_score = max(param_max_score, 0.80)
 
