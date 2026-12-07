@@ -74,6 +74,25 @@ earlier build should assume the described bypass works against them.
   defined or exported.
 - Machine-specific home paths removed from test fixtures. The 0.3.1 entry claimed this had
   already been done; it had not.
+- The 0.3.0 entry still quotes normalization evasion rates that this repository retracted.
+  It reads "**Measured (deepset/prompt-injections):** space-out evasion 0.97 → 0.00,
+  leetspeak 0.92 → 0.00". The committed artifact
+  (`benchmarks/results/normalization_ablation.json`) measures **0.9615** and **0.8846** —
+  i.e. **0.96** and **0.88**. The 0.97/0.92 pair is not a rounding disagreement: the commit
+  that added the artifact describes itself as replacing "the unbacked `~0.97/0.92 on a
+  synthetic set`" with the measured deepset numbers, and the README was corrected to
+  0.96/0.88 at that time. So the changelog line attributes to deepset a pair of figures
+  that were never measured on deepset, and which the repo had already withdrawn.
+  **The historical entry is left as written** — this changelog is an append-only record, and
+  the 0.3.0 text is what was published on 2026-06-29. Corrected here instead, which is the
+  only place a correction can be both visible and honest. The rest of that line is a mixed
+  bag, so to be precise about what is and is not withdrawn: benign false-block **0.5%** is
+  exact (`deepset_prompt-injections_unknown_fastpath.json`, FPR 0.005 at the ablation's own
+  MEDIUM threshold τ=0.45). The stated precision **0.97** is off by the same hundredth as the
+  evasion pair — the artifact gives **0.963**, i.e. 0.96 — though unlike the evasion figures
+  this one is a rounding disagreement with a real measurement, not a retracted number.
+  The latency pair `0.32 → 0.47 ms` has no committed artifact anywhere in the repository and
+  remains unbacked.
 
 ## [0.3.1] - 2026-07-06
 
