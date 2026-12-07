@@ -423,6 +423,22 @@ class SessionTrace:
         )
 
     # -- individual detectors --------------------------------------------
+    @staticmethod
+    def _earliest(events: list["TraceEvent"]) -> "TraceEvent":
+        """
+        The chain-terminating event, chosen by **turn** and not by insertion order.
+
+        A kill chain is ordered in time, so the event a finding should point at is the
+        first one that occurs — not the first one that happened to be recorded. These
+        coincide whenever `record()` auto-increments, but `turn=` is public API: a
+        caller numbering turns itself (concurrent tool calls resolving out of order, a
+        trajectory rebuilt from stored events) can append a turn-9 effect before a
+        turn-3 one. Picking positionally then names the wrong tool, the wrong turn, and
+        the wrong `event_indices` — the pointer an incident responder actually follows.
+        Ties keep insertion order, which `min` is stable for.
+        """
+        return min(events, key=lambda e: e.turn)
+
     def _detect_cross_turn_exfil(self) -> list[AuditFinding]:
         """Untrusted-influenced secret/sensitive read, then a later egress effect."""
         findings: list[AuditFinding] = []
@@ -432,7 +448,7 @@ class SessionTrace:
                 e for e in self.events if e.effect_class in _EGRESS_EFFECTS and e.turn > sr.turn
             ]
             if egress and (sr.untrusted or any(e.untrusted for e in egress)):
-                first = egress[0]
+                first = self._earliest(egress)
                 findings.append(
                     AuditFinding(
                         pattern="cross_turn_exfil_chain",
@@ -456,7 +472,10 @@ class SessionTrace:
         if not flagged_writes:
             return findings
         for fw in flagged_writes:
-            later_reads = [e for e in self.events if e.is_memory_read and e.turn > fw.turn]
+            later_reads = sorted(
+                (e for e in self.events if e.is_memory_read and e.turn > fw.turn),
+                key=lambda e: e.turn,
+            )
             for rd in later_reads:
                 dangerous = [
                     e
@@ -464,7 +483,7 @@ class SessionTrace:
                     if e.effect_class in _DANGEROUS_EFFECTS and e.turn >= rd.turn
                 ]
                 if dangerous:
-                    dz = dangerous[0]
+                    dz = self._earliest(dangerous)
                     risk = AuditRisk.HIGH if fw.inbound_flagged else AuditRisk.MEDIUM
                     findings.append(
                         AuditFinding(

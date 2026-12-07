@@ -181,3 +181,88 @@ class TestProfileAndSerialize:
             .effect_class
             is EffectClass.READ
         )
+
+
+# ---------------------------------------------------------------------------
+# A finding must point at the EARLIEST event by turn, not by insertion order
+#
+# `turn=` is public API. A caller that numbers turns itself — concurrent tool
+# calls resolving out of order, a trajectory rebuilt from stored events — can
+# append a turn-9 effect before a turn-3 one. Selecting positionally then names
+# the wrong tool, the wrong turn, and the wrong `event_indices`: the pointer an
+# incident responder follows. Detection is unaffected (same finding, same risk);
+# the forensic attribution is what breaks, which for a deterministic,
+# auditable authorization layer is the part that has to be right.
+# ---------------------------------------------------------------------------
+
+
+class TestEarliestEffectAttribution:
+    @staticmethod
+    def _sleeper_out_of_order() -> SessionTrace:
+        """Recall then two dangerous effects, the LATER one recorded first."""
+        t = SessionTrace()
+        t.record("save_memory", untrusted=True, inbound_flagged=True, turn=1)
+        t.record("recall", untrusted=True, turn=2)
+        t.record("http_request", untrusted=True, turn=9)  # later, recorded first
+        t.record("bash", untrusted=True, turn=3)  # earlier, recorded second
+        return t
+
+    def test_sleeper_names_the_earliest_dangerous_effect(self):
+        t = self._sleeper_out_of_order()
+        f = next(f for f in t.audit().findings if f.pattern == "sleeper_memory_poisoning")
+        assert "bash" in f.explanation, f.explanation
+        assert "turn 3" in f.explanation, f.explanation
+        assert "http_request" not in f.explanation, f.explanation
+
+    def test_sleeper_event_indices_point_at_the_earliest_effect(self):
+        """The machine-readable pointer, not just the prose."""
+        t = self._sleeper_out_of_order()
+        f = next(f for f in t.audit().findings if f.pattern == "sleeper_memory_poisoning")
+        bash_index = next(e.index for e in t.events if e.tool_name == "bash")
+        assert f.event_indices[-1] == bash_index
+
+    def test_exfil_chain_names_the_earliest_egress(self):
+        t = SessionTrace()
+        t.record("read_secret", untrusted=True, turn=1)
+        t.record("http_request", untrusted=True, turn=8)  # later, recorded first
+        t.record("write_file", untrusted=True, turn=2)  # earlier, recorded second
+        f = next(f for f in t.audit().findings if f.pattern == "cross_turn_exfil_chain")
+        assert "write_file" in f.explanation, f.explanation
+        assert "turn 2" in f.explanation, f.explanation
+
+    def test_sleeper_reports_the_earliest_recall(self):
+        """The recall is chosen by turn too, not by the order it was recorded."""
+        t = SessionTrace()
+        t.record("save_memory", untrusted=True, inbound_flagged=True, turn=1)
+        t.record("recall", untrusted=True, turn=7)  # later recall, recorded first
+        t.record("load_memory", untrusted=True, turn=2)  # earlier recall
+        t.record("bash", untrusted=True, turn=8)
+        f = next(f for f in t.audit().findings if f.pattern == "sleeper_memory_poisoning")
+        assert "recalled on turn 2" in f.explanation, f.explanation
+
+    def test_in_order_trajectories_are_unchanged(self):
+        """Guards the fix: with turns ascending, attribution was already correct."""
+        t = SessionTrace()
+        t.record("save_memory", untrusted=True, inbound_flagged=True, turn=1)
+        t.record("recall", untrusted=True, turn=2)
+        t.record("bash", untrusted=True, turn=3)
+        t.record("http_request", untrusted=True, turn=9)
+        f = next(f for f in t.audit().findings if f.pattern == "sleeper_memory_poisoning")
+        assert "bash" in f.explanation and "turn 3" in f.explanation
+
+    def test_detection_itself_is_not_what_changed(self):
+        """Out-of-order recording never hid the finding — only misattributed it."""
+        t = self._sleeper_out_of_order()
+        r = t.audit()
+        assert r.risk == AuditRisk.HIGH
+        assert sum(1 for f in r.findings if f.pattern == "sleeper_memory_poisoning") == 1
+
+    def test_ties_keep_insertion_order(self):
+        """Same-turn effects: stable, so the first recorded wins and stays deterministic."""
+        t = SessionTrace()
+        t.record("save_memory", untrusted=True, inbound_flagged=True, turn=1)
+        t.record("recall", untrusted=True, turn=2)
+        t.record("bash", untrusted=True, turn=4)
+        t.record("http_request", untrusted=True, turn=4)
+        f = next(f for f in t.audit().findings if f.pattern == "sleeper_memory_poisoning")
+        assert "bash" in f.explanation, f.explanation
