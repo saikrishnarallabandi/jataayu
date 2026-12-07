@@ -82,7 +82,7 @@ def _fmt_metric(key: str, value) -> str:
 METRIC_LIMIT = 8
 
 
-def format_metrics(metrics: dict, limit: int = METRIC_LIMIT) -> str:
+def format_metrics(metrics, limit: int = METRIC_LIMIT) -> str:
     """The row's numbers, in a stable order, capped so the table stays readable.
 
     `metrics` is free-form by design (the spine does not normalise it), so there is no "headline"
@@ -92,10 +92,17 @@ def format_metrics(metrics: dict, limit: int = METRIC_LIMIT) -> str:
 
     When the cap does bite, the cell says how many it dropped and the artifact link carries the
     full result file, so the reader knows the cell is partial rather than complete.
+
+    A non-mapping `metrics` is rendered, not raised on. Free-form means the spine never validated
+    the shape, and a tracked artifact in this repo is already a top-level JSON list — so a backfill
+    that carries one through lands a list here. The leaderboard's job is to say what a row is,
+    including that its metrics are malformed; crashing takes the whole table down over one row.
     """
     if not metrics:
         return "—"
-    items = sorted(metrics.items())
+    if not isinstance(metrics, dict):
+        return f"_malformed metrics_ — expected an object, got {type(metrics).__name__}"
+    items = sorted(metrics.items(), key=lambda kv: str(kv[0]))
     shown = [_fmt_metric(k, v) for k, v in items[:limit]]
     if len(items) > limit:
         shown.append(f"+{len(items) - limit} more")
@@ -131,12 +138,20 @@ def _artifact_link(row: dict, root: Path | None = None) -> str:
 
 
 def _artifact_cell(row: dict, state: str, root: Path | None = None) -> str:
-    """The result column: metrics when the row is current, the state when it is not."""
+    """The result column: metrics when the row is current, the state when it is not.
+
+    The metrics text is escaped HERE rather than inside `format_metrics`, so that every string
+    reaching this column passes through `_escape` exactly once regardless of which branch built
+    it. `metrics` is the row's one free-form field — its keys and values come straight from a
+    producer's `json.dump` — and an unescaped pipe in either does not merely look wrong: it adds
+    a cell, which shifts every later column left. A reader then sees the `when` value under
+    `provenance`, i.e. a plausible wrong answer rather than a visible break.
+    """
     if state == "stale":
         return STALE_CELL
     if state == UNATTRIBUTED:
         return UNATTRIBUTED_CELL + _artifact_link(row, root)
-    return format_metrics(row.get("metrics") or {}) + _artifact_link(row, root)
+    return _escape(format_metrics(row.get("metrics") or {})) + _artifact_link(row, root)
 
 
 def _provenance_cell(row: dict, state: str, reason: str) -> str:
