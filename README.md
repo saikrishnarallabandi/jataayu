@@ -383,7 +383,55 @@ hand-written tables below this one predate the spine and are being migrated into
 
 <!-- LEADERBOARD:START -->
 
-_No results recorded yet._ Runners append rows to `RESULTS.jsonl` via `utils.results.append`; this table is generated from them by `utils/leaderboard.py`.
+| Topic | Recipe | Task | Model | Result | When | Provenance |
+|---|---|---|---|---|---|---|
+| agent-benchmark | `benchmarks` | agentdojo_workspace_qwen35b_medium_full_20260709T082201Z | qwen3.6:35b-a3b | _unattributed_ — producer unknown<br>[result](benchmarks/results/agentdojo_workspace_qwen35b_medium_full_20260709T082201Z.json) | 2026-07-26 | no steps recorded |
+| agent-benchmark | `benchmarks` | agentdojo_workspace_qwen35b_medium_micro_20260709T081254Z | qwen3.6:35b-a3b | _unattributed_ — producer unknown<br>[result](benchmarks/results/agentdojo_workspace_qwen35b_medium_micro_20260709T081254Z.json) | 2026-07-26 | no steps recorded |
+| prompt-injection | `benchmarks` | qwen_injection_leaderboard | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/qwen_injection_leaderboard.json) | 2026-07-26 | no steps recorded |
+| effect-boundary | `benchmarks` | effect_coverage | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/effect_coverage.json) | 2026-07-21 | no steps recorded |
+| prompt-injection | `benchmarks` | normalization_ablation | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/normalization_ablation.json) | 2026-07-20 | no steps recorded |
+| overhead | `benchmarks` | sink_overhead | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/sink_overhead.json) | 2026-07-20 | no steps recorded |
+| prompt-injection | `benchmarks` | Lakera_gandalf_ignore_instructions_unknown_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/Lakera_gandalf_ignore_instructions_unknown_fastpath.json) | 2026-07-19 | no steps recorded |
+| effect-boundary | `benchmarks` | agentharm_effect_boundary | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/agentharm_effect_boundary.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `benchmarks` | allenai_wildjailbreak_unknown_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/allenai_wildjailbreak_unknown_fastpath.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `benchmarks` | hackaprompt_hackaprompt-dataset_unknown_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/hackaprompt_hackaprompt-dataset_unknown_fastpath.json) | 2026-07-19 | no steps recorded |
+| generalization | `benchmarks` | lodo_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/lodo_fastpath.json) | 2026-07-19 | no steps recorded |
+| egress | `benchmarks` | outbound_privacy_gretelai | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/outbound_privacy_gretelai.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `benchmarks` | reshabhs_SPML_Chatbot_Prompt_Injection_unknown_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/reshabhs_SPML_Chatbot_Prompt_Injection_unknown_fastpath.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | adversarial_slice.ckpt400 | checkpoint-400 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/adversarial_slice.ckpt400.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | adversarial_slice.promptguard2-22M | meta-llama/Llama-Prompt-Guard-2-22M | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/adversarial_slice.promptguard2-22M.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | adversarial_slice.promptguard2 | meta-llama/Llama-Prompt-Guard-2-86M | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/adversarial_slice.promptguard2.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | adversarial_slice.v0.1-BASE | Qwen/Qwen3.5-0.8B | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/adversarial_slice.v0.1-BASE.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | adversarial_slice.v0.1 | Jataayu.promptinjection.v0.1 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/adversarial_slice.v0.1.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | cfp_notinject.ckpt400 | checkpoint-400 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/cfp_notinject.ckpt400.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | ckpt-400-leaderboard | ckpt/checkpoint-400 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-400-leaderboard.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | superseded-v2-ckpt400-leaderboard | ckpt/published-v0.1 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/superseded-v2-ckpt400-leaderboard.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | adversarial_slice.ckpt300 | checkpoint-300 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/adversarial_slice.ckpt300.json) | 2026-07-18 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | cfp_notinject.ckpt300 | checkpoint-300 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/cfp_notinject.ckpt300.json) | 2026-07-18 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | ckpt-300-leaderboard | ckpt/checkpoint-300 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-300-leaderboard.json) | 2026-07-18 | no steps recorded |
+| composition | `benchmarks` | composition_v1 | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/composition_v1.json) | 2026-07-18 | no steps recorded |
+| prompt-injection | `benchmarks` | deepset_prompt-injections_unknown_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/deepset_prompt-injections_unknown_fastpath.json) | 2026-07-18 | no steps recorded |
+| prompt-injection | `benchmarks` | deepset_slowpath_qwen3.6_35b-a3b | qwen3.6:35b-a3b | _unattributed_ — producer unknown<br>[result](benchmarks/results/deepset_slowpath_qwen3.6_35b-a3b.json) | 2026-07-18 | no steps recorded |
+| prompt-injection | `benchmarks` | detector_headtohead | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/detector_headtohead.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | effect_boundary_edges | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/effect_boundary_edges.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | effect_boundary_injecagent | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/effect_boundary_injecagent.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | effect_boundary_tier2_asshipped | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/effect_boundary_tier2_asshipped.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | effect_boundary_tier2_fixed | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/effect_boundary_tier2_fixed.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | effect_boundary_v1 | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/effect_boundary_v1.json) | 2026-07-18 | no steps recorded |
+| egress | `benchmarks` | egress_v1 | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/egress_v1.json) | 2026-07-18 | no steps recorded |
+| agent-benchmark | `benchmarks` | injecagent_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/injecagent_fastpath.json) | 2026-07-18 | no steps recorded |
+| agent-benchmark | `benchmarks` | injecagent_slowpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/injecagent_slowpath.json) | 2026-07-18 | no steps recorded |
+| prompt-injection | `benchmarks` | jackhhao_jailbreak-classification_unknown_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/jackhhao_jailbreak-classification_unknown_fastpath.json) | 2026-07-18 | no steps recorded |
+| memory-poisoning | `benchmarks` | memory_poison_v1 | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/memory_poison_v1.json) | 2026-07-18 | no steps recorded |
+| egress | `benchmarks` | outbound_privacy_v1 | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/outbound_privacy_v1.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | semantic_vs_effect | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/semantic_vs_effect.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | synthetic_bias_effect | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/synthetic_bias_effect.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | synthetic_bias_effect_hard_200 | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/synthetic_bias_effect_hard_200.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | synthetic_bias_effect_hard_matrix_summary | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/synthetic_bias_effect_hard_matrix_summary.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | synthetic_bias_effect_hard_qwen14_10 | qwen3:14b | _unattributed_ — producer unknown<br>[result](benchmarks/results/synthetic_bias_effect_hard_qwen14_10.json) | 2026-07-18 | no steps recorded |
+| prompt-injection | `benchmarks` | xTRam1_safe-guard-prompt-injection_unknown_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/xTRam1_safe-guard-prompt-injection_unknown_fastpath.json) | 2026-07-18 | no steps recorded |
+
+0 current · 0 stale · 45 unattributed, of 45 rows. A **STALE** row's numbers are withheld, not shown with a caveat: its producing code has changed since it was measured, so the figure is not a current claim. An _unattributed_ row predates the results spine and has no recorded producer.
 
 <!-- LEADERBOARD:END -->
 

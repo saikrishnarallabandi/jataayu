@@ -48,6 +48,11 @@ jobs:
       # which the generated table withholds and a hand-typed one cannot.
       - name: Leaderboard is in sync with RESULTS.jsonl
         run: python utils/leaderboard.py --check
+      # Every tracked result file must have a row in the spine. Without this, a result file
+      # committed on its own is invisible to the table above: the leaderboard would stay in sync
+      # with the rows and still omit the run, which is the failure the spine exists to prevent.
+      - name: Every result file has a row in RESULTS.jsonl
+        run: python utils/backfill_results.py --check
       # The example asserts every behavior the README's Quick Start teaches, so a snippet
       # that drifts away from the library fails here instead of shipping. The traceback
       # names the failing assertion.
