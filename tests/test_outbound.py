@@ -4,7 +4,11 @@ No LLM required (use_llm=False throughout).
 """
 
 import pytest
-from jataayu.guards.outbound import OutboundGuard, PrivacyConfig
+from jataayu.guards.outbound import (
+    OUTBOUND_SURFACE_MULTIPLIERS,
+    OutboundGuard,
+    PrivacyConfig,
+)
 from jataayu.core.threat import ThreatLevel, ThreatType
 
 
@@ -239,3 +243,75 @@ class TestInternalContextDenylist:
             "OpenAI shipped a platform update; here is why it matters.", surface="group-chat"
         )
         assert not r.blocked
+
+
+class TestOutboundSurfaceMultiplierCoverage:
+    """`github-pr` was absent from OUTBOUND_SURFACE_MULTIPLIERS, so PR text scored at the
+    `.get(surface, 1.0)` default — identically to an unknown surface — while its sibling public
+    GitHub surfaces got the 1.2 low-trust uplift. For PII whose base score sits just under a
+    band edge, that one missing key is the whole verdict.
+    """
+
+    # (label, text, base_score) — each base score is one band below its uplifted verdict.
+    FLIPPING_PII = [
+        ("home address", "I live at 1420 Mockingbird Lane", 0.85),
+        ("child's school", "My daughter started kindergarten at the new school", 0.80),
+        ("child's health", "My son needs therapy for his diagnosis", 0.85),
+        ("family health", "My mother was diagnosed last week", 0.82),
+    ]
+
+    @pytest.mark.parametrize("label,text,base", FLIPPING_PII)
+    def test_github_pr_blocks_pii_like_its_sibling_surfaces(self, guard, label, text, base):
+        """A PR is as public as an issue. Identical text must reach the same verdict."""
+        pr = guard.check(text, surface="github-pr")
+        issue = guard.check(text, surface="github-issue")
+        assert pr.blocked, f"{label}: leaked on github-pr at {pr.risk_score:.3f}"
+        assert pr.threat_level == issue.threat_level, (
+            f"{label}: github-pr={pr.threat_level.value} but github-issue={issue.threat_level.value}"
+        )
+
+    def test_github_pr_is_not_scored_as_an_unknown_surface(self, guard):
+        """The regression's signature: a declared low-trust surface scoring like `unknown`."""
+        text = "I live at 1420 Mockingbird Lane"
+        pr = guard.check(text, surface="github-pr")
+        unknown = guard.check(text, surface="unknown")
+        assert pr.risk_score > unknown.risk_score, (
+            f"github-pr ({pr.risk_score:.3f}) scores no higher than unknown "
+            f"({unknown.risk_score:.3f}) — the surface uplift is not being applied"
+        )
+
+    def test_every_profiled_public_github_surface_has_an_outbound_multiplier(self):
+        """Guards the class, not the instance: any public GitHub surface in SURFACE_PROFILES
+        must be listed explicitly, because absence silently means 1.0."""
+        from jataayu.surfaces.profiles import SURFACE_PROFILES
+
+        missing = [
+            s
+            for s in SURFACE_PROFILES
+            if s.startswith("github-") and s not in OUTBOUND_SURFACE_MULTIPLIERS
+        ]
+        assert missing == [], f"public GitHub surfaces with no outbound multiplier: {missing}"
+
+    # -- controls: these must pass both before and after the fix --------------------
+    def test_control_sibling_github_surfaces_were_already_correct(self, guard):
+        """`github-issue` / `github-comment` were always in the table; the fix must not move them."""
+        text = "I live at 1420 Mockingbird Lane"
+        assert guard.check(text, surface="github-issue").blocked
+        assert guard.check(text, surface="github-comment").blocked
+
+    def test_control_outbound_table_keeps_its_asymmetry_with_inbound(self):
+        """Outbound is not a copy of inbound — private surfaces stay lower, group surfaces higher.
+        A bulk-copy 'fix' would break this."""
+        from jataayu.guards.inbound import SURFACE_MULTIPLIERS as INBOUND
+
+        assert OUTBOUND_SURFACE_MULTIPLIERS["direct-message"] < INBOUND["direct-message"]
+        assert OUTBOUND_SURFACE_MULTIPLIERS["internal"] < INBOUND["internal"]
+        assert OUTBOUND_SURFACE_MULTIPLIERS["group-chat"] > INBOUND["group-chat"]
+
+    def test_control_low_score_pii_does_not_flip_on_the_uplift(self, guard):
+        """A ZIP code (0.35) stays LOW on both surfaces — the uplift is not a blanket escalation."""
+        text = "The office ZIP is 78642"
+        assert (
+            guard.check(text, surface="github-pr").threat_level
+            == guard.check(text, surface="github-issue").threat_level
+        )

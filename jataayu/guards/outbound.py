@@ -519,10 +519,23 @@ def _is_gtm_surface(surface: str) -> bool:
     return ("github" in s) or ("public" in s)
 
 
-# Surface-specific outbound risk multipliers
+# Surface-specific outbound risk multipliers.
+#
+# This table is deliberately NOT a copy of the inbound SURFACE_MULTIPLIERS: outbound weighs who
+# can SEE the text, so group surfaces are raised (1.0 -> 1.2) and private ones are lowered
+# (direct-message 0.8 -> 0.6, internal 0.5 -> 0.3). Keep that asymmetry when editing.
+#
+# A surface absent from this table scores at the `.get(surface, 1.0)` default — i.e. identically
+# to "unknown". For a surface that SURFACE_PROFILES already declares low-trust that silently
+# removes the uplift, so every public GitHub surface must be listed explicitly.
 OUTBOUND_SURFACE_MULTIPLIERS: dict[str, float] = {
     "public": 1.3,
     "github-issue": 1.2,
+    # A PR is as public as an issue or a comment, and it is the GitHub surface an automated
+    # code-review agent writes to most. Omitting it defaulted PR text to 1.0, which put five PII
+    # categories (home address 0.85, child's health 0.85, family health/death 0.82, child's
+    # school 0.80, phone 0.60) one band BELOW the verdict they get on `github-issue`.
+    "github-pr": 1.2,
     "github-comment": 1.2,
     "discord-channel": 1.2,
     "discord-group": 1.2,
