@@ -195,6 +195,46 @@ class JataayuMCPGateway:
         "computer_use_shell": 0.60,
     }
 
+    # The table above is keyed on *exact* tool names, but real MCP tools are almost always
+    # namespaced (`shell.exec`, `os.system`), snake_case (`run_shell_command`) or prefixed
+    # (`mcp__server__bash`). Every such spelling missed the table and contributed 0.00 inherent
+    # sink risk, while the same name is classified SHELL by the token-aware EffectBoundary that
+    # already ships in this repo — so `bash` scored 0.60 and `shell.exec` scored nothing.
+    # `effect_boundary` documents this exact failure mode for its own sets ("any name that missed
+    # the exact sets previously fell through to READ -> ALLOW"); the gateway never consulted it.
+    #
+    # We therefore fall back to EffectBoundary.classify() on a table miss, for the two effect
+    # classes this table actually covers. The scores are DERIVED from the table (its minimum for
+    # that class), not invented: a token-matched name is a weaker signal than an exact hit, so it
+    # must not outrank one. Effects the table never scored (NETWORK, FILE_WRITE, MEMORY_WRITE,
+    # SECRET_READ) stay at 0.00 here — scoring them is a separate policy decision, and silently
+    # starting to score them would change the gateway's contract for every existing deployment.
+    _TOKEN_SINK_FALLBACK_SCORES: dict[str, float] = {
+        "shell": 0.55,
+        "code_eval": 0.55,
+    }
+
+    def _inherent_sink_score(self, tool_name: str) -> float:
+        """
+        Inherent danger of a tool *name*, independent of its parameters.
+
+        Exact table first (an explicitly curated name keeps its curated score), then a
+        token-level fallback via EffectBoundary so a namespaced or snake_case spelling of a
+        shell/eval tool is not scored 0.00 just because it is spelled the way real tools are.
+        """
+        exact = self._SINK_BASE_SCORES.get(tool_name.lower())
+        if exact is not None:
+            return exact
+
+        try:
+            from jataayu.guards.effect_boundary import EffectBoundary
+
+            effect = EffectBoundary().classify(tool_name)
+        except Exception:  # pragma: no cover - classifier must never break the guard path
+            return 0.0
+
+        return self._TOKEN_SINK_FALLBACK_SCORES.get(effect.value, 0.0)
+
     def before_tool_call(
         self,
         tool_name: str,
@@ -221,7 +261,7 @@ class JataayuMCPGateway:
         result = self.guard.check(param_text, surface=guard_surface)
 
         # Incorporate inherent sink risk of the tool name
-        tool_sink_score = self._SINK_BASE_SCORES.get(tool_name.lower(), 0.0)
+        tool_sink_score = self._inherent_sink_score(tool_name)
 
         # Also check via taint tracker if enabled
         taint_result = None
