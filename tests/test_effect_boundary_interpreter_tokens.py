@@ -419,6 +419,6 @@ def test_agrees_with_taint_path_once_both_fixes_are_on_one_branch(tool: str) -> 
 
     effect, _ = classify(tool)
     assert effect in EXEC_CLASSES, f"effect_boundary calls {tool} {effect}"
-    assert sink in {TaintSink.CODE_EVAL, TaintSink.SHELL}, (
+    assert sink in {TaintSink.CODE_EVAL, TaintSink.SHELL_EXECUTION}, (
         f"the taint path calls {tool} {sink}; the two classifiers have diverged again"
     )
