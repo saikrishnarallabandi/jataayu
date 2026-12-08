@@ -96,6 +96,30 @@ def _contained(rel, root: Path) -> Path | None:
     return p if p == root or root in p.parents else None
 
 
+def _descended_escapes(rel, root: Path) -> list[str]:
+    """Paths inside DIRECTORY step `rel` that resolve outside `root`, relative to `root`.
+
+    Empty for a file step, for a missing path, and for a step that itself escapes — those are the
+    step-level cases `_contained` already answers. This covers only what `steps_hash` reaches by
+    walking a directory, so `status()` can name a row whose hash carries an `ESCAPED` sentinel
+    instead of publishing it as `ok`.
+    """
+    p = _contained(rel, root)
+    if p is None or not p.is_dir():
+        return []
+    out = []
+    for q in sorted(p.rglob("*")):
+        if not q.is_file() or _is_generated(q, p):
+            continue
+        try:
+            under = q.relative_to(root)
+        except ValueError:
+            continue
+        if _contained(under, root) is None:
+            out.append(str(under))
+    return out
+
+
 def steps_hash(steps, root: Path | None = None) -> str:
     """sha256 over the CONTENT of each step path, order-independent.
 
@@ -110,6 +134,10 @@ def steps_hash(steps, root: Path | None = None) -> str:
     Inside a directory step, `GENERATED_DIRS` are skipped: their contents are produced BY the run,
     so hashing them would stale the row that the run just wrote. A step naming such a file
     directly is still hashed — the row said that file defines it.
+
+    Containment is re-checked on every DESCENDED file, not just on the step. `_contained` is the
+    single authority on what counts as out of root, and a directory step reaches files the step
+    path itself cannot vouch for.
     """
     root = (root or REPO_ROOT).resolve()
     h = hashlib.sha256()
@@ -124,7 +152,17 @@ def steps_hash(steps, root: Path | None = None) -> str:
         else:
             files = [p]
         for q in files:
+            # Key on the path relative to `root`, never the absolute one: an absolute path embeds
+            # the checkout location, so identical content would read as stale on another machine.
             h.update(str(q.relative_to(root)).encode())
+            # Ask `_contained` about the FILE, not only about the step. rglob walks into a
+            # directory step, so a symlink inside it can point outside the repo even though the
+            # step resolves inside — and `read_bytes()` follows it. Guarding only the step left
+            # exactly the file-read primitive `_contained` exists to close: named directly the
+            # symlink is refused, reached by descending its parent it was read.
+            if _contained(q.relative_to(root), root) is None:
+                h.update(ESCAPED)
+                continue
             h.update(q.read_bytes() if q.is_file() else b"\0MISSING\0")
     return "sha256:" + h.hexdigest()
 
@@ -288,6 +326,15 @@ def status(row: dict, root: Path | None = None) -> tuple[str, str]:
     escaped = [str(s) for s in row["steps"] if _contained(s, root) is None]
     if escaped:
         return "stale", f"step path(s) resolve outside the repo: {', '.join(sorted(escaped))}"
+    # A directory step can contain a file that escapes even when the step itself does not.
+    # `steps_hash` hashes such a file as a sentinel, so the fingerprint no longer describes the
+    # tree; reporting it stale here keeps the two from disagreeing about the same row.
+    inner = sorted({e for s in row["steps"] for e in _descended_escapes(s, root)})
+    if inner:
+        return (
+            "stale",
+            f"path(s) inside a directory step resolve outside the repo: {', '.join(inner)}",
+        )
     missing = [str(s) for s in row["steps"] if not (root / str(s)).exists()]
     if missing:
         return "stale", f"step path(s) no longer exist: {', '.join(sorted(missing))}"
