@@ -510,6 +510,48 @@ class TestAnnouncingTheBoundPort:
             gw.stop()
             thread.join(timeout=5)
 
+    def test_bound_port_is_not_readable_until_on_bound_has_fired(self):
+        """
+        `bound_port` is the documented readiness signal, so callers use it as a
+        barrier and then read whatever the announcement produced. That only holds
+        if the announcement happens first. It used to go live when the socket
+        bound — one statement earlier than the callback — so a waiter that won
+        the race saw a real port and an empty announcement. Once per ~10 binds,
+        which is a flake in CI and a silent empty banner in production.
+
+        Asserted from inside the callback rather than by racing it from another
+        thread: a timing probe reproduced the old ordering only ~10% of the time,
+        and a test that catches a regression one run in ten is itself the flake.
+        What the barrier promises is an order, so pin the order directly — when
+        the announcement runs, the port must not be visible yet.
+        """
+        gw = JataayuMCPGateway(
+            upstream_url="http://127.0.0.1:9999",
+            bind_port=0,
+            use_llm=False,
+        )
+        visible_during_announce: list[object] = []
+        seen: list[int] = []
+
+        def announce(port: int) -> None:
+            # Still inside on_bound: a waiter released by bound_port here would
+            # have observed an empty announcement.
+            visible_during_announce.append(gw.bound_port)
+            seen.append(port)
+
+        thread = threading.Thread(target=lambda: gw.start(on_bound=announce), daemon=True)
+        thread.start()
+        try:
+            port = _wait_for_bind(gw, thread)
+            assert visible_during_announce == [None], (
+                f"bound_port was already {visible_during_announce[0]} while on_bound ran — "
+                "the barrier can release before the announcement"
+            )
+            assert seen == [port]
+        finally:
+            gw.stop()
+            thread.join(timeout=5)
+
     def test_on_bound_fires_before_the_server_accepts_traffic_is_announced_once(self):
         """One listener, one announcement — a banner printed twice is a banner lying once."""
         gw = JataayuMCPGateway(

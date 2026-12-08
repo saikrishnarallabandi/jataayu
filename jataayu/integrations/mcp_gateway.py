@@ -555,7 +555,7 @@ class JataayuMCPGateway:
 
                 return resp.status, resp_headers, resp_body
 
-    async def start_async_server(self) -> Any:
+    async def start_async_server(self, on_bound: Optional[Callable[[int], None]] = None) -> Any:
         """
         Bind and start the async HTTP proxy server using aiohttp.
 
@@ -563,6 +563,13 @@ class JataayuMCPGateway:
         manage their own event loop can start the gateway alongside other work.
         Use `start()` for a blocking server, or await `serve_forever()` from an
         existing loop.
+
+        Args:
+            on_bound: Called with the realized port after the socket is bound and
+                *before* the port is published on `bound_port`. Announcing first
+                is what makes `bound_port` usable as a barrier: a caller that
+                waits on it is then guaranteed the callback has already run.
+                Exceptions are logged and swallowed.
 
         Returns:
             The aiohttp AppRunner — the caller owns it and must `await
@@ -625,6 +632,18 @@ class JataayuMCPGateway:
             await runner.cleanup()
             raise
 
+        # Announce before publishing. `bound_port` is the documented readiness
+        # signal, so a caller may use it as a barrier and then read whatever the
+        # announcement produced; if the port went live first that read races the
+        # callback and sees nothing. Publishing second makes the barrier mean
+        # "announced", not merely "bound". A callback that raises must not unwind
+        # a listener that is already up — same contract as serve_forever().
+        if on_bound is not None:
+            try:
+                on_bound(port)
+            except Exception:  # noqa: BLE001 - the listener is up; don't unwind it over a banner
+                logger.exception("on_bound callback failed for port %d", port)
+
         with self._lock:
             self._bound_ports.append(port)
             runner._jataayu_port = port
@@ -660,13 +679,14 @@ class JataayuMCPGateway:
             # Stops requested before this point belong to a previous run.
             epoch = self._stop_epoch
 
-        runner = await self.start_async_server()
-        if on_bound is not None:
-            port = runner.addresses[0][1]
-            try:
-                on_bound(port)
-            except Exception:  # noqa: BLE001 - the listener is up; don't unwind it over a banner
-                logger.exception("on_bound callback failed for port %d", port)
+        # Delegated so the announcement lands before `bound_port` goes live; a
+        # caller waiting on that barrier would otherwise race this callback.
+        # Forwarded only when there is something to announce, so that a caller
+        # who substitutes start_async_server (tests do) keeps its plain signature.
+        if on_bound is None:
+            runner = await self.start_async_server()
+        else:
+            runner = await self.start_async_server(on_bound=on_bound)
         waiter = (asyncio.get_running_loop(), asyncio.Event())
         with self._lock:
             self._waiters.append(waiter)
