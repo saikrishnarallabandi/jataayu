@@ -350,11 +350,26 @@ _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
         r"(?![\"']?[$])"  # not $PW / ${PW} / $(cmd)
         r"(?![\"']?[<{])"  # not <your-password> / {{ pw }}
         r"(?![\"']?[~./])"  # not a filesystem path
-        r"(?![\"']?(?:CHANGEME|CHANGEIT|CHANGE[_-]?ME|PLACEHOLDER|REDACTED|TODO"
-        r"|FIXME|NONE|NULL|EMPTY|DUMMY|SOMEPASSWORD|NOTAREALPASSWORD|HUNTER2"
+        # Placeholder word. Template words take a trailing separator + word suffix
+        # so the spellings config samples actually ship (`CHANGEME_NOW`,
+        # `PLACEHOLDER_VALUE`, `TODO_pick_one`) are exempt, not only the bare word.
+        # Two deliberate limits keep the exemption from becoming a smuggling path:
+        #   * The suffix requires a `_`/`-` separator and allows only letters, so a
+        #     digit-bearing tail (`changemeNOTreally9x`) is still a candidate leak.
+        #     A real password appended to a placeholder word must not inherit its
+        #     exemption just because it starts with one.
+        #   * The decoy literals are not suffixable at all: `HUNTER2\w*` would
+        #     exempt `hunter2realleak9`, making a joke password a free prefix.
+        r"(?![\"']?(?:(?:CHANGEME|CHANGEIT|CHANGE[_-]?ME|PLACEHOLDER|REDACTED"
+        r"|TODO|FIXME|NONE|NULL|EMPTY|DUMMY"
         r"|(?:EXAMPLE|TEST|FAKE|DUMMY|MY|SAMPLE)[_-]?PASS(?:WORD)?"
-        r"|(?:YOUR|INSERT|SECRET|PASSWORD)[_-]?\w*)[\"']?(?:\s|#|$))"  # placeholder word
-        r"(?!([A-Za-z0-9!@#$%^&*()_+\-=])\2{6,}[\"']?\s*$)"  # not xxxxxxxx / ********
+        r"|YOUR|INSERT|SECRET|PASSWORD)(?:[_-][A-Za-z]+)*"
+        r"|SOMEPASSWORD|NOTAREALPASSWORD|HUNTER2"
+        r")[\"']?(?:\s|#|$))"
+        # Not a repeated-character mask (`xxxxxxxx`, `********`). The backreference
+        # is `\2` because group 1 is the keyword alternation at the head of this
+        # pattern; this group is the second. Renumber it if a group is added above.
+        r"(?!([A-Za-z0-9!@#$%^&*()_+\-=])\2{6,}[\"']?\s*$)"
         r"['\"]?[A-Za-z0-9!@#$%^&*()_+\-=]{8,}['\"]?",
         ThreatType.CREDENTIAL_LEAK,
         0.82,
