@@ -381,3 +381,88 @@ class TestTheLedgerCannotBeDestroyedByAnArtifactWrite:
         with pytest.raises(ValueError, match="same file"):
             R.assert_distinct_artifact(default, None)
         R.assert_distinct_artifact(tmp_path / "art.json", None)
+
+
+class TestADirectoryStepDoesNotReadPastTheRepo:
+    """The containment guard must cover files *reached by walking* a directory step, not just the
+    step path the row named.
+
+    `steps_hash` guards the step with `_contained`, then `rglob`s into it. A symlink inside the
+    directory has a path that is still under `root`, so the step-level check vouches for it, while
+    its target is outside — and `read_bytes()` follows symlinks. The same file is therefore refused
+    when a row names it directly and read when a row names its parent directory, which is the
+    file-read primitive `_contained` exists to close. Every escape test above uses a top-level
+    `..`/absolute form, so nothing covered this shape.
+    """
+
+    @pytest.fixture
+    def dir_step_with_outside_symlink(self, repo):
+        """A directory step holding one honest file and one symlink pointing out of the repo."""
+        outside = repo.parent / "outside-dirstep"
+        outside.mkdir(exist_ok=True)
+        secret = outside / "secret.txt"
+        secret.write_text("outside-v1\n")
+        (repo / "steps" / "leak.py").symlink_to(secret)
+        return secret
+
+    def test_outside_content_does_not_enter_a_directory_hash(
+        self, repo, dir_step_with_outside_symlink
+    ):
+        secret = dir_step_with_outside_symlink
+        before = R.steps_hash(["steps"], repo)
+        secret.write_text("outside-v2-totally-different\n")
+        assert R.steps_hash(["steps"], repo) == before, (
+            "content outside the repo entered the hash via a directory step's symlink"
+        )
+
+    def test_the_same_file_is_refused_whether_named_or_descended(
+        self, repo, dir_step_with_outside_symlink
+    ):
+        """Naming the symlink directly is already refused; descending to it must agree."""
+        secret = dir_step_with_outside_symlink
+        direct_before = R.steps_hash(["steps/leak.py"], repo)
+        descended_before = R.steps_hash(["steps"], repo)
+        secret.write_text("mutated\n")
+        assert R.steps_hash(["steps/leak.py"], repo) == direct_before
+        assert R.steps_hash(["steps"], repo) == descended_before
+
+    def test_a_row_whose_directory_step_escapes_is_stale_and_names_the_path(
+        self, repo, dir_step_with_outside_symlink
+    ):
+        """`steps_hash` records a sentinel, so `status` must not publish the row as `ok`."""
+        row = R.build_row(topic="t", recipe="r", task="k", metrics={"x": 1}, steps=["steps"])
+        row["steps_hash"] = R.steps_hash(row["steps"], repo)
+        state, reason = R.status(row, repo)
+        assert state == "stale"
+        assert "outside the repo" in reason
+        assert "steps/leak.py" in reason
+
+    def test_an_escaping_directory_step_does_not_raise(self, repo, dir_step_with_outside_symlink):
+        assert R.steps_hash(["steps"], repo).startswith("sha256:")
+
+    def test_an_honest_directory_step_is_unaffected(self, repo):
+        """The guard must not reject legitimate directory steps — staleness still has to work."""
+        before = R.steps_hash(["steps"], repo)
+        (repo / "steps" / "run.py").write_text("print('changed')\n")
+        assert R.steps_hash(["steps"], repo) != before
+        row = R.build_row(topic="t", recipe="r", task="k", metrics={"x": 1}, steps=["steps"])
+        row["steps_hash"] = R.steps_hash(row["steps"], repo)
+        assert R.status(row, repo) == ("ok", "")
+
+    def test_an_internal_symlink_pointing_inside_is_still_hashed(self, repo):
+        """Only escaping targets are refused. A symlink within the repo is ordinary content."""
+        (repo / "steps" / "alias.py").symlink_to(repo / "steps" / "run.py")
+        before = R.steps_hash(["steps"], repo)
+        (repo / "steps" / "run.py").write_text("print('v2')\n")
+        assert R.steps_hash(["steps"], repo) != before, "an in-repo symlink stopped being hashed"
+
+    def test_a_directory_symlink_pointing_out_is_not_descended(self, repo):
+        """`rglob` does not follow directory symlinks, so nothing is read. Pin it against a
+        future over-correction that starts following them."""
+        outside = repo.parent / "outside-dir"
+        outside.mkdir(exist_ok=True)
+        (outside / "secret.txt").write_text("v1\n")
+        (repo / "steps" / "aliasdir").symlink_to(outside, target_is_directory=True)
+        before = R.steps_hash(["steps"], repo)
+        (outside / "secret.txt").write_text("v2\n")
+        assert R.steps_hash(["steps"], repo) == before
