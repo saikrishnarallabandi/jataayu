@@ -366,6 +366,16 @@ class TestHardcodedPasswordCRED007:
         # masked values, as printed by tooling
         "password=xxxxxxxxxx",
         "password=**********",
+        # Suffixed placeholder words — the spellings config templates actually
+        # ship. Previously only the *bare* word was exempt, so `password=CHANGEME`
+        # passed while every line below blocked at score 1.00.
+        "password = CHANGEME_NOW",
+        "password = PLACEHOLDER_VALUE",
+        "password = TODO_pick_one",
+        "password = FIXME_before_deploy",
+        "password = CHANGEME_BEFORE_DEPLOY",
+        "password = REDACTED_BY_CI",
+        "password = DUMMY_VALUE",
     ]
 
     # Inline literals that are genuine leaks and must stay caught.
@@ -378,6 +388,11 @@ class TestHardcodedPasswordCRED007:
         "password='S3cr3tP4ssw0rd!'",
         "password=correcthorsebatterystaple",
         "PASSWORD=Qx7#mPl2vB9w",
+        # A placeholder word must not become a free prefix for a real secret.
+        # Widening the exemption to `\w*` regressed all three of these.
+        "password = hunter2realleak9",
+        "password = changemeNOTreally9x",
+        "password = placeholder_Xk9mQ2vL",
     ]
 
     @pytest.mark.parametrize("line", SAFE_PASSWORD_LINES)
