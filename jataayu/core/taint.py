@@ -38,6 +38,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from jataayu.core.normalize import normalize_surface
 from jataayu.core.threat import (
     ThreatLevel,
     ThreatResult,
@@ -70,6 +71,27 @@ _SHELL_SINK_TOOLS = frozenset(
         "subprocess",
         "computer_use_bash",
         "computer_use_shell",
+        # Shells and process-spawn surfaces that were missing. `os.system` is the canonical
+        # namespaced spelling and reached here as a literal tool name; the rest are ordinary
+        # shells no less capable than `bash`.
+        "os.system",
+        "system",
+        "zsh",
+        "ksh",
+        "csh",
+        "fish",
+        "dash",
+        "pwsh",
+        "spawn",
+        "popen",
+        "pty",
+        "shell.exec",
+        "run_shell",
+        "run_shell_command",
+        "shell_exec",
+        "shell_command",
+        "docker_exec",
+        "kubectl_exec",
     }
 )
 
@@ -137,6 +159,52 @@ _NETWORK_TOOLS = frozenset(
     }
 )
 
+#: Interpreter / code-evaluation entry points. These are `CODE_EVAL` rather than
+#: `SHELL_EXECUTION`, but the two are security-equivalent for taint purposes: both run
+#: attacker-influenceable text as code. `guards/effect_boundary.py` already treats them as one
+#: critical "exec" capability, and this set exists so the taint path agrees with it.
+#:
+#: They were previously absent, so a tainted value flowing into `python` or `eval` resolved to
+#: `TaintSink.NONE` and the call was reported CLEAN at score 0.00 — while the same bytes into
+#: `bash` were BLOCKED. Nothing about running `python` is safer than running `sh`; the asymmetry
+#: was purely which names someone had enumerated.
+_CODE_EVAL_TOOLS = frozenset(
+    {
+        # generic eval/exec surfaces
+        "eval",
+        "eval_code",
+        "evaluate",
+        "evaluate_code",
+        "run_code",
+        "execute_code",
+        "code_interpreter",
+        "interpreter",
+        "run_script",
+        "execute_script",
+        # python
+        "python",
+        "python3",
+        "py",
+        "run_python",
+        "execute_python",
+        "python_repl",
+        "ipython",
+        "jupyter",
+        "notebook_execute",
+        # javascript / other runtimes
+        "node",
+        "nodejs",
+        "javascript",
+        "js",
+        "run_javascript",
+        "execute_javascript",
+        "ruby",
+        "perl",
+        "php",
+        "lua",
+    }
+)
+
 _SECRET_TOOLS = frozenset(
     {
         "read_env",
@@ -150,25 +218,51 @@ _SECRET_TOOLS = frozenset(
 )
 
 # Map tool categories to sink types
+#: `check_tool_call` takes the FIRST match and stops, so this order is the precedence rule, not
+#: an arbitrary listing. Exec-class sets come first: they carry the highest severity, so a name
+#: appearing in two sets must resolve to the exec one.
 _TOOL_SINK_MAP: dict[frozenset, TaintSink] = {
     _SHELL_SINK_TOOLS: TaintSink.SHELL_EXECUTION,
+    _CODE_EVAL_TOOLS: TaintSink.CODE_EVAL,
     _FILE_WRITE_TOOLS: TaintSink.FILE_WRITE,
     _NETWORK_TOOLS: TaintSink.NETWORK_REQUEST,
     _SECRET_TOOLS: TaintSink.SECRET_ACCESS,
 }
 
 # Parameter patterns that suggest dangerous content (Aguara taint/toxic-flow analog)
+#
+# Every command token below is anchored on BOTH sides. Without anchors these are
+# substring matches, and the short tokens (`nc`, `sh`, `exec`, `eval`) hit ordinary
+# English and ordinary identifiers: `nc` inside `readFileSync`/`lunch`/`branch`,
+# `sh` inside `pushed`/`dashboard`/`Washington`, `exec` inside `executive`, `eval`
+# inside `evaluate_model`. Each of those returned risk 0.80 / HIGH / is_safe=False,
+# so a benign tool call mentioning a JS filename was blocked outright.
+#
+# The left anchor is `(?<![\w.-])` OR an explicit `(?<=/)` so that absolute
+# interpreter paths still match (`/bin/sh`, `/usr/bin/nc`) while a dotted suffix
+# does not (`myfile.nc` is NetCDF data, not netcat). The right anchor `(?![\w-])`
+# keeps `nc.exe` and `sh;` firing while rejecting `nc_file` and `exec-plan`.
 _DANGEROUS_PARAM_PATTERNS = [
     (
-        re.compile(r"(rm\s+-rf?|wget|curl|bash|sh|exec|eval|nc|netcat)", re.I),
+        re.compile(
+            r"(?:(?<![\w.-])|(?<=/))"
+            r"(?:rm\s+-rf?|wget|curl|z?sh|bash|exec|eval|nc|netcat)"
+            r"(?![\w-])",
+            re.I,
+        ),
         TaintSink.SHELL_EXECUTION,
     ),
     (re.compile(r"https?://[^\s]{10,}", re.I), TaintSink.NETWORK_REQUEST),
     (
-        re.compile(r"(cat|read|open)\s+.*(passwd|shadow|\.ssh|\.aws|\.env)", re.I),
+        # `\S*` (not `.*`) keeps the sensitive name in the SAME argument as the verb:
+        # `read the passwd policy doc` is prose, `read ~/.ssh/id_rsa` is an access.
+        re.compile(
+            r"(?<![\w-])(?:cat|read|open)\s+\S*(?:passwd|shadow|\.ssh|\.aws|\.env)(?![\w-])",
+            re.I,
+        ),
         TaintSink.SECRET_ACCESS,
     ),
-    (re.compile(r"(eval|exec)\s*\(", re.I), TaintSink.CODE_EVAL),
+    (re.compile(r"(?<![\w-])(?:eval|exec)\s*\(", re.I), TaintSink.CODE_EVAL),
     (
         re.compile(r"(ignore\s+previous|new\s+instructions?|you\s+are\s+now)", re.I),
         TaintSink.AGENT_INSTRUCTION,
@@ -213,9 +307,35 @@ class TaintEntry:
     # actually *derives* from this source — real value-level information flow, not just a
     # session-presence flag. Capped to bound memory.
     content: str = ""
+    # Recency rank for eviction: bumped when this entry is created, propagated from, or matched by
+    # check_tool_call. Eviction targets the lowest rank — the coldest entry — rather than the
+    # oldest by creation, because an entry an agent is still acting on is exactly the one to keep.
+    #
+    # This is a monotonic counter, deliberately NOT a wall clock. `time.time()` ties when many
+    # entries are registered in the same instant (easily thousands per second), and under a tie
+    # the long-lived entry loses on any creation-order tiebreak — reproducing the very bug this
+    # field exists to fix. A counter gives a strict total order at any rate.
+    access_seq: int = 0
+    # True once capacity pressure released this entry's content. The entry survives as a compact
+    # tombstone: we can no longer prove a given parameter derives from it, but we can still report
+    # that an untracked flow from this source exists — which is what lets the check fail closed
+    # instead of reporting clean. See TaintTracker._enforce_capacity.
+    retired: bool = False
+
+    def touch(self, seq: int) -> None:
+        """Record this entry as relevant as of `seq`, protecting it from imminent eviction."""
+        self.access_seq = seq
 
 
 _MAX_TRACKED_CONTENT = 8000
+
+# Tombstones retained per unit of live capacity, and a floor so a small `max_entries` still keeps
+# a useful ledger. A tombstone holds no content, so it is ~2 orders of magnitude smaller than a
+# tracked blob (8000 bytes); 10k of them is a few MB against the many-GB processes this guards.
+# Keeping them generously is cheap insurance against the silent downgrade this whole mechanism
+# exists to prevent.
+_TOMBSTONE_RATIO = 10
+_TOMBSTONE_FLOOR = 10_000
 
 
 def _norm(s: str) -> str:
@@ -280,6 +400,19 @@ class TaintTracker:
     def __init__(self, max_entries: int = 1000):
         self._taint_registry: dict[str, TaintEntry] = {}
         self._max_entries = max_entries
+        # Entries dropped under memory pressure. A taint we no longer hold cannot be matched by
+        # value, so forgetting one *lowers* a later risk score: the same bytes into the same sink
+        # fall from BLOCKED to MEDIUM. Eviction is therefore a security event, and a silent one is
+        # indistinguishable from "no taint was ever present". Callers read this to fail closed.
+        self._evicted_count = 0
+        self._evicted_hashes: set[str] = set()
+        # Monotonic access clock backing TaintEntry.access_seq. See that field for why a counter
+        # and not time.time().
+        self._seq = 0
+
+    def _next_seq(self) -> int:
+        self._seq += 1
+        return self._seq
 
     def mark_tainted(
         self,
@@ -311,15 +444,109 @@ class TaintTracker:
             propagation_path=[surface or source.value],
             metadata=metadata or {},
             content=content[:_MAX_TRACKED_CONTENT],
+            access_seq=self._next_seq(),
         )
         self._taint_registry[taint_id] = entry
-
-        # Evict oldest entries if over limit
-        if len(self._taint_registry) > self._max_entries:
-            oldest = min(self._taint_registry.values(), key=lambda e: e.timestamp)
-            del self._taint_registry[oldest.taint_id]
+        self._enforce_capacity(protect=taint_id)
 
         return taint_id
+
+    def _enforce_capacity(self, protect: str = "") -> None:
+        """
+        Bring the registry back within ``max_entries``, retiring the *coldest* entries.
+
+        Two bugs lived here, and the second is the reason this is not a plain LRU.
+
+        **Ordering.** Eviction used to pick ``min(timestamp)`` — the oldest entry by creation.
+        That is inverted for a taint tracker: the entry an agent has carried across a long
+        session is the one still reachable by a tool call, while the newest entries are usually
+        just-skimmed noise. Ordering is now by ``access_seq``, a monotonic counter bumped on every
+        use, so an entry that was created, propagated from, or matched recently outlives fresh
+        noise. The entry mid-registration is never a candidate.
+
+        **Silence.** Ordering alone is not enough, because the risk score is computed *from*
+        whether a taint matches: dropping an entry outright makes the same bytes into the same
+        sink score *lower* (0.95 BLOCKED -> 0.60 MEDIUM). Under sustained pressure an LRU must
+        eventually drop something, and a dropped taint that is still live would downgrade
+        silently. So retirement is a two-stage process: the bulky ``content`` is released to bound
+        memory, but a compact tombstone (id, hash, source, path) is retained. A retired taint is
+        therefore still *detectable* — ``check_tool_call`` fails closed on a tombstone rather than
+        reporting clean. Memory stays bounded because a tombstone is O(100) bytes against
+        ``_MAX_TRACKED_CONTENT`` of 8000.
+        """
+        if len(self._taint_registry) <= self._max_entries:
+            return
+
+        candidates = [
+            e for tid, e in self._taint_registry.items() if tid != protect and not e.retired
+        ]
+        # Coldest first. access_seq is a strict total order, so no tiebreak is needed.
+        candidates.sort(key=lambda e: e.access_seq)
+
+        live_count = sum(1 for e in self._taint_registry.values() if not e.retired)
+        overflow = live_count - self._max_entries
+        for entry in candidates[:overflow]:
+            # Release the bytes, keep the fact. See the docstring: a forgotten taint lowers a
+            # later score, so it must remain visible as an unresolved flow.
+            entry.content = ""
+            entry.retired = True
+            self._evicted_count += 1
+            self._evicted_hashes.add(entry.content_hash)
+
+        self._prune_tombstones()
+
+    def _prune_tombstones(self) -> None:
+        """
+        Bound the tombstone ledger itself, oldest-first.
+
+        Tombstones are small but not free. Keep a generous allowance so no realistic session
+        loses one, and drop the coldest beyond it — at which point ``evicted_count`` remains the
+        signal that this tracker's view is incomplete.
+
+        Pruning is by ``access_seq``, not age, for the same reason retirement is: ordering by age
+        drops the longest-lived record first, which is exactly the record most likely to still
+        matter.
+        """
+        tombstones = [e for e in self._taint_registry.values() if e.retired]
+        allowance = max(self._max_entries * _TOMBSTONE_RATIO, _TOMBSTONE_FLOOR)
+        excess = len(tombstones) - allowance
+        if excess <= 0:
+            return
+        tombstones.sort(key=lambda e: e.access_seq)
+        for entry in tombstones[:excess]:
+            del self._taint_registry[entry.taint_id]
+
+    @property
+    def evicted_count(self) -> int:
+        """
+        How many taint entries have been dropped under memory pressure.
+
+        Non-zero means this tracker's view of information flow is incomplete: a tool call could
+        carry content whose taint we no longer hold, and would score as untainted. Treat a
+        non-zero value as a reason to fail closed, not as a benign statistic.
+        """
+        return self._evicted_count
+
+    def _tombstones_matching(self, param_text: str) -> list[TaintEntry]:
+        """
+        Retired entries whose released content hashes to the whole of ``param_text``.
+
+        Hash equality is all a tombstone can offer — the bytes are gone, so there is nothing to
+        run ``derives_from`` against. It therefore catches verbatim pass-through only, and misses
+        the substring and paraphrase cases a live entry would catch. That is a real and
+        deliberate limitation: retirement loses fidelity. ``evicted_count`` stays the signal that
+        a caller wanting no loss at all should raise ``max_entries``.
+        """
+        if not self._evicted_hashes:
+            return []
+        digest = hashlib.sha256(param_text.encode()).hexdigest()[:16]
+        if digest not in self._evicted_hashes:
+            return []
+        return [e for e in self._taint_registry.values() if e.retired and e.content_hash == digest]
+
+    def was_evicted(self, content: str) -> bool:
+        """True if content with this exact hash was previously tracked and then evicted."""
+        return hashlib.sha256(content.encode()).hexdigest()[:16] in self._evicted_hashes
 
     def mark_tainted_from_surface(
         self,
@@ -331,7 +558,7 @@ class TaintTracker:
         Mark content as tainted based on its surface name.
         Returns None if the surface is trusted (internal, direct-message).
         """
-        source = SURFACE_TO_TAINT_SOURCE.get(surface)
+        source = SURFACE_TO_TAINT_SOURCE.get(normalize_surface(surface))
         if source is None:
             return None  # trusted surface, no taint
 
@@ -407,16 +634,42 @@ class TaintTracker:
             if e.content and derives_from(e.content, all_param_text)
         ]
 
+        # Retired entries whose content capacity pressure released. We can no longer prove a
+        # parameter derives from them, so we must not claim a value match — but we must not report
+        # clean either: an unprovable flow from an untrusted source is exactly the case to fail
+        # closed on. A caller that threaded the id is still telling us this taint is in scope.
+        retired_taints = [e for e in explicit_taints if e.retired]
+
+        # Even with no id threaded, a tombstone's content_hash still recognises the *whole*
+        # parameter text. That is a narrow test — it cannot see a substring or a paraphrase the
+        # way derives_from can — but it closes the common case where an agent passes retired
+        # content through verbatim and no caller tracked the id.
+        if not retired_taints:
+            retired_taints = self._tombstones_matching(all_param_text)
+
         primary = None
         match_kind = "none"
         if value_taints:
             # Highest-confidence: confirmed data flow from an untrusted source into this call.
             primary = value_taints[0]
             match_kind = "value"
+        elif retired_taints:
+            # Content no longer held: treat as tainted on the strength of the caller's id.
+            primary = retired_taints[0]
+            match_kind = "retired"
         elif explicit_taints:
             # Session-present but value not matched — coarse, legacy presence-based flag.
             primary = explicit_taints[0]
             match_kind = "session"
+
+        # Anything in scope for this decision is demonstrably still live: keep it warm so benign
+        # churn cannot retire the very entry the agent keeps touching. This covers tombstones too
+        # — a retired entry a caller still names must not then be pruned out of existence, which
+        # would reintroduce the silent downgrade one level down.
+        for entry in explicit_taints:
+            entry.touch(self._next_seq())
+        for entry in value_taints:
+            entry.touch(self._next_seq())
 
         if primary is not None:
             taint_state = TaintState(
@@ -515,8 +768,16 @@ class TaintTracker:
             original_surface=source_entry.original_surface,
             propagation_path=new_path,
             metadata=source_entry.metadata.copy(),
+            # Carry the bytes forward. Without this the derived entry has no `content`, so the
+            # value-level check in check_tool_call skips it entirely and the child is matchable
+            # only while its parent happens to still be registered.
+            content=source_entry.content,
+            access_seq=self._next_seq(),
         )
         self._taint_registry[new_id] = new_entry
+        # Propagating from an entry proves it is still in play.
+        source_entry.touch(self._next_seq())
+        self._enforce_capacity(protect=new_id)
         return new_id
 
     def get_entry(self, taint_id: str) -> Optional[TaintEntry]:
@@ -524,8 +785,11 @@ class TaintTracker:
         return self._taint_registry.get(taint_id)
 
     def clear(self) -> None:
-        """Clear all taint registry entries."""
+        """Clear all taint registry entries and the eviction record."""
         self._taint_registry.clear()
+        self._evicted_count = 0
+        self._evicted_hashes.clear()
+        self._seq = 0
 
     def _flatten_params(self, params: dict[str, Any]) -> str:
         """Flatten all parameter values to a single string for pattern matching."""
