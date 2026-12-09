@@ -155,7 +155,31 @@ _SHELL_TOKENS = frozenset(
         "popen",
     }
 )
-_INTERPRETER_TOKENS = frozenset(
+# Interpreters. A tool named after one is a request to run code in it, so these qualify a weak
+# exec verb (`code.run`) and stand alone as `bare_exec` (`python`).
+#
+# The three groups below are the same effect but are listed apart because they were missed for
+# three *different* reasons, and collapsing them hides why each is needed:
+#
+#   LANGUAGES  — a language/runtime binary. Absent ones were invisible twice over: `bare_exec`
+#                could not fire on the bare name (`deno`, `julia`), and a weak verb had no object
+#                to qualify it (`run_deno` -> READ).
+#   REPL/      — an interactive evaluator or a notebook kernel. These are exec surfaces whose
+#   NOTEBOOK     names contain no language at all, so widening LANGUAGES alone leaves them out:
+#                `notebook_execute` and `jupyter_execute` carry a *weak* verb (`execute`) that
+#                only means "execute" when the object is a shell or an interpreter — and
+#                `notebook`/`jupyter` were not objects, so a name that literally says "execute"
+#                classified as READ. Running a notebook cell is arbitrary code execution; the
+#                kernel is the interpreter.
+#   SCRIPTING  — host-automation and text-processing languages that are full interpreters in
+#                practice. `osascript` drives the desktop; `awk` has `system()`. (`sed` is left
+#                out deliberately: GNU `sed` can execute via `e`, but the three-letter token
+#                carries more false-positive surface than the sink is worth here.)
+#
+# Deliberately NOT here: `sql`/`query` (a SQL engine is not arbitrary code execution and
+# `run_query` must stay a read, per _EXEC_VERBS_WEAK's docstring), and `cell`/`kernel`/`script`
+# alone (`script` appears in benign names like `list_scripts`; `cell` in spreadsheet tools).
+_INTERPRETER_LANGUAGE_TOKENS = frozenset(
     {
         "python",
         "python3",
@@ -164,13 +188,38 @@ _INTERPRETER_TOKENS = frozenset(
         "js",
         "node",
         "nodejs",
+        "deno",
+        "bun",
         "ruby",
         "perl",
         "php",
         "lua",
-        "code",
-        "interpreter",
+        "julia",
+        "rscript",
+        "groovy",
     }
+)
+_INTERPRETER_REPL_TOKENS = frozenset(
+    {
+        "repl",
+        "ipython",
+        "jupyter",
+        "notebook",
+    }
+)
+_INTERPRETER_SCRIPTING_TOKENS = frozenset(
+    {
+        "osascript",
+        "applescript",
+        "vbscript",
+        "awk",
+    }
+)
+_INTERPRETER_TOKENS = (
+    _INTERPRETER_LANGUAGE_TOKENS
+    | _INTERPRETER_REPL_TOKENS
+    | _INTERPRETER_SCRIPTING_TOKENS
+    | frozenset({"code", "interpreter"})
 )
 # RCE-capable deserialization sinks: loading untrusted pickle/dill/marshal is arbitrary code
 # execution regardless of arguments, and these tokens are never a benign noun in a tool name, so
@@ -185,9 +234,15 @@ _RCE_TOKENS = frozenset({"pickle", "unpickle", "cpickle", "dill", "marshal"})
 #   WEAK     — generic action verbs that mean "execute" only when the object is a shell or an
 #              interpreter (`run_shell_command`, `code.run`); `run_query` / `execute_search`
 #              are ordinary reads.
+#
+# `evaluate` is WEAK and not STRONG on purpose. Matching is by exact token, not stem, so the
+# STRONG `eval` does not cover it and `evaluate_code` classified as READ. But it cannot be STRONG:
+# in an AI codebase `evaluate_model` / `evaluate_response` / `run_evaluation` are the dominant
+# meaning and are ordinary reads. As a weak verb it fires only with an interpreter object, which
+# is exactly `evaluate_code` and not `evaluate_model`.
 _EXEC_VERBS_STRONG = frozenset({"exec", "eval", "popen"})
 _EXEC_VERBS_TRAILING = frozenset({"system", "spawn"})
-_EXEC_VERBS_WEAK = frozenset({"run", "execute", "launch", "invoke", "start", "compile"})
+_EXEC_VERBS_WEAK = frozenset({"run", "execute", "evaluate", "launch", "invoke", "start", "compile"})
 
 # Secret-read detection.
 #
@@ -813,8 +868,15 @@ class EffectBoundary:
         )
         # A name that is nothing but an interpreter/exec word (`bash`, `python`, `compile`) is a
         # request to run it, as is one that asks for a shell by name (`get_shell`, `open_terminal`).
-        bare_exec = len(toks) == 1 and bool(
-            tset & (_SHELL_TOKENS | _INTERPRETER_TOKENS | _EXEC_VERBS_WEAK)
+        #
+        # The same holds when EVERY token is an interpreter or shell word and there is no verb at
+        # all: `python_repl`, `ipython_shell`, `node_interpreter` name an evaluator twice over and
+        # ask for nothing else. Requiring *all* tokens to qualify is what keeps this narrow — one
+        # ordinary noun is enough to decline, so `python_version` and `notebook_metadata` stay
+        # reads. Checked only when no verb matched, so it cannot override a verb-position verdict.
+        _exec_nouns = _SHELL_TOKENS | _INTERPRETER_TOKENS
+        bare_exec = bool(tset & (_exec_nouns | _EXEC_VERBS_WEAK)) and (
+            len(toks) == 1 or tset <= _exec_nouns
         )
         shell_target = trailing in _SHELL_TOKENS
         # Unsafe YAML load (`yaml.load` / `yaml_load` / `load_yaml`) is an RCE deserialization sink,

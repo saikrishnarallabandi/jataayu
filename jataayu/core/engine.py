@@ -13,6 +13,7 @@ import os
 from abc import ABC, abstractmethod
 from typing import Optional
 
+from jataayu.core.normalize import normalize_surface
 from jataayu.core.threat import ThreatResult
 from jataayu.surfaces.profiles import SURFACE_PROFILES
 
@@ -228,20 +229,45 @@ class JataayuEngine(ABC):
         self.llm_threshold = llm_threshold
 
     def get_surface_profile(self, surface: str) -> dict:
-        """Resolve a surface name to its profile dict."""
+        """Resolve a surface name to its profile dict.
+
+        The fallback for an unrecognized surface carries the same strictness keys as
+        Policy.get_surface_profile()'s fallback (jataayu/config/policy.py), which already
+        declares ``inbound_strict: True`` for this exact condition. Omitting them here made
+        is_strict_inbound() answer False for every unknown surface — see that method. An
+        unknown surface is the *least* trusted input this engine can be handed, so the
+        default must be the strict one, and both resolvers must agree on it.
+        """
         return SURFACE_PROFILES.get(
-            surface,
+            normalize_surface(surface),
             {
                 "trust_level": "medium",
                 "description": f"Unknown surface: {surface}",
                 "watch_for": [],
+                "inbound_strict": True,
+                "outbound_strict": False,
+                "risk_multiplier": 1.0,
             },
         )
 
     def is_strict_inbound(self, surface: str) -> bool:
-        return self.get_surface_profile(surface).get("inbound_strict", False)
+        """Whether inbound content on this surface gets strict treatment.
+
+        Defaults to True on a profile that does not say: a surface nobody has classified
+        is not evidence that it is safe. Before the fallback above carried
+        ``inbound_strict``, this read ``.get("inbound_strict", False)`` against a fallback
+        that omitted the key, so an unrecognized surface resolved to non-strict — a
+        fail-open that also contradicted Policy's fallback for the same surface.
+        """
+        return self.get_surface_profile(surface).get("inbound_strict", True)
 
     def is_strict_outbound(self, surface: str) -> bool:
+        """Whether outbound content on this surface gets strict treatment.
+
+        Defaults to False, matching Policy's fallback. Outbound strictness is a property
+        of where the text is *going*; an unknown destination gets the ordinary path, and
+        the scoring multiplier — not this flag — is what the outbound guard weights by.
+        """
         return self.get_surface_profile(surface).get("outbound_strict", False)
 
     @abstractmethod

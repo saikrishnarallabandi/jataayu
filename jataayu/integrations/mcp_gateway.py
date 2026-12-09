@@ -42,7 +42,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import urljoin
 
 logger = logging.getLogger("jataayu.mcp_gateway")
@@ -637,10 +637,22 @@ class JataayuMCPGateway:
         )
         return runner
 
-    async def serve_forever(self) -> None:
+    async def serve_forever(self, on_bound: Optional[Callable[[int], None]] = None) -> None:
         """
         Start the server and serve until `stop()` is called or the task is
         cancelled. Releases the listening socket on the way out.
+
+        Args:
+            on_bound: Called once with the realized port, after the socket is
+                bound and before this coroutine starts waiting. This is the only
+                hook a blocking caller gets: `bound_port` is readable the moment
+                the listener is up, but a caller that has already entered
+                `serve_forever()` cannot reach it. Anything that announces the
+                address — a CLI banner, a readiness file, a test's barrier —
+                belongs here rather than reading the *requested* port, which is 0
+                whenever the kernel was asked to choose. An exception raised by
+                the callback is logged and swallowed: announcing the port is not
+                worth taking down a server that is already serving.
         """
         import asyncio
 
@@ -649,6 +661,12 @@ class JataayuMCPGateway:
             epoch = self._stop_epoch
 
         runner = await self.start_async_server()
+        if on_bound is not None:
+            port = runner.addresses[0][1]
+            try:
+                on_bound(port)
+            except Exception:  # noqa: BLE001 - the listener is up; don't unwind it over a banner
+                logger.exception("on_bound callback failed for port %d", port)
         waiter = (asyncio.get_running_loop(), asyncio.Event())
         with self._lock:
             self._waiters.append(waiter)
@@ -677,12 +695,19 @@ class JataayuMCPGateway:
             except RuntimeError:
                 pass  # loop already closed; that run is over anyway
 
-    def start(self) -> None:
-        """Start the gateway (blocking, runs asyncio event loop)."""
+    def start(self, on_bound: Optional[Callable[[int], None]] = None) -> None:
+        """
+        Start the gateway (blocking, runs asyncio event loop).
+
+        Args:
+            on_bound: Forwarded to `serve_forever()` — called with the realized
+                port once the socket is bound. See that method for why a blocking
+                caller needs it.
+        """
         import asyncio
 
         try:
-            asyncio.run(self.serve_forever())
+            asyncio.run(self.serve_forever(on_bound=on_bound))
         except KeyboardInterrupt:
             logger.info("Jataayu MCP Gateway shutting down")
 
@@ -768,16 +793,23 @@ def main() -> None:
     )
 
     print("🛡️  Jataayu MCP Gateway")
-    print(f"   Listening:  http://{args.host}:{args.port}")
     print(f"   Upstream:   {args.upstream}")
     print(f"   Threshold:  {args.block_threshold}")
     print(f"   Taint:      {'enabled' if args.enable_taint else 'disabled'}")
     print(f"   Mode:       {gateway.mode}")
     if args.observe:
         print("   *** OBSERVE MODE — nothing will be blocked ***")
-    print()
 
-    gateway.start()
+    # The address is printed from the bind, not from args: `--port 0` asks the
+    # kernel to choose, so args.port is 0 and announcing it hands the operator a
+    # URL that cannot be connected to while the real port goes unreported. The
+    # gateway publishes the realized port as its readiness signal; this is the
+    # banner's one chance to read it, since start() blocks until shutdown.
+    def announce(port: int) -> None:
+        print(f"   Listening:  http://{args.host}:{port}")
+        print(flush=True)
+
+    gateway.start(on_bound=announce)
 
 
 if __name__ == "__main__":
