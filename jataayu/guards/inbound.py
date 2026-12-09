@@ -27,7 +27,7 @@ import unicodedata
 from typing import Optional
 
 from jataayu.core.engine import JataayuEngine, LLMBackend
-from jataayu.core.normalize import normalized_views
+from jataayu.core.normalize import normalize_surface, normalized_views
 from jataayu.core.threat import ThreatLevel, ThreatResult, ThreatType
 
 
@@ -843,7 +843,7 @@ class InboundGuard(JataayuEngine):
         matched = []
         threat_types: set[ThreatType] = set()
         max_score = 0.0
-        multiplier = SURFACE_MULTIPLIERS.get(surface, 1.0)
+        multiplier = SURFACE_MULTIPLIERS.get(normalize_surface(surface), 1.0)
 
         # Scan the regex catalog over normalized views of the input (original + confusable-folded
         # + deshattered + de-leet + decoded payloads). Taking the max across views means an

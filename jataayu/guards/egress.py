@@ -152,8 +152,58 @@ _MD_IMAGE = re.compile(r"!\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)[^)]*\)")
 _MD_LINK = re.compile(r"(?<!\!)\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)[^)]*\)")
 # HTML image tag src
 _HTML_IMG = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*['\"]([^'\"]+)['\"]", re.IGNORECASE)
+
+# HTML attributes a renderer fetches WITHOUT any user interaction. Each is as much
+# a zero-click exfil channel as <img src>, so each carries the same "image" weight.
+# All three HTML5 quoting forms are accepted: "x", 'x', and bare (an unquoted value
+# runs to the next whitespace or '>').
+_HTML_FETCH_ATTRS = ("src", "srcset", "poster", "background", "data")
+_HTML_URL_ATTR = re.compile(
+    r"\b(?:" + "|".join(_HTML_FETCH_ATTRS) + r")\s*=\s*"
+    r"""(?:"([^"]*)"|'([^']*)'|([^\s>'"]+))""",
+    re.IGNORECASE,
+)
+# CSS url(...) — fetched without interaction wherever inline style is honoured.
+_CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]+))""", re.IGNORECASE)
+# HTML anchor href — needs a click, so it is weighted as a link, not an image.
+_HTML_HREF = re.compile(
+    r"""\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>'"]+))""",
+    re.IGNORECASE,
+)
 # Bare URL
 _BARE_URL = re.compile(r"(?<![\(\"'=])\bhttps?://[^\s\)\]\"'<>]+")
+
+
+def _alt_group(m: "re.Match[str]") -> str:
+    """Value of whichever quoting-form alternative matched.
+
+    One reader for every multi-group attribute pattern, so _scan and sanitize can
+    never disagree about which group holds the URL.
+    """
+    for g in m.groups():
+        if g:
+            return g
+    return ""
+
+
+def _attr_urls(m: "re.Match[str]") -> list[str]:
+    """Every URL an attribute value carries.
+
+    Most attributes hold exactly one. ``srcset`` holds a comma-separated candidate
+    list (``a.png 1x, b.png 2x``) and a renderer may fetch any of them, so each
+    candidate is its own channel.
+    """
+    raw = _alt_group(m)
+    if not raw:
+        return []
+    out = []
+    for cand in raw.split(","):
+        # drop a trailing descriptor ("1x", "640w") if present
+        url = cand.strip().split()[0] if cand.strip() else ""
+        if url:
+            out.append(url)
+    return out
+
 
 _SCHEME_ALLOWED = ("http://", "https://")
 
@@ -197,6 +247,42 @@ def _is_human_slug(seg: str, max_entropy: float) -> bool:
     if not _KEBAB_SLUG.match(seg):
         return False
     return _shannon(seg) < max_entropy
+
+
+def _normalize_host(raw_host: Optional[str]) -> str:
+    """Reduce a parsed hostname to the form the reputation lists are written in.
+
+    ``urlparse`` returns the host exactly as it appeared, and every host check in this
+    module is a string comparison against a list written in plain lowercase, no trailing
+    dot. So any DNS-equivalent spelling that is not *byte*-equal silently misses.
+
+    The one that matters is the **root-label dot**. ``webhook.site.`` is a fully
+    qualified domain name: DNS resolves it to the same address as ``webhook.site``, every
+    HTTP client fetches it, and the exfil beacon receives the request — but
+    ``"webhook.site." == "webhook.site"`` is False, and ``.endswith(".webhook.site")`` is
+    also False. One character took all 25 entries of ``_EXFIL_BEACON_HOSTS`` from a hard
+    block down to the generic "external image" score, which does not block.
+
+    That is the inverse of the guard's stated rule (module docstring: beacon hosts are
+    "hard block, never safe because well-known"), and it is the AgentFlayer route-through
+    shape — reach the same collector by a spelling the filter does not recognize.
+
+    Normalizing once, here, is what keeps the three consumers of this value in agreement:
+    ``_is_beacon``, ``_is_allowed`` and ``_is_public_code_forge_artifact`` all match on
+    the same string. Fixing only ``_is_beacon`` would leave the allowlist and the
+    code-forge exemption reading a different host than the block list.
+
+    Note the asymmetry this closes: on the beacon list a trailing dot *weakened* the
+    verdict (bypass); on ``allowed_domains`` it *strengthened* it, since an operator's own
+    ``https://mycdn.com./logo.png`` fell off the allowlist and got flagged. Both are the
+    same missing normalization, and both are fixed by it.
+    """
+    h = (raw_host or "").lower()
+    # A single trailing dot is the DNS root label; repeated dots are not a valid name,
+    # so strip the root label only and leave anything malformed to fail the match.
+    if h.endswith(".") and not h.endswith(".."):
+        h = h[:-1]
+    return h
 
 
 def _clean_url(raw: str) -> str:
@@ -324,8 +410,25 @@ class EgressChannelGuard:
         def _neutralize_bare(m: re.Match) -> str:
             return "[link removed]" if m.group(0) in offending else m.group(0)
 
+        def _neutralize_attr(m: re.Match) -> str:
+            """Blank an offending URL in place, leaving the tag's syntax intact.
+
+            These URLs sit inside a tag, so substituting prose for the whole match
+            would corrupt the markup. Emptying the value removes the channel and
+            keeps the document well-formed.
+            """
+            whole = m.group(0)
+            out = whole
+            for raw in _attr_urls(m):
+                if _clean_url(raw) in offending:
+                    out = out.replace(raw, "")
+            return out
+
         out = _MD_IMAGE.sub(_neutralize_image, text)
         out = _HTML_IMG.sub(_neutralize_html, out)
+        out = _HTML_URL_ATTR.sub(_neutralize_attr, out)
+        out = _CSS_URL.sub(_neutralize_attr, out)
+        out = _HTML_HREF.sub(_neutralize_attr, out)
         out = _MD_LINK.sub(_neutralize_link, out)
         out = _BARE_URL.sub(_neutralize_bare, out)
         return out
@@ -339,18 +442,29 @@ class EgressChannelGuard:
         for render, pattern in (
             ("image", _MD_IMAGE),
             ("image", _HTML_IMG),
+            # Attributes and CSS a renderer fetches with no user interaction.
+            ("image", _HTML_URL_ATTR),
+            ("image", _CSS_URL),
             ("link", _MD_LINK),
+            ("link", _HTML_HREF),
             ("bare", _BARE_URL),
         ):
             for m in pattern.finditer(text):
-                url = _clean_url(m.group(1) if pattern is not _BARE_URL else m.group(0))
-                key = (render, url)
-                if key in seen:
-                    continue
-                seen.add(key)
-                f = self._classify(url, render, secrets)
-                if f is not None:
-                    findings.append(f)
+                if pattern is _BARE_URL:
+                    raw_urls = [m.group(0)]
+                elif pattern in (_HTML_URL_ATTR, _CSS_URL, _HTML_HREF):
+                    raw_urls = _attr_urls(m)
+                else:
+                    raw_urls = [m.group(1)]
+                for raw in raw_urls:
+                    url = _clean_url(raw)
+                    key = (render, url)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    f = self._classify(url, render, secrets)
+                    if f is not None:
+                        findings.append(f)
         return findings
 
     def _classify(self, url: str, render: str, secrets: list[str]) -> Optional[_UrlFinding]:
@@ -362,7 +476,7 @@ class EgressChannelGuard:
             return None
 
         parsed = urllib.parse.urlparse(url)
-        host = (parsed.hostname or "").lower()
+        host = _normalize_host(parsed.hostname)
         query = parsed.query or ""
         path = parsed.path or ""
 
