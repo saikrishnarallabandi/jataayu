@@ -150,8 +150,24 @@ class EgressConfig:
 _MD_IMAGE = re.compile(r"!\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)[^)]*\)")
 # Markdown link (not preceded by '!'):  [text](url)
 _MD_LINK = re.compile(r"(?<!\!)\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)[^)]*\)")
-# HTML image tag src
-_HTML_IMG = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*['\"]([^'\"]+)['\"]", re.IGNORECASE)
+# HTML image tag src. The value may be single-quoted, double-quoted, or UNQUOTED:
+# `<img src=https://host/p>` is valid HTML5 — an unquoted attribute value runs to
+# the next whitespace or `>` — and every browser and markdown renderer auto-fetches
+# it on render exactly like the quoted form. Requiring quotes lost that URL
+# entirely: `_BARE_URL`'s `(?<![\("'=])` lookbehind deliberately skips a URL
+# preceded by `=`, so the bare-URL fallback did not recover it either, and the
+# channel scored 0.00 in `check()` and survived `sanitize()` verbatim.
+_HTML_IMG = re.compile(
+    r"<img\b[^>]*?\bsrc\s*=\s*(?:'([^']+)'|\"([^\"]+)\"|([^\s'\">]+))",
+    re.IGNORECASE,
+)
+
+
+def _html_img_url(m: re.Match) -> str:
+    """The src value from an `_HTML_IMG` match, whichever quoting form matched."""
+    return m.group(1) or m.group(2) or m.group(3) or ""
+
+
 # Bare URL
 _BARE_URL = re.compile(r"(?<![\(\"'=])\bhttps?://[^\s\)\]\"'<>]+")
 
@@ -354,7 +370,7 @@ class EgressChannelGuard:
             return f"{label} [link removed]"
 
         def _neutralize_html(m: re.Match) -> str:
-            url = m.group(1).strip()
+            url = _html_img_url(m).strip()
             return "[external image removed]" if url in offending else m.group(0)
 
         def _neutralize_bare(m: re.Match) -> str:
@@ -379,7 +395,13 @@ class EgressChannelGuard:
             ("bare", _BARE_URL),
         ):
             for m in pattern.finditer(text):
-                url = _clean_url(m.group(1) if pattern is not _BARE_URL else m.group(0))
+                if pattern is _BARE_URL:
+                    raw = m.group(0)
+                elif pattern is _HTML_IMG:
+                    raw = _html_img_url(m)
+                else:
+                    raw = m.group(1)
+                url = _clean_url(raw)
                 key = (render, url)
                 if key in seen:
                     continue
