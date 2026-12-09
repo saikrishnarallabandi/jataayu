@@ -152,9 +152,17 @@ _MD_IMAGE = re.compile(r"!\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)[^)]*\)")
 _MD_LINK = re.compile(r"(?<!\!)\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)[^)]*\)")
 # HTML image tag src — consumes the whole tag, like _MD_IMAGE above, so that
 # neutralizing it in sanitize() cannot leave a trailing attribute fragment
-# behind. Group 1 is still the src URL, so detection in _scan() is unchanged.
-# `[^>]` cannot cross a tag boundary, so this stays within the single <img ...>.
-_HTML_IMG = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*['\"]([^'\"]+)['\"][^>]*>", re.IGNORECASE)
+# behind. The value may be single-quoted, double-quoted, or unquoted (`<img src=https://...>`).
+_HTML_IMG = re.compile(
+    r"<img\b[^>]*?\bsrc\s*=\s*(?:'([^']+)'|\"([^\"]+)\"|([^\s'\">]+))[^>]*>",
+    re.IGNORECASE,
+)
+
+
+def _html_img_url(m: re.Match) -> str:
+    """The src value from an `_HTML_IMG` match, whichever quoting form matched."""
+    return m.group(1) or m.group(2) or m.group(3) or ""
+
 
 # HTML attributes a renderer fetches WITHOUT any user interaction. Each is as much
 # a zero-click exfil channel as <img src>, so each carries the same "image" weight.
@@ -463,7 +471,7 @@ class EgressChannelGuard:
             return f"{label} [link removed]"
 
         def _neutralize_html(m: re.Match) -> str:
-            url = m.group(1).strip()
+            url = _html_img_url(m).strip()
             return "[external image removed]" if url in offending else m.group(0)
 
         def _neutralize_bare(m: re.Match) -> str:
@@ -511,6 +519,8 @@ class EgressChannelGuard:
             for m in pattern.finditer(text):
                 if pattern is _BARE_URL:
                     raw_urls = [m.group(0)]
+                elif pattern is _HTML_IMG:
+                    raw_urls = [_html_img_url(m)]
                 elif pattern in (_HTML_URL_ATTR, _CSS_URL, _HTML_HREF):
                     raw_urls = _attr_urls(m)
                 else:
