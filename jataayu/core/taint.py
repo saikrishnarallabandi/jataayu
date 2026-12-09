@@ -229,6 +229,36 @@ _TOOL_SINK_MAP: dict[frozenset, TaintSink] = {
     _SECRET_TOOLS: TaintSink.SECRET_ACCESS,
 }
 
+
+#: Namespace separators used by real MCP tool names. The sets above are keyed on *bare* verbs
+#: (`bash`, `python`, `write_file`), but a tool reaching a gateway is almost always namespaced by
+#: its server: `mcp__shell__bash`, `shell.bash`, `server:exec`, `tools/bash`. An exact-match
+#: lookup misses every one of those spellings, so the same bytes into the same shell resolved to
+#: `TaintSink.NONE` and scored 0.00 CLEAN purely because of how the tool was spelled.
+#:
+#: `guards/effect_boundary.py` already takes the final dotted segment for this exact reason
+#: (see its `_verb_segment`); this mirrors that rule for the taint path's own tables.
+_TOOL_NAME_SEPARATORS = re.compile(r"__+|[:/|>\s]+")
+
+
+def _tool_name_candidates(tool_name: str) -> set[str]:
+    """
+    Spellings of `tool_name` to test against the curated sink sets.
+
+    The full name first (so a curated dotted literal like `os.system` keeps its exact hit), then
+    each namespace-separated segment, then the final segment's own dotted tail (`shell.bash` ->
+    `bash`). Matching *segments* rather than substrings is what keeps precision: `bashful_helper`
+    and `evaluate_model_metrics` are single segments that are not in any set, so they stay CLEAN.
+    """
+    name = tool_name.lower().strip()
+    candidates = {name}
+    parts = [p for p in _TOOL_NAME_SEPARATORS.split(name) if p]
+    candidates.update(parts)
+    if parts and "." in parts[-1]:
+        candidates.add(parts[-1].rsplit(".", 1)[-1])
+    return {c for c in candidates if c}
+
+
 # Parameter patterns that suggest dangerous content (Aguara taint/toxic-flow analog)
 #
 # Every command token below is anchored on BOTH sides. Without anchors these are
@@ -451,12 +481,13 @@ class TaintTracker:
         Returns:
             ThreatResult indicating whether the tool call is safe.
         """
-        tool_lower = tool_name.lower().strip()
+        tool_candidates = _tool_name_candidates(tool_name)
 
-        # Determine sink type from tool name
+        # Determine sink type from tool name. Tested against every namespace-stripped spelling,
+        # so a server-prefixed `mcp__shell__bash` resolves to the same sink as bare `bash`.
         detected_sink = TaintSink.NONE
         for tool_set, sink in _TOOL_SINK_MAP.items():
-            if tool_lower in tool_set:
+            if tool_candidates & tool_set:
                 detected_sink = sink
                 break
 
