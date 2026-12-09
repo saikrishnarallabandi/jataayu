@@ -407,16 +407,25 @@ _INHERITED_BOOL_KEYS = (
 )
 
 
-def _validate_effect_fields(mode: Any, tool_effects: Any, where: str) -> None:
+def _validate_effect_fields(
+    mode: Any, tool_effects: Any, where: str, mode_where: Optional[str] = None
+) -> None:
     """Reject an unparseable mode / tool_effects block, naming the offending key.
 
     This is a trust boundary: `mode: obseve` silently enforcing, or
     `tool_effects: {x: shel}` silently ignored, is how a security config fails open.
+
+    `where` names the block `tool_effects` came from. `mode_where` names the block that
+    supplied `mode`, which since tool_effects began inheriting per key is not always the
+    same one: a single call can be checking `defaults:`' inventory against an agent's
+    own `mode`. It defaults to `where` so existing single-block callers are unchanged.
     """
     from jataayu.guards.effect_boundary import EffectClass
 
     if mode not in VALID_MODES:
-        raise ValueError(f"{where}: invalid mode {mode!r} — expected one of {list(VALID_MODES)}")
+        raise ValueError(
+            f"{mode_where or where}: invalid mode {mode!r} — expected one of {list(VALID_MODES)}"
+        )
     if not isinstance(tool_effects, dict):
         raise ValueError(
             f"{where}: tool_effects must be a mapping, got {type(tool_effects).__name__}"
@@ -696,13 +705,32 @@ class PolicyLoader:
             return default
 
         mode = cfg.get("mode", defaults.get("mode", "enforce"))
-        # Validate BEFORE coercing: dict() on a list raises its own opaque ValueError,
-        # which would hide which key is actually wrong.
-        raw_effects = cfg.get("tool_effects", defaults.get("tool_effects", {})) or {}
-        # An empty cfg is the defaults-only fallback from get_agent_policy(); blame the
-        # block the bad value actually came from.
-        _validate_effect_fields(mode, raw_effects, f"agents.{name}" if cfg else "defaults")
-        tool_effects = dict(raw_effects)
+        # tool_effects INHERITS PER KEY, like every other field on this dataclass — it
+        # does not replace. `defaults:` is the org's tool inventory and an agent block
+        # names its own local tools; a whole-value override meant that adding one local
+        # tool silently dropped every classification the org had declared, downgrading a
+        # tool declared `shell` in `defaults:` to the name classifier's guess (READ,
+        # recognized=False) for that agent alone. That is the same failure mode the
+        # _INHERITED_LIST_KEYS comment above describes, in the one field excluded from
+        # the completeness test that enforces it, because it is a dict rather than a list.
+        #
+        # Validate BEFORE merging, each block naming itself: dict() on a list raises its
+        # own opaque ValueError, and a bad value in `defaults:` must not be blamed on the
+        # agent that merely inherited it.
+        # `mode` is a single scalar, so it belongs to whichever block actually supplied
+        # it — an empty cfg is the defaults-only fallback from get_agent_policy().
+        mode_where = f"agents.{name}" if "mode" in cfg else "defaults"
+        default_effects = defaults.get("tool_effects") or {}
+        _validate_effect_fields(mode, default_effects, "defaults", mode_where=mode_where)
+        tool_effects = dict(default_effects)
+        if "tool_effects" in cfg:
+            agent_effects = cfg.get("tool_effects") or {}
+            _validate_effect_fields(
+                mode, agent_effects, f"agents.{name}" if cfg else "defaults", mode_where=mode_where
+            )
+            # Agent wins per key: a local re-classification of an inventory tool is a
+            # deliberate narrowing, and EffectBoundary's kwarg merge has the same posture.
+            tool_effects.update(agent_effects)
 
         return AgentPolicy(
             name=name,
