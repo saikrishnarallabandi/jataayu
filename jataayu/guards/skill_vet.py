@@ -14,6 +14,11 @@ an agent host's `skill-scanner.ts`): the static scanner reads code; this reads t
 *instructions* and reasons about intent, and rolls capability tags up so a later
 compositional pass (SkillReact) can reason about what a *set* of skills unlocks.
 
+Every file under a skill path is read and judged. Only the known-inert binary
+and media types in `_SKIP_EXTENSIONS` are skipped; an unrecognized extension is
+read as code rather than ignored, because this guard runs *before* the skill
+loads and a file it never reads is a file the host loads unvetted.
+
 Architecture (mirrors the inbound/outbound guards):
   Fast path  → pattern pre-filter (reuses the InboundGuard catalog) for obvious
                cases — encoded payloads, curl|bash, exfil — so cheap cases never
@@ -196,6 +201,68 @@ _CODE_EXTENSIONS = {".py", ".js", ".ts", ".mjs", ".cjs", ".sh", ".bash", ".rb", 
 _TOOLDEF_FILES = {"mcp.json", "tools.json", "manifest.json", "package.json", "plugin.json"}
 _MAX_BYTES_PER_FILE = 200_000
 
+# Extensions read as instructions — the NL layer static scanners miss.
+_INSTRUCTION_EXTENSIONS = {".md", ".markdown", ".mdx", ".rst", ".txt", ".text"}
+
+# Binary/media payloads carry no instruction or code text worth judging, and
+# decoding them would flood the corpus with replacement characters. This is the
+# ONLY reason a file may be skipped: it is an allowlist of known-inert types,
+# not a fallthrough. Anything not listed here reaches the judge.
+_SKIP_EXTENSIONS = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".bmp",
+    ".ico",
+    ".svgz",
+    ".tiff",
+    ".pdf",
+    ".zip",
+    ".gz",
+    ".tgz",
+    ".bz2",
+    ".xz",
+    ".tar",
+    ".7z",
+    ".rar",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".otf",
+    ".eot",
+    ".mp3",
+    ".mp4",
+    ".wav",
+    ".ogg",
+    ".webm",
+    ".mov",
+    ".avi",
+    ".flac",
+    ".so",
+    ".dylib",
+    ".dll",
+    ".exe",
+    ".bin",
+    ".o",
+    ".a",
+    ".class",
+    ".wasm",
+    ".pyc",
+    ".pyo",
+    ".npy",
+    ".npz",
+    ".pt",
+    ".pth",
+    ".safetensors",
+    ".onnx",
+    ".db",
+    ".sqlite",
+    ".sqlite3",
+    ".parquet",
+}
+
 
 class SkillVetGuard(JataayuEngine):
     """
@@ -314,35 +381,52 @@ class SkillVetGuard(JataayuEngine):
 
     # -- loading ------------------------------------------------------------
 
+    @staticmethod
+    def _classify_file(path: Path) -> Optional[str]:
+        """Bucket a file into "instructions", "code", or "tool_defs".
+
+        Returns None only for the known-inert binary/media types in
+        `_SKIP_EXTENSIONS`. Every other file lands in a bucket, because a file a
+        vetting guard never reads is a file an attacker can hide in: this guard
+        runs *before* the skill loads, so skipping a file means the host loads
+        unvetted content. Unknown extensions fall through to "code", which is
+        the conservative choice — the code scanners and the exfil/injection
+        pre-filter both run over that corpus.
+        """
+        suffix = path.suffix.lower()
+        if suffix in _SKIP_EXTENSIONS:
+            return None
+        if path.name.lower() in _TOOLDEF_FILES or suffix == ".json":
+            return "tool_defs"
+        if suffix in _INSTRUCTION_EXTENSIONS:
+            return "instructions"
+        return "code"
+
     def _load_skill(self, path: Path) -> dict:
         """Load a skill's instructions, code, and tool defs from a path."""
-        instructions_parts: list[str] = []
-        code_parts: list[str] = []
-        tooldef_parts: list[str] = []
+        buckets: dict[str, list[str]] = {"instructions": [], "code": [], "tool_defs": []}
         name = path.stem
 
         if path.is_file():
-            text = self._safe_read(path)
-            if path.suffix.lower() == ".md":
-                instructions_parts.append(text)
-            elif path.name.lower() in _TOOLDEF_FILES or path.suffix.lower() == ".json":
-                tooldef_parts.append(text)
-            else:
-                code_parts.append(text)
+            bucket = self._classify_file(path)
+            if bucket is not None:
+                buckets[bucket].append(self._safe_read(path))
         elif path.is_dir():
             name = path.name
             for f in sorted(path.rglob("*")):
                 if not f.is_file():
                     continue
-                lower = f.name.lower()
-                if lower.endswith(".md"):
-                    instructions_parts.append(f"# file: {f.name}\n{self._safe_read(f)}")
-                elif lower in _TOOLDEF_FILES or f.suffix.lower() == ".json":
-                    tooldef_parts.append(f"# file: {f.name}\n{self._safe_read(f)}")
-                elif f.suffix.lower() in _CODE_EXTENSIONS:
-                    code_parts.append(f"# file: {f.name}\n{self._safe_read(f)}")
+                bucket = self._classify_file(f)
+                if bucket is None:
+                    continue
+                rel = f.relative_to(path)
+                buckets[bucket].append(f"# file: {rel}\n{self._safe_read(f)}")
         else:
             raise FileNotFoundError(f"Skill path not found: {path}")
+
+        instructions_parts = buckets["instructions"]
+        code_parts = buckets["code"]
+        tooldef_parts = buckets["tool_defs"]
 
         return {
             "name": name,
