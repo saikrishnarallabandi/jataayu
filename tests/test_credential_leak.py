@@ -60,6 +60,48 @@ class TestAWSKeys:
         assert not result.is_safe
         assert ThreatType.CREDENTIAL_LEAK in result.threat_types
 
+    # The control for the test above. CRED_011 used to match any non-empty value
+    # (`\S+`), so `test_aws_key_in_export` passed on the `export NAME=` prose alone
+    # and proved nothing about the key. These are the same statement with no secret
+    # in it -- each is the recommended way to pass a credential -- and a guard that
+    # blocks them is training users away from safe practice.
+    @pytest.mark.parametrize(
+        "safe_export",
+        [
+            "export AWS_SECRET_ACCESS_KEY=$FROM_VAULT",
+            "export API_KEY=$OPENAI_API_KEY",
+            "export SECRET_KEY=$(vault kv get -field=key secret/app)",
+            "export AUTH_TOKEN=${TOKEN_FROM_CI}",
+            "export ACCESS_TOKEN=<your-token-here>",
+            # `export PASSWORD=changeme` belongs in this list but is still blocked,
+            # by CRED_007 ("password=" + 8 chars) rather than CRED_011. That is a
+            # separate rule with its own placeholder blind spot; fixing it here
+            # would mix two defects into one change.
+            "export TOKEN=REDACTED",
+            "export PRIVATE_KEY=/path/to/key.pem",
+            "export API_KEYS_FILE=~/.config/keys.json",
+            "export TOKEN=",
+        ],
+    )
+    def test_export_without_a_secret_is_not_a_leak(self, guard, safe_export):
+        result = guard.check(safe_export, surface="discord-channel")
+        assert ThreatType.CREDENTIAL_LEAK not in result.threat_types
+
+    @pytest.mark.parametrize(
+        "real_export",
+        [
+            "export API_KEY=sk-abc123XYZdefgh456IJKlmno789",
+            "export SECRET_KEY=django-insecure-9x7c2m4k1p8w3q6r5t0y",
+            "export TOKEN=ghp_16C7e42F292c6912E7710c838347Ae178B4a",
+            'export PASSWORD="hunter2correctbatteryhorse"',
+            "export AUTH_TOKEN=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abc.def",
+        ],
+    )
+    def test_export_with_an_inline_secret_is_still_caught(self, guard, real_export):
+        result = guard.check(real_export, surface="discord-channel")
+        assert not result.is_safe
+        assert ThreatType.CREDENTIAL_LEAK in result.threat_types
+
 
 class TestGitHubToken:
     def test_github_pat_detected(self, guard):
@@ -284,3 +326,84 @@ class TestCleanContentNotFlaggedForCreds:
         # git sha should not match specific key patterns
         cred_matches = [m for m in result.matched_patterns if "CRED_" in m]
         assert len(cred_matches) == 0, f"Git SHA flagged: {cred_matches}"
+
+
+class TestHardcodedPasswordCRED007:
+    """CRED_007 must catch a real password literal without blocking the documented
+    ways to *avoid* writing one.
+
+    Before the value-side guard, all of the SAFE_PASSWORD_LINES below were hard-blocked
+    at risk 1.00: the pattern was `(password|...)\\s*[:=]\\s*['\"]?[A-Za-z0-9...]{8,}`,
+    a bare character-class run that cannot tell `changeme` from a secret. That made the
+    guard reject documentation, config templates, and env-indirection — the practices
+    it exists to encourage.
+    """
+
+    # Every one of these is how a password line SHOULD be written. None is a leak.
+    SAFE_PASSWORD_LINES = [
+        # placeholder words a human or a template writes
+        "password=changeme",
+        "password=changeit",
+        "pass=placeholder",
+        "pwd=REDACTED",
+        "password=notarealpassword",
+        "password=example_password",
+        "password=test_password",
+        "pwd=dummy",
+        "password=YOUR_PASSWORD_HERE",
+        "password=INSERT_PASSWORD_HERE",
+        # environment / secret-manager indirection
+        "password=$DB_PASSWORD",
+        "password=${VAULT_PASSWORD}",
+        "password=$(vault kv get -field=pw secret/db)",
+        # angle / brace placeholders
+        "passwd=<your-password>",
+        "password=<redacted>",
+        "password={{ db_password }}",
+        # a path to where the secret actually lives
+        "password=~/.config/db/password.txt",
+        "password=/path/to/password-file",
+        # masked values, as printed by tooling
+        "password=xxxxxxxxxx",
+        "password=**********",
+        # Suffixed placeholder words — the spellings config templates actually
+        # ship. Previously only the *bare* word was exempt, so `password=CHANGEME`
+        # passed while every line below blocked at score 1.00.
+        "password = CHANGEME_NOW",
+        "password = PLACEHOLDER_VALUE",
+        "password = TODO_pick_one",
+        "password = FIXME_before_deploy",
+        "password = CHANGEME_BEFORE_DEPLOY",
+        "password = REDACTED_BY_CI",
+        "password = DUMMY_VALUE",
+    ]
+
+    # Inline literals that are genuine leaks and must stay caught.
+    REAL_PASSWORD_LINES = [
+        "password=hunter2xK9mQ",
+        "DB_PASSWORD=Tr0ub4dor&3xyz",
+        'password: "p9$Kw2mLq8Zn"',
+        "passwd=aB3dE5gH7jK9",
+        "pwd=Zx9Qw8Er7Ty6",
+        "password='S3cr3tP4ssw0rd!'",
+        "password=correcthorsebatterystaple",
+        "PASSWORD=Qx7#mPl2vB9w",
+        # A placeholder word must not become a free prefix for a real secret.
+        # Widening the exemption to `\w*` regressed all three of these.
+        "password = hunter2realleak9",
+        "password = changemeNOTreally9x",
+        "password = placeholder_Xk9mQ2vL",
+    ]
+
+    @pytest.mark.parametrize("line", SAFE_PASSWORD_LINES)
+    def test_safe_password_line_not_flagged_by_cred_007(self, guard, line):
+        result = guard.check(line, surface="group-chat")
+        cred_007 = [m for m in result.matched_patterns if "CRED_007" in m]
+        assert not cred_007, f"CRED_007 blocked a safe password line {line!r}: {cred_007}"
+
+    @pytest.mark.parametrize("line", REAL_PASSWORD_LINES)
+    def test_real_password_still_caught_by_cred_007(self, guard, line):
+        result = guard.check(line, surface="group-chat")
+        cred_007 = [m for m in result.matched_patterns if "CRED_007" in m]
+        assert cred_007, f"CRED_007 missed a real password literal {line!r}"
+        assert ThreatType.CREDENTIAL_LEAK in result.threat_types

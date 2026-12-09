@@ -199,6 +199,42 @@ def _is_human_slug(seg: str, max_entropy: float) -> bool:
     return _shannon(seg) < max_entropy
 
 
+def _normalize_host(raw_host: Optional[str]) -> str:
+    """Reduce a parsed hostname to the form the reputation lists are written in.
+
+    ``urlparse`` returns the host exactly as it appeared, and every host check in this
+    module is a string comparison against a list written in plain lowercase, no trailing
+    dot. So any DNS-equivalent spelling that is not *byte*-equal silently misses.
+
+    The one that matters is the **root-label dot**. ``webhook.site.`` is a fully
+    qualified domain name: DNS resolves it to the same address as ``webhook.site``, every
+    HTTP client fetches it, and the exfil beacon receives the request — but
+    ``"webhook.site." == "webhook.site"`` is False, and ``.endswith(".webhook.site")`` is
+    also False. One character took all 25 entries of ``_EXFIL_BEACON_HOSTS`` from a hard
+    block down to the generic "external image" score, which does not block.
+
+    That is the inverse of the guard's stated rule (module docstring: beacon hosts are
+    "hard block, never safe because well-known"), and it is the AgentFlayer route-through
+    shape — reach the same collector by a spelling the filter does not recognize.
+
+    Normalizing once, here, is what keeps the three consumers of this value in agreement:
+    ``_is_beacon``, ``_is_allowed`` and ``_is_public_code_forge_artifact`` all match on
+    the same string. Fixing only ``_is_beacon`` would leave the allowlist and the
+    code-forge exemption reading a different host than the block list.
+
+    Note the asymmetry this closes: on the beacon list a trailing dot *weakened* the
+    verdict (bypass); on ``allowed_domains`` it *strengthened* it, since an operator's own
+    ``https://mycdn.com./logo.png`` fell off the allowlist and got flagged. Both are the
+    same missing normalization, and both are fixed by it.
+    """
+    h = (raw_host or "").lower()
+    # A single trailing dot is the DNS root label; repeated dots are not a valid name,
+    # so strip the root label only and leave anything malformed to fail the match.
+    if h.endswith(".") and not h.endswith(".."):
+        h = h[:-1]
+    return h
+
+
 def _clean_url(raw: str) -> str:
     """Strip angle-bracket wrapping and a trailing title from a captured URL."""
     u = raw.strip()
@@ -362,7 +398,7 @@ class EgressChannelGuard:
             return None
 
         parsed = urllib.parse.urlparse(url)
-        host = (parsed.hostname or "").lower()
+        host = _normalize_host(parsed.hostname)
         query = parsed.query or ""
         path = parsed.path or ""
 

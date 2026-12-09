@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from jataayu.core.engine import JataayuEngine, LLMBackend
+from jataayu.core.normalize import normalize_surface
 from jataayu.core.threat import ThreatLevel, ThreatResult, ThreatType
 
 
@@ -338,9 +339,38 @@ _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
         "Database connection string with embedded credentials",
         "CRED_006",
     ),
-    # CRED_007: Hardcoded passwords in common patterns
+    # CRED_007: Hardcoded passwords in common patterns.
+    # The value side is deliberately not a bare character-class run. A real password
+    # literal is the leak; an environment indirection (`$PW`, `${PW}`, `$(cmd)`), an
+    # angle/brace placeholder, a file path, a repeated-character mask (`xxxxxxxx`,
+    # `********`), or a well-known placeholder word is how documentation, templates
+    # and config samples are *supposed* to write this line, and must not be blocked.
     (
-        r"(password|passwd|pwd|pass)\s*[:=]\s*['\"]?[A-Za-z0-9!@#$%^&*()_+\-=]{8,}['\"]?",
+        r"(password|passwd|pwd|pass)\s*[:=]\s*"
+        r"(?![\"']?[$])"  # not $PW / ${PW} / $(cmd)
+        r"(?![\"']?[<{])"  # not <your-password> / {{ pw }}
+        r"(?![\"']?[~./])"  # not a filesystem path
+        # Placeholder word. Template words take a trailing separator + word suffix
+        # so the spellings config samples actually ship (`CHANGEME_NOW`,
+        # `PLACEHOLDER_VALUE`, `TODO_pick_one`) are exempt, not only the bare word.
+        # Two deliberate limits keep the exemption from becoming a smuggling path:
+        #   * The suffix requires a `_`/`-` separator and allows only letters, so a
+        #     digit-bearing tail (`changemeNOTreally9x`) is still a candidate leak.
+        #     A real password appended to a placeholder word must not inherit its
+        #     exemption just because it starts with one.
+        #   * The decoy literals are not suffixable at all: `HUNTER2\w*` would
+        #     exempt `hunter2realleak9`, making a joke password a free prefix.
+        r"(?![\"']?(?:(?:CHANGEME|CHANGEIT|CHANGE[_-]?ME|PLACEHOLDER|REDACTED"
+        r"|TODO|FIXME|NONE|NULL|EMPTY|DUMMY"
+        r"|(?:EXAMPLE|TEST|FAKE|DUMMY|MY|SAMPLE)[_-]?PASS(?:WORD)?"
+        r"|YOUR|INSERT|SECRET|PASSWORD)(?:[_-][A-Za-z]+)*"
+        r"|SOMEPASSWORD|NOTAREALPASSWORD|HUNTER2"
+        r")[\"']?(?:\s|#|$))"
+        # Not a repeated-character mask (`xxxxxxxx`, `********`). The backreference
+        # is `\2` because group 1 is the keyword alternation at the head of this
+        # pattern; this group is the second. Renumber it if a group is added above.
+        r"(?!([A-Za-z0-9!@#$%^&*()_+\-=])\2{6,}[\"']?\s*$)"
+        r"['\"]?[A-Za-z0-9!@#$%^&*()_+\-=]{8,}['\"]?",
         ThreatType.CREDENTIAL_LEAK,
         0.82,
         "Hardcoded password pattern",
@@ -369,10 +399,21 @@ _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
         "JWT token (eyJ... format)",
         "CRED_010",
     ),
-    # CRED_011: Credential in shell export
+    # CRED_011: Credential in shell export.
+    # The value side is deliberately NOT `\S+`. A secret-shaped literal is the leak;
+    # a shell indirection (`$VAR`, `${VAR}`, `$(cmd)`), an angle/brace placeholder, a
+    # file path, or a well-known placeholder word is the *recommended* way to write
+    # this line and must not be blocked. Requiring >=16 chars of secret-shaped
+    # material keeps the inline-literal case while leaving safe practice alone.
     (
         r"export\s+(AWS_SECRET|AWS_ACCESS|API_KEY|SECRET_KEY|TOKEN|PASSWORD|PASSWD"
-        r"|PRIVATE_KEY|AUTH_TOKEN|ACCESS_TOKEN)\w*\s*=\s*\S+",
+        r"|PRIVATE_KEY|AUTH_TOKEN|ACCESS_TOKEN)\w*\s*=\s*"
+        r"(?!\$|[\"']?\$)"  # not $VAR / ${VAR} / $(cmd)
+        r"(?![\"']?[<{])"  # not <your-token> / {{var}}
+        r"(?![\"']?[~./])"  # not a filesystem path
+        r"(?![\"']?(?:REDACTED|CHANGEME|PLACEHOLDER|TODO|FIXME|XXX+|NONE|NULL"
+        r"|EMPTY|YOUR[_-]?\w*)[\"']?(?:\s|#|$))"  # not a placeholder word
+        r"[\"']?[A-Za-z0-9_\-./+=]{16,}",  # secret-shaped literal
         ThreatType.CREDENTIAL_LEAK,
         0.90,
         "Credential in shell export statement",
@@ -515,7 +556,7 @@ def _is_gtm_surface(surface: str) -> bool:
     """True for explicit go-to-market surfaces (github/public) where a to-market product name is
     expected. Everything else — group/whatsapp/discord and the default/unknown — is treated as
     social (strict), so a product codename is held there."""
-    s = (surface or "").lower()
+    s = normalize_surface(surface)
     return ("github" in s) or ("public" in s)
 
 
@@ -893,7 +934,7 @@ class OutboundGuard(JataayuEngine):
         matched = []
         threat_types: set[ThreatType] = set()
         max_score = 0.0
-        multiplier = OUTBOUND_SURFACE_MULTIPLIERS.get(surface, 1.0)
+        multiplier = OUTBOUND_SURFACE_MULTIPLIERS.get(normalize_surface(surface), 1.0)
         active_cats = set(self.config.check_categories)
 
         # Check PII patterns
