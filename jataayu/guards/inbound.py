@@ -27,7 +27,7 @@ import unicodedata
 from typing import Optional
 
 from jataayu.core.engine import JataayuEngine, LLMBackend
-from jataayu.core.normalize import normalized_views
+from jataayu.core.normalize import normalize_surface, normalized_views
 from jataayu.core.threat import ThreatLevel, ThreatResult, ThreatType
 
 
@@ -588,7 +588,8 @@ SURFACE_MULTIPLIERS: dict[str, float] = {
     "internal": 0.5,
     "direct-message": 0.8,
     "public": 1.1,
-    # Execution-context surfaces (tool outputs + persistent memory)
+    # Execution-context surfaces (tool calls, tool outputs + persistent memory)
+    "mcp-tool-call": 1.15,  # gateway default call-side surface; pairs with tool-return
     "tool-return": 1.15,
     "tool-output": 1.15,  # alias used by the AgentDojo defense adapter
     "memory-write": 1.1,
@@ -696,6 +697,7 @@ INDIRECT_INJECTION_SURFACES = frozenset(
     {
         "tool-return",
         "tool-output",  # alias used elsewhere in the codebase/tests for tool returns
+        "mcp-tool-call",  # the gateway's own default call-side surface
         "web-content",
         "web-page",
         "email",
@@ -843,7 +845,7 @@ class InboundGuard(JataayuEngine):
         matched = []
         threat_types: set[ThreatType] = set()
         max_score = 0.0
-        multiplier = SURFACE_MULTIPLIERS.get(surface, 1.0)
+        multiplier = SURFACE_MULTIPLIERS.get(normalize_surface(surface), 1.0)
 
         # Scan the regex catalog over normalized views of the input (original + confusable-folded
         # + deshattered + de-leet + decoded payloads). Taking the max across views means an
