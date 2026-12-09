@@ -268,6 +268,44 @@ _SECRET_EXTRA_READ_VERBS = frozenset({"dump", "fetch", "retrieve", "reveal"})
 
 _MEMORY_TOKENS = frozenset({"memory", "memories"})
 _MEMORY_WRITE_VERBS = frozenset({"write", "save", "store", "set", "remember", "persist", "put"})
+# Exact memory-RECALL tool names (the read side; the write side is _MEMORY_WRITE_TOOLS). Lives
+# here beside the other curated sets, not in core.audit, because audit imports this module --
+# so a predicate here cannot reach a list there.
+_MEMORY_READ_TOOLS = frozenset(
+    {
+        "memory_read",
+        "recall",
+        "load_memory",
+        "get_memory",
+        "kv_get",
+        "search_memory",
+    }
+)
+# Recall verbs that mark a memory READ. The recall side needs its own set rather than reusing a
+# classify() branch, because "memory read" is NOT an EffectClass -- there is no MEMORY_READ, so
+# a recall cannot be expressed as a return value of _classify() the way MEMORY_WRITE is.
+_MEMORY_READ_VERBS = frozenset(
+    {
+        "read",
+        "get",
+        "search",
+        "query",
+        "recall",
+        "retrieve",
+        "load",
+        "fetch",
+        "lookup",
+        "list",
+        "find",
+    }
+)
+# Key-value recall shapes whose name carries no memory token, so the memory+verb rule below
+# cannot see them. Matched as token subsets, which is what lets a namespace prefix come along
+# for free (`kv_get`, `redis.kv_get`).
+_MEMORY_STORE_COMBOS = (
+    frozenset({"kv", "get"}),
+    frozenset({"kv", "read"}),
+)
 
 _FILE_WRITE_STRONG = frozenset(
     {
@@ -768,6 +806,51 @@ class EffectBoundary:
     def classify(self, tool_name: str) -> EffectClass:
         """The effect class of `tool_name`. Signature is load-bearing — many callers."""
         return self._classify(tool_name)[0]
+
+    def is_memory_read(self, tool_name: str) -> bool:
+        """
+        Does `tool_name` recall stored memory?
+
+        A recall is not an EffectClass -- reading memory is still a READ -- but the audit's
+        sleeper-poisoning chain needs to know a recall happened, so it gets its own predicate
+        here, beside classify(), rather than a second curated list in a caller.
+
+        A caller-supplied `tool_effects` entry is honoured first and negatively: naming a tool
+        as some other effect (SHELL, NETWORK, ...) is the user asserting it is not a recall,
+        which is the same escape hatch step 0 of _classify gives for a false positive.
+        """
+        t = tool_name.strip().lower()
+        if t in self.tool_effects:
+            # MEMORY_WRITE is the write side; READ is the only class a recall can wear.
+            if self.tool_effects[t] is not EffectClass.READ:
+                return False
+        if t in _MEMORY_READ_TOOLS:
+            return True
+        toks = _name_tokens(tool_name)
+        if not toks:
+            return False
+        tset = set(toks)
+        if any(combo <= tset for combo in _MEMORY_STORE_COMBOS):
+            return True
+        verbs, _trailing, head = _verb_tokens(tool_name)
+        positions = head | verbs
+        # `recall` names a recall on its own -- it has no non-memory sense the way `get` or
+        # `search` do -- so it carries a namespace (`store.recall`) without a memory token.
+        # Verb position still applies, which keeps `exfiltrate_recall`-shaped names out.
+        if "recall" in positions:
+            return True
+        if not (tset & _MEMORY_TOKENS):
+            return False
+        # A memory token plus a WRITE verb is the write side, not a recall. Checked before the
+        # read verbs so `memory.save_and_get` cannot read as a recall, and so `save_memory`
+        # stays a pure write even though `_MEMORY_READ_VERBS` and `_MEMORY_WRITE_VERBS`
+        # overlap on no token today but may later.
+        if tset & _MEMORY_WRITE_VERBS:
+            return False
+        # Read verbs are ordinary English words, so they are matched at verb POSITIONS only --
+        # the same restriction classify() puts on its READ fallback. Otherwise any name with a
+        # memory token and a stray `list`/`find` anywhere in it becomes a recall.
+        return bool(positions & _MEMORY_READ_VERBS)
 
     def _classify(self, tool_name: str) -> tuple[EffectClass, bool]:
         """(effect, recognized). `recognized` is False only at the step-4 fallback."""

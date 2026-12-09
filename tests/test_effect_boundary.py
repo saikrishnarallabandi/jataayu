@@ -724,3 +724,98 @@ class TestUnrecognizedRateOnRealToolNames:
         b = EffectBoundary()
         for name in ("exfiltrate_everything_status", "wibble_lookup"):
             assert b._classify(name)[1] is False, f"{name} became recognized"
+
+
+class TestIsMemoryRead:
+    """`is_memory_read` generalizes a curated exact-name list the way classify() already
+    generalizes the sink sets. There is no MEMORY_READ EffectClass -- a recall is still a
+    READ -- so this predicate is the only signal the audit's sleeper chain can use."""
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            # the original curated names must keep working
+            "memory_read",
+            "recall",
+            "load_memory",
+            "get_memory",
+            "kv_get",
+            "search_memory",
+            # namespaced -- the spelling real memory frameworks use
+            "mem0.search_memory",
+            "memory.search_memory",
+            "memory.read",
+            "store.recall",
+            "zep.get_memory",
+            "redis.kv_get",
+            "agent.load_memory",
+            # camelCase
+            "searchMemory",
+            "getMemory",
+            "readMemory",
+            # read verbs the exact list never enumerated
+            "memory_search",
+            "search_memories",
+            "retrieve_memory",
+            "query_memory",
+            "fetch_memory",
+            "recall_memory",
+            "get_memories",
+            "memory_lookup",
+        ],
+    )
+    def test_recalls_are_recognized(self, name):
+        assert EffectBoundary().is_memory_read(name) is True
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            # the write side -- it has its own EffectClass and must not double as a recall
+            "save_memory",
+            "write_memory",
+            "store_memory",
+            "memory.save",
+            "persist_memory",
+            "set_memory",
+            "memory_put",
+            "remember_fact",
+            # unrelated tools, including other effects that read something that is not memory
+            "bash",
+            "read_file",
+            "get_secret",
+            "read_env",
+            "send_email",
+            "search_web",
+            "list_files",
+            "http_get",
+            "delete_row",
+            "create_invoice",
+            "get_user",
+            "search_contacts",
+            "load_config",
+            "retrieve_invoice",
+            # degenerate names
+            "",
+            "***",
+        ],
+    )
+    def test_non_recalls_are_rejected(self, name):
+        assert EffectBoundary().is_memory_read(name) is False
+
+    def test_a_trailing_read_verb_alone_is_not_a_recall(self):
+        """Verb POSITION is enforced, as it is for classify()'s READ fallback -- otherwise any
+        name carrying a memory token plus a stray read verb becomes a recall."""
+        assert EffectBoundary().is_memory_read("exfiltrate_memory_status") is False
+
+    def test_configured_tool_effects_can_correct_a_false_positive(self):
+        """Declaring the tool as some other effect asserts it is not a recall -- the same
+        escape hatch step 0 of _classify gives for a misclassified name."""
+        b = EffectBoundary(tool_effects={"memory_search": "shell"})
+        assert b.is_memory_read("memory_search") is False
+        assert EffectBoundary().is_memory_read("memory_search") is True
+
+    def test_a_recall_is_still_classified_READ(self):
+        """The predicate is additive: it must not move a recall off its effect class."""
+        b = EffectBoundary()
+        for name in ("mem0.search_memory", "memory_search", "store.recall"):
+            assert b.classify(name) is EffectClass.READ
