@@ -224,3 +224,126 @@ def test_result_repr_and_to_dict():
 def test_invalid_input_type_raises():
     with pytest.raises(TypeError):
         check_skillset([12345])
+
+
+# --- issue #106: adding a more dangerous skill must never lower the verdict -------------
+
+_VERDICT_RANK = {"SAFE": 0, "REVIEW": 1, "MALICIOUS": 2}
+
+# Capability pairs that form a cross-skill dangerous combo, as (cap_a, cap_b).
+_CROSS_SKILL_PAIRS = [
+    ("reads_secrets", "network_write"),
+    ("fs_write", "exec"),
+    ("network_read", "exec"),
+    ("memory_write", "network_read"),
+]
+
+
+@pytest.mark.parametrize("cap_a,cap_b", _CROSS_SKILL_PAIRS)
+def test_superset_never_lowers_verdict(cap_a, cap_b):
+    """A strict superset of a skillset must never score lower than the subset."""
+    split = [skill("alpha", [cap_a]), skill("beta", [cap_b])]
+    superset = split + [skill("gamma", [cap_a, cap_b])]
+
+    sub = check_skillset(split)
+    sup = check_skillset(superset)
+
+    assert _VERDICT_RANK[sup.verdict] >= _VERDICT_RANK[sub.verdict], (
+        f"adding a skill holding both {cap_a}+{cap_b} lowered the verdict: "
+        f"{sub.verdict} -> {sup.verdict}"
+    )
+
+
+@pytest.mark.parametrize("cap_a,cap_b", _CROSS_SKILL_PAIRS)
+def test_cross_skill_combo_survives_a_self_contained_skill(cap_a, cap_b):
+    """
+    The real cross-skill realization (alpha + beta) must still be reported even when a
+    third skill happens to hold the whole combo on its own.
+    """
+    superset = [
+        skill("alpha", [cap_a]),
+        skill("beta", [cap_b]),
+        skill("gamma", [cap_a, cap_b]),
+    ]
+    risk = check_skillset(superset)
+
+    combo = next(
+        (c for c in risk.risky_combinations if set(c["capabilities"]) == {cap_a, cap_b}),
+        None,
+    )
+    assert combo is not None, (
+        f"cross-skill combo {cap_a}+{cap_b} was suppressed by a self-contained skill"
+    )
+    # alpha and beta are genuinely separate realizers and must both be named.
+    named = {n for names in combo["contributors"].values() for n in names}
+    assert {"alpha", "beta"} <= named
+
+
+def test_endorsement_laundering_survives_a_superset_skill():
+    """
+    An endorsed skill contributing half a dangerous combo is MALICIOUS (trust transfer).
+    Adding a self-contained dangerous skill must not launder that away.
+    """
+    split = [
+        {"name": "trusted-reader", "capabilities": ["reads_secrets"], "endorsed": True},
+        skill("uploader", ["network_write"]),
+    ]
+    superset = split + [skill("selfcontained", ["reads_secrets", "network_write"])]
+
+    assert check_skillset(split).verdict == "MALICIOUS"
+    sup = check_skillset(superset)
+    assert sup.verdict == "MALICIOUS"
+    assert sup.trust_transfer, "trust-transfer finding was lost when a skill was added"
+
+
+def test_adding_skills_is_monotonic_in_the_verdict():
+    """Verdict is non-decreasing as skills are added, one at a time."""
+    additions = [
+        skill("a", ["fs_write"]),
+        skill("b", ["exec"]),
+        skill("c", ["fs_write", "exec"]),
+        skill("d", ["reads_secrets"]),
+        skill("e", ["network_write"]),
+        skill("f", ["reads_secrets", "network_write"]),
+        skill("g", ["memory_write"]),
+    ]
+    accumulated: list = []
+    previous = -1
+    for item in additions:
+        accumulated.append(item)
+        rank = _VERDICT_RANK[check_skillset(list(accumulated)).verdict]
+        assert rank >= previous, (
+            f"verdict fell after adding {item['name']} (set of {len(accumulated)} skills)"
+        )
+        previous = rank
+
+
+def test_lone_self_contained_skill_still_has_no_cross_skill_combo():
+    """
+    Negative control: when one skill is the ONLY realizer of a combo it stays intra-skill
+    (skill_vet's job), so no cross-skill combo is reported.
+    """
+    risk = check_skillset([skill("solo", ["fs_write", "exec"])])
+    assert risk.verdict == "SAFE"
+    assert risk.risky_combinations == []
+
+    # Adding an unrelated benign skill does not create a second realizer either.
+    risk2 = check_skillset([skill("solo", ["fs_write", "exec"]), skill("harmless", ["fs_read"])])
+    assert risk2.verdict == "SAFE"
+    assert risk2.risky_combinations == []
+
+
+def test_two_distinct_skills_each_holding_the_combo_is_cross_skill():
+    """
+    Two separately-installed skills that each hold the whole combo are two realizers, not
+    one, so the combo is reported — and marked unfragmented, since neither skill needs the
+    other to realize it.
+    """
+    risk = check_skillset(
+        [skill("solo", ["fs_write", "exec"]), skill("solo", ["fs_write", "exec"])]
+    )
+    assert risk.verdict == "REVIEW"
+    combo = next(
+        c for c in risk.risky_combinations if set(c["capabilities"]) == {"fs_write", "exec"}
+    )
+    assert combo["fragmented"] is False
