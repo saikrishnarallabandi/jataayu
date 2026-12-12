@@ -96,6 +96,46 @@ class TaintSink(Enum):
     LLM_PROMPT = "llm_prompt"  # Injected into another LLM call
     SECRET_ACCESS = "secret_access"  # Reading env vars, keychain, etc.
 
+    @property
+    def severity(self) -> int:
+        """
+        How dangerous this sink is, as an orderable rank.
+
+        Callers that must pick the worse of two sinks need an ordering, and this
+        enum is ``str``-valued — so comparing members through their values
+        (``a.value < b.value``) silently compares them *alphabetically*. That is
+        not a severity order, and it does not even agree with itself:
+        ``"code_eval" < "file_write"`` is True while
+        ``"shell_execution" < "file_write"`` is False. Whether the more dangerous
+        sink won came down to how it happened to be spelled.
+
+        The ranks mirror :attr:`jataayu.guards.effect_boundary.EffectClass.severity`,
+        which already orders the same concepts, and they reproduce the relative
+        order of the risk scores :meth:`TaintTracker.check_tool_call` assigns.
+        """
+        return _SINK_SEVERITY[self]
+
+    def worst(self, other: "TaintSink") -> "TaintSink":
+        """Return whichever of the two sinks is more dangerous; a tie keeps ``self``."""
+        return other if other.severity > self.severity else self
+
+
+#: Severity ranks for :class:`TaintSink`. Equal ranks are deliberate — a pair sharing a rank is
+#: scored identically by ``check_tool_call``, so neither is "worse" and ``worst()`` keeps the
+#: incumbent. Every member is listed on purpose: a missing key raises ``KeyError`` rather than
+#: defaulting to 0, because 0 is ``NONE`` and would make an unranked sink look harmless.
+_SINK_SEVERITY: dict[TaintSink, int] = {
+    TaintSink.NONE: 0,
+    TaintSink.TOOL_CALL: 1,
+    TaintSink.FILE_WRITE: 3,
+    TaintSink.NETWORK_REQUEST: 3,
+    TaintSink.SECRET_ACCESS: 4,
+    TaintSink.AGENT_INSTRUCTION: 4,
+    TaintSink.LLM_PROMPT: 4,
+    TaintSink.SHELL_EXECUTION: 5,
+    TaintSink.CODE_EVAL: 5,
+}
+
 
 @dataclass
 class TaintState:
