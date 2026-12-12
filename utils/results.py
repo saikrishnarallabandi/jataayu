@@ -383,6 +383,14 @@ def readme_cited_artifacts(readme: Path | None = None) -> set[str]:
     if not readme.exists():
         return set()
     text = readme.read_text(encoding="utf-8")
+    # Exclude the generated leaderboard block: it lists every tracked artifact including
+    # unattributed legacy rows whose numbers are withheld, not hand-cited README figures.
+    text = re.sub(
+        r"<!-- LEADERBOARD:START -->.*?<!-- LEADERBOARD:END -->",
+        "",
+        text,
+        flags=re.DOTALL,
+    )
     return {m.group(1) for pat in _CITATION_PATTERNS for m in pat.finditer(text)}
 
 

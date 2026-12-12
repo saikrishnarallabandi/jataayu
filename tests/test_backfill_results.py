@@ -182,7 +182,7 @@ def test_a_backfilled_row_reads_as_unattributed_through_the_spine(repo):
     row = B.row_for(Path("benchmarks/results/effect_boundary_v1.json"), repo)
     state, reason = R.status(row, repo)
     assert state == R.UNATTRIBUTED
-    assert "no steps" in reason
+    assert "predates the spine" in reason
 
 
 def test_a_row_carries_the_required_fields_so_append_accepts_it(repo, tmp_path):
