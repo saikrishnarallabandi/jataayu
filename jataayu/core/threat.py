@@ -124,6 +124,10 @@ class TaintState:
     #               flow; high confidence, robust to over/under-blocking).
     #   "session" — a taint is active in the session and the sink is dangerous, but the specific
     #               value was not matched (coarse, presence-based — legacy behavior).
+    #   "retired" — the taint is in scope but capacity pressure released its content, so a value
+    #               match can no longer be proven either way. Scored as tainted deliberately: an
+    #               unprovable flow from an untrusted source must fail closed, because the
+    #               alternative is reporting clean on a flow we merely stopped tracking.
     #   "none"    — no taint.
     match: str = "none"
 

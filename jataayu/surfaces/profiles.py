@@ -146,6 +146,15 @@ SURFACE_PROFILES: dict[str, dict] = {
     # at runtime: tool outputs and persistent memory. These are inbound channels
     # the agent consumes, so they get low trust and strict inbound scanning.
     # -----------------------------------------------------------------------
+    "mcp-tool-call": {
+        "trust_level": "low",
+        "description": "Parameters of a tool / MCP call, before the call is dispatched",
+        "inbound_strict": True,
+        "outbound_strict": False,
+        "risk_multiplier": 1.15,
+        "watch_for": ["prompt_injection", "command_injection", "encoding_obfuscation"],
+        "notes": "The gateway's own default call-side surface (JataayuMCPGateway surface=). This is where the sink actually fires, so it is graded no softer than the tool-return it pairs with.",
+    },
     "tool-return": {
         "trust_level": "low",
         "description": "Value returned by a tool / MCP server, before the agent consumes it",

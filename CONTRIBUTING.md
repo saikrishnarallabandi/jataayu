@@ -12,6 +12,40 @@ python examples/quickstart.py   # the README's Quick Start, executable and self-
 
 All four run in CI on Python 3.10 / 3.11 / 3.12.
 
+### Verifying in a git worktree
+
+`pip install -e` records an editable finder that hard-codes the checkout it was run from. If you
+reproduce something in a `git worktree` (the right way to answer "is this mine, or was `main`
+already broken?"), that finder can resolve `jataayu.*` back to the *original* checkout — whatever
+branch it happens to be sitting on — instead of the tree you are testing.
+
+Plain `python` and `pytest` are fine: the current directory takes precedence. **`python -I` is
+not.** `-I` implies `-P`/`-E`, which removes the script directory and the current directory from
+`sys.path`, leaving the editable install to win:
+
+| run from a worktree | `jataayu.guards.inbound` resolves to |
+|---|---|
+| `python -c` / `pytest` | the worktree |
+| `python -I -c` | the checkout `pip install -e` was run from |
+
+The failure is silent, and it is not uniform across the tree. Only installed packages are
+redirected; a top-level directory that is *not* one (`utils/`, `benchmarks/`) is not on the path at
+all under `-I` and fails to import outright. So a probe that touches both either dies on the
+unpackaged import or — once a `sys.path` entry is added by hand to get past that — reads `utils/`
+from the worktree while everything importing `jataayu.*` silently comes from the other checkout.
+That result looks coherent and describes no single commit.
+
+So assert the path before trusting a probe:
+
+```python
+import jataayu.guards.inbound as m
+assert m.__file__.startswith(WORKTREE), m.__file__
+```
+
+If you want isolation from `$PYTHONPATH` and user site-packages without losing the worktree, use
+`python -E -s` rather than `python -I`. To test a worktree under `-I`, reinstall into it or set
+`PYTHONPATH` explicitly.
+
 ## Where things live
 
 | Path | What |

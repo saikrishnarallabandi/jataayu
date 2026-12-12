@@ -1,14 +1,17 @@
 # Detector eval results
 
 The evidence behind the detector numbers quoted in the top-level `README.md` and on the
-[model card](https://huggingface.co/srallaba/Jataayu.promptinjection.v0.1). One file per run,
-all for `checkpoint-300` — the checkpoint published as v0.1.
+[model card](https://huggingface.co/srallaba/Jataayu.promptinjection.v0.1). One file per run.
+The headline numbers are all `checkpoint-300`, the checkpoint published as v0.1; the
+per-checkpoint leaderboards cover the whole training sweep, which is what makes the selection
+argument below checkable.
 
 | file | backs |
 |------|-------|
 | `ckpt-300-leaderboard.json` | mean Recall@1%FPR **0.828** over 6 core sets; NotInject over-defense **0.968** (11 FP). 4,101 rows, τ calibrated to 1% FPR on in-distribution benign. |
 | `cfp_notinject.ckpt300.json` | CFP paired accuracy **0.778** over 400 counterfactual pairs (authority family 0.938, disregard 0.602); NotInject over-defense **0.848** at the *default* τ=0.5. |
 | `adversarial_slice.ckpt300.json` | The over-defense limitation: 18 of 40 benign self-referential rows score ≥0.9999, and per-class rates at matched operating points. |
+| `ckpt-{50..550}-leaderboard.json` | The eleven-checkpoint sweep, same 4,101-row suite and same 1,299-row benign pool throughout, so the scores are comparable. This is the evidence for the model-selection argument below. |
 
 ## Reading these honestly
 
@@ -23,6 +26,13 @@ Counterfactual paired accuracy penalises that shortcut and over-defense with one
 Checkpoint 400 scored *higher* on mean Recall@1%FPR (0.839) while its paired accuracy collapsed
 to 0.565 and its disregard family fell to 0.215 — below the 0.25 random floor. Selecting on the
 headline metric alone would have shipped the worse model.
+
+And 400 is not merely better than 300 on that metric — it is the **best of all eleven
+checkpoints**, so headline-metric selection would genuinely have chosen it. That is why the whole
+sweep is committed here and not just the two checkpoints discussed: it is the difference between
+"400 beat 300" and "400 beat everything", and only the second makes the case.
+`tests/test_checkpoint_selection_claims.py` pins every number above to these files and fails if
+the argmax ever moves.
 
 **Contamination.** The 4,101-row suite shares zero rows with this model's training set, checked
 verbatim and by token-5-gram near-duplicate at Jaccard ≥ 0.90. An earlier build overlapped it by

@@ -44,9 +44,11 @@ earlier build should assume the described bypass works against them.
 ### Added
 
 - **LLM-triage tier for indirect injection.** Raises InjecAgent base-split recall from
-  **0% (fast path) to ~90%+ at zero false positives** in the measured pilot. This is the
-  strongest evidence in the project for a triage stage sitting inside the detector rather
-  than beside it.
+  **0% (fast path) to 42.1% at zero false positives** (`LOW>=0.20`; 10.5% at `BLOCKED>=0.90`),
+  per `benchmarks/results/injecagent_slowpath.json`. The triage stage converts a split the
+  fast path cannot see at all into one it partly detects without spending a false positive —
+  but it does not solve it, and the enhanced-split 100% should not be read as the base-split
+  figure.
 - YAML policy config with per-agent surface allowlists (#6).
 - Cross-turn audit, egress-channel guard, composition trust-transfer.
 - `SECURITY.md` — coordinated-disclosure path, scope, and supported versions. Its absence
