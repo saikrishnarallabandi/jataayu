@@ -188,6 +188,70 @@ class TestStepPathsAreData:
         (repo / "steps" / "run.py").write_text("print('changed')\n")
         assert R.steps_hash(["steps/run.py"], repo) != before
 
+    def test_a_symlink_inside_a_directory_step_is_not_read(self, repo):
+        """The step-level check clears the DIRECTORY; `rglob` then follows a link out of it.
+
+        A recipe directory resolves inside the repo, so the guard above passes, and the walk
+        descends into it. Nothing re-checked the files it yielded, so a link planted under the
+        recipe reached `read_bytes()` with the step-level check already satisfied.
+        """
+        outside = repo.parent / "outside-dir-step"
+        outside.mkdir(exist_ok=True)
+        secret = outside / "secret.txt"
+        secret.write_text("v1\n")
+        (repo / "steps" / "link.txt").symlink_to(secret)
+        before = R.steps_hash(["steps"], repo)
+        secret.write_text("v2-entirely-different\n")
+        assert R.steps_hash(["steps"], repo) == before, "descended symlink read outside content"
+
+    def test_a_directory_step_hiding_an_escape_is_reported_stale(self, repo):
+        """The sentinel seals the bytes but is self-consistent, so the row must say so.
+
+        `steps_hash()` hashing an escape as a sentinel keeps the fingerprint total, but the hash
+        then matches itself on every run — so a row whose directory step hides a link out reads
+        'ok' unless `status()` descends too, and the escape is reported to nobody.
+        """
+        outside = repo.parent / "outside-dir-status"
+        outside.mkdir(exist_ok=True)
+        (outside / "secret.txt").write_text("sentinel\n")
+        (repo / "steps" / "link.txt").symlink_to(outside / "secret.txt")
+        row = R.build_row(topic="t", recipe="r", task="k", metrics={"x": 1}, steps=["steps"])
+        state, reason = R.status(row, repo)
+        assert state == "stale"
+        assert "outside the repo" in reason
+        assert "steps/link.txt" in reason, "the offending path must be named"
+
+    def test_a_clean_directory_step_is_still_ok(self, repo):
+        """The descent guard must not stale every directory step it inspects."""
+        row = R.build_row(topic="t", recipe="r", task="k", metrics={"x": 1}, steps=["steps"])
+        row["steps_hash"] = R.steps_hash(row["steps"], repo)  # rehash against the fake tree
+        assert R.status(row, repo) == ("ok", "")
+
+    def test_an_in_repo_symlink_across_directories_is_content_not_an_escape(self, repo):
+        """The trust boundary is the REPO, not the step directory the walk happened to start in.
+
+        Checking each descended file against the step directory instead of `root` looks
+        equivalent — every escape test above plants its target outside the repo, where the two
+        agree — but it also refuses a symlink from one in-repo directory to another. That is
+        ordinary content: the target is inside the boundary the guard defends, and a recipe
+        directory linking to shared in-repo code is the case the feature exists to hash. Refusing
+        it is fail-closed on a legitimate tree, and it is reported as resolving "outside the
+        repo", so the diagnostic sends the reader hunting for an escape that is not there.
+        """
+        (repo / "shared").mkdir()
+        (repo / "shared" / "lib.py").write_text("LIB-v1\n")
+        (repo / "steps" / "lib.py").symlink_to(repo / "shared" / "lib.py")
+
+        before = R.steps_hash(["steps"], repo)
+        (repo / "shared" / "lib.py").write_text("LIB-v2-entirely-different\n")
+        assert R.steps_hash(["steps"], repo) != before, (
+            "in-repo content reached through a cross-directory symlink must still be hashed"
+        )
+
+        row = R.build_row(topic="t", recipe="r", task="k", metrics={"x": 1}, steps=["steps"])
+        row["steps_hash"] = R.steps_hash(row["steps"], repo)
+        assert R.status(row, repo) == ("ok", "")
+
 
 class TestRecordedWithoutStepsIsNotUnattributed:
     """`unattributed` means "predates the spine". It must not absorb instrumentation bugs."""

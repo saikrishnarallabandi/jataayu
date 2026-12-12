@@ -124,6 +124,21 @@ def steps_hash(steps, root: Path | None = None) -> str:
         else:
             files = [p]
         for q in files:
+            # Re-check containment per descended file. `_contained()` above cleared the STEP
+            # path, but `rglob` walks into the directory and follows a symlink inside it, so a
+            # link to `/etc/passwd` planted under an otherwise-contained recipe directory would
+            # reach `read_bytes()` with the step-level check already satisfied. The escape also
+            # outruns the error path: `relative_to(root)` on the next line raises ValueError for
+            # an outside path, so the read crashes the gate that would have reported it.
+            #
+            # Checked against `root`, NOT against the step directory `p`. The repo is the trust
+            # boundary this guard defends; `p` is merely where the walk started. Keying on `p`
+            # would refuse a symlink from one in-repo directory to another — ordinary content,
+            # already inside the boundary — and report it as resolving "outside the repo": both
+            # fail-closed on a legitimate tree and a false diagnostic.
+            if _contained(q, root) is None:
+                h.update(ESCAPED)
+                continue
             h.update(str(q.relative_to(root)).encode())
             h.update(q.read_bytes() if q.is_file() else b"\0MISSING\0")
     return "sha256:" + h.hexdigest()
@@ -286,6 +301,22 @@ def status(row: dict, root: Path | None = None) -> tuple[str, str]:
         return "stale", "row claims provenance but recorded no steps; runner is not instrumented"
     root = (root or REPO_ROOT).resolve()
     escaped = [str(s) for s in row["steps"] if _contained(s, root) is None]
+    # A DIRECTORY step can hide an escape that the step path itself does not show: the directory
+    # resolves inside the repo, so the check above clears it, while a symlink inside it points
+    # out. `steps_hash()` seals such a file as a sentinel rather than reading it, but a sentinel
+    # is self-consistent — the hash matches itself on every run — so without this the row reads
+    # 'ok' and the escape is never reported to anyone. Containment is tested against `root`, for
+    # the same reason as in `steps_hash()`: an in-repo symlink across directories is content, not
+    # an escape, and must not be reported as one.
+    for s in row["steps"]:
+        p = _contained(s, root)
+        if p is None or not p.is_dir():
+            continue
+        escaped += [
+            str(Path(str(s)) / q.relative_to(p))
+            for q in sorted(p.rglob("*"))
+            if q.is_file() and not _is_generated(q, p) and _contained(q, root) is None
+        ]
     if escaped:
         return "stale", f"step path(s) resolve outside the repo: {', '.join(sorted(escaped))}"
     missing = [str(s) for s in row["steps"] if not (root / str(s)).exists()]
