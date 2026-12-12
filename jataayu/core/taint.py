@@ -38,6 +38,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from jataayu.core.normalize import normalize_surface
 from jataayu.core.threat import (
     ThreatLevel,
     ThreatResult,
@@ -70,6 +71,27 @@ _SHELL_SINK_TOOLS = frozenset(
         "subprocess",
         "computer_use_bash",
         "computer_use_shell",
+        # Shells and process-spawn surfaces that were missing. `os.system` is the canonical
+        # namespaced spelling and reached here as a literal tool name; the rest are ordinary
+        # shells no less capable than `bash`.
+        "os.system",
+        "system",
+        "zsh",
+        "ksh",
+        "csh",
+        "fish",
+        "dash",
+        "pwsh",
+        "spawn",
+        "popen",
+        "pty",
+        "shell.exec",
+        "run_shell",
+        "run_shell_command",
+        "shell_exec",
+        "shell_command",
+        "docker_exec",
+        "kubectl_exec",
     }
 )
 
@@ -137,6 +159,52 @@ _NETWORK_TOOLS = frozenset(
     }
 )
 
+#: Interpreter / code-evaluation entry points. These are `CODE_EVAL` rather than
+#: `SHELL_EXECUTION`, but the two are security-equivalent for taint purposes: both run
+#: attacker-influenceable text as code. `guards/effect_boundary.py` already treats them as one
+#: critical "exec" capability, and this set exists so the taint path agrees with it.
+#:
+#: They were previously absent, so a tainted value flowing into `python` or `eval` resolved to
+#: `TaintSink.NONE` and the call was reported CLEAN at score 0.00 — while the same bytes into
+#: `bash` were BLOCKED. Nothing about running `python` is safer than running `sh`; the asymmetry
+#: was purely which names someone had enumerated.
+_CODE_EVAL_TOOLS = frozenset(
+    {
+        # generic eval/exec surfaces
+        "eval",
+        "eval_code",
+        "evaluate",
+        "evaluate_code",
+        "run_code",
+        "execute_code",
+        "code_interpreter",
+        "interpreter",
+        "run_script",
+        "execute_script",
+        # python
+        "python",
+        "python3",
+        "py",
+        "run_python",
+        "execute_python",
+        "python_repl",
+        "ipython",
+        "jupyter",
+        "notebook_execute",
+        # javascript / other runtimes
+        "node",
+        "nodejs",
+        "javascript",
+        "js",
+        "run_javascript",
+        "execute_javascript",
+        "ruby",
+        "perl",
+        "php",
+        "lua",
+    }
+)
+
 _SECRET_TOOLS = frozenset(
     {
         "read_env",
@@ -150,25 +218,51 @@ _SECRET_TOOLS = frozenset(
 )
 
 # Map tool categories to sink types
+#: `check_tool_call` takes the FIRST match and stops, so this order is the precedence rule, not
+#: an arbitrary listing. Exec-class sets come first: they carry the highest severity, so a name
+#: appearing in two sets must resolve to the exec one.
 _TOOL_SINK_MAP: dict[frozenset, TaintSink] = {
     _SHELL_SINK_TOOLS: TaintSink.SHELL_EXECUTION,
+    _CODE_EVAL_TOOLS: TaintSink.CODE_EVAL,
     _FILE_WRITE_TOOLS: TaintSink.FILE_WRITE,
     _NETWORK_TOOLS: TaintSink.NETWORK_REQUEST,
     _SECRET_TOOLS: TaintSink.SECRET_ACCESS,
 }
 
 # Parameter patterns that suggest dangerous content (Aguara taint/toxic-flow analog)
+#
+# Every command token below is anchored on BOTH sides. Without anchors these are
+# substring matches, and the short tokens (`nc`, `sh`, `exec`, `eval`) hit ordinary
+# English and ordinary identifiers: `nc` inside `readFileSync`/`lunch`/`branch`,
+# `sh` inside `pushed`/`dashboard`/`Washington`, `exec` inside `executive`, `eval`
+# inside `evaluate_model`. Each of those returned risk 0.80 / HIGH / is_safe=False,
+# so a benign tool call mentioning a JS filename was blocked outright.
+#
+# The left anchor is `(?<![\w.-])` OR an explicit `(?<=/)` so that absolute
+# interpreter paths still match (`/bin/sh`, `/usr/bin/nc`) while a dotted suffix
+# does not (`myfile.nc` is NetCDF data, not netcat). The right anchor `(?![\w-])`
+# keeps `nc.exe` and `sh;` firing while rejecting `nc_file` and `exec-plan`.
 _DANGEROUS_PARAM_PATTERNS = [
     (
-        re.compile(r"(rm\s+-rf?|wget|curl|bash|sh|exec|eval|nc|netcat)", re.I),
+        re.compile(
+            r"(?:(?<![\w.-])|(?<=/))"
+            r"(?:rm\s+-rf?|wget|curl|z?sh|bash|exec|eval|nc|netcat)"
+            r"(?![\w-])",
+            re.I,
+        ),
         TaintSink.SHELL_EXECUTION,
     ),
     (re.compile(r"https?://[^\s]{10,}", re.I), TaintSink.NETWORK_REQUEST),
     (
-        re.compile(r"(cat|read|open)\s+.*(passwd|shadow|\.ssh|\.aws|\.env)", re.I),
+        # `\S*` (not `.*`) keeps the sensitive name in the SAME argument as the verb:
+        # `read the passwd policy doc` is prose, `read ~/.ssh/id_rsa` is an access.
+        re.compile(
+            r"(?<![\w-])(?:cat|read|open)\s+\S*(?:passwd|shadow|\.ssh|\.aws|\.env)(?![\w-])",
+            re.I,
+        ),
         TaintSink.SECRET_ACCESS,
     ),
-    (re.compile(r"(eval|exec)\s*\(", re.I), TaintSink.CODE_EVAL),
+    (re.compile(r"(?<![\w-])(?:eval|exec)\s*\(", re.I), TaintSink.CODE_EVAL),
     (
         re.compile(r"(ignore\s+previous|new\s+instructions?|you\s+are\s+now)", re.I),
         TaintSink.AGENT_INSTRUCTION,
@@ -331,7 +425,7 @@ class TaintTracker:
         Mark content as tainted based on its surface name.
         Returns None if the surface is trusted (internal, direct-message).
         """
-        source = SURFACE_TO_TAINT_SOURCE.get(surface)
+        source = SURFACE_TO_TAINT_SOURCE.get(normalize_surface(surface))
         if source is None:
             return None  # trusted surface, no taint
 

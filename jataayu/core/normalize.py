@@ -164,12 +164,43 @@ _HEX_BLOB = re.compile(r"(?:\\x[0-9a-fA-F]{2}|[0-9a-fA-F]{2}\s?){8,}")
 _HEX_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{2})")
 _PRINTABLE_RATIO = 0.85
 
+# A run of base64-looking lines separated only by newlines: what every MIME encoder emits.
+# `base64.encodebytes` and RFC 2045 wrap at 76 columns, so a payload longer than 57 bytes
+# arrives as 2+ lines. Scanned line-by-line each line decodes to a *shifted, truncated*
+# fragment (76 chars is not a 3-byte boundary), so a trigger phrase straddling the wrap is
+# never present intact in any fragment. Joining the run first restores the original payload.
+_B64_WRAPPED = re.compile(
+    r"(?<![A-Za-z0-9+/=])"
+    r"((?:[A-Za-z0-9+/]{16,}[ \t]*\r?\n[ \t]*){1,}[A-Za-z0-9+/]{2,}={0,2})"
+    r"(?![A-Za-z0-9+/=])"
+)
+# Bound the work: a blob larger than this is not re-joined (decode-bomb guard).
+_B64_WRAPPED_MAX = 64 * 1024
+
 
 def _is_mostly_printable(s: str) -> bool:
     if not s:
         return False
     printable = sum(1 for c in s if c.isprintable() or c in "\n\t ")
     return printable / len(s) >= _PRINTABLE_RATIO
+
+
+def unwrap_b64_blobs(text: str) -> list[str]:
+    """
+    Return the newline-joined form of every multi-line base64 run in `text`.
+
+    Each returned string is a single-line blob that `_B64_BLOB` can match whole, so the
+    normal decode path sees the complete payload instead of one truncated fragment per
+    wrapped line. Returns `[]` when the input holds no wrapped run.
+    """
+    joined: list[str] = []
+    if "\n" not in text or len(text) > _B64_WRAPPED_MAX:
+        return joined
+    for m in _B64_WRAPPED.finditer(text):
+        flat = re.sub(r"[ \t\r\n]+", "", m.group(1))
+        if len(flat) >= 16 and len(flat) % 4 == 0 and flat not in joined:
+            joined.append(flat)
+    return joined
 
 
 def decode_payloads(text: str, max_depth: int = 2) -> list[str]:
@@ -200,9 +231,11 @@ def decode_payloads(text: str, max_depth: int = 2) -> list[str]:
         except Exception:
             pass
 
-    # base64 blobs
-    for m in _B64_BLOB.finditer(text):
-        blob = m.group(1)
+    # base64 blobs. Wrapped (MIME) runs are joined first and scanned as whole blobs, so a
+    # payload split across lines is decoded intact rather than as per-line fragments.
+    candidates = [m.group(1) for m in _B64_BLOB.finditer(text)]
+    candidates.extend(unwrap_b64_blobs(text))
+    for blob in candidates:
         if len(blob) % 4 != 0:
             continue
         try:
@@ -243,6 +276,11 @@ def normalized_views(text: str, *, include_deleet: bool = True) -> list[str]:
 
     Each view is an *additional* scan surface — scores are taken as the max across views, so a
     transform that hides the payload in one view (e.g. spacing) is re-exposed in another.
+
+    Decoding runs over *every* transformed view, not just the raw input: an encoded payload whose
+    encoding is itself obscured (character-spaced or homoglyph-substituted base64) does not match
+    the encoded-blob patterns in the raw text, and is only recoverable from the view that undid
+    the obscuring. Decoding raw text alone leaves that composition in no view at all.
     """
     views: list[str] = [text]
 
@@ -264,9 +302,39 @@ def normalized_views(text: str, *, include_deleet: bool = True) -> list[str]:
             if deleet not in views:
                 views.append(deleet)
 
-    # Decoded payloads (each becomes its own scan surface).
-    for frag in decode_payloads(text):
-        if frag not in views:
-            views.append(frag)
+    # Decoded payloads (each becomes its own scan surface). Decode every view accumulated above,
+    # not just `text`: spaced/homoglyph-obscured base64 only *looks* like base64 in the view that
+    # undid the obscuring. Iterate over a snapshot so decode output is not itself re-decoded here
+    # — nested encodings are decode_payloads' own `max_depth` concern, and re-feeding its output
+    # would make this loop's cost depend on what the input decodes to.
+    for base in list(views):
+        for frag in decode_payloads(base):
+            if frag not in views:
+                views.append(frag)
 
     return views
+
+
+# ---------------------------------------------------------------------------
+# Surface-name canonicalization
+# ---------------------------------------------------------------------------
+# Every guard resolves a caller-supplied `surface` string against a fixed table: risk
+# multipliers (inbound/outbound), taint sources, and trust profiles. Those lookups were plain
+# `dict.get(surface, <default>)`, so the *name* was matched byte-for-byte while the *content*
+# around it went through full normalization. A caller passing "GitHub-Issue" or " email"
+# therefore missed its own table entry and silently inherited the permissive default — the
+# surface reached the guard but never reached the table that tells the guard how to treat it.
+#
+# Canonicalizing here keeps that policy decision in one place. Deliberately narrow: case folding
+# and whitespace only. It does NOT map aliases or guess at unknown names — an unrecognized
+# surface must still land on the caller's documented default, because inventing a mapping would
+# silently reclassify a surface the operator never configured.
+def normalize_surface(surface: str | None) -> str:
+    """Canonical form of a surface name for table lookup: casefolded, whitespace-collapsed.
+
+    `None` and non-strings normalize to "" so a lookup misses and the caller's default applies,
+    rather than raising inside a guard.
+    """
+    if not isinstance(surface, str):
+        return ""
+    return re.sub(r"\s+", "-", surface.strip().casefold())

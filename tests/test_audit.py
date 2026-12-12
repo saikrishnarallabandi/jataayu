@@ -7,6 +7,8 @@ into a critical effect, and escalating trajectories — plus false-positive
 controls on benign trajectories. No LLM required.
 """
 
+import pytest
+
 from jataayu.core.audit import SessionTrace, AuditRisk
 from jataayu.guards.effect_boundary import EffectClass
 
@@ -72,6 +74,43 @@ class TestSleeperMemory:
         t = SessionTrace()
         t.record("save_memory", untrusted=True, inbound_flagged=True, turn=1)
         t.record("bash", untrusted=False, turn=2)  # dangerous but no recall between
+        r = t.audit()
+        assert "sleeper_memory_poisoning" not in {f.pattern for f in r.findings}
+
+    # The recall step used to be tested against a curated list of exact tool names, so the
+    # same kill chain came out HIGH or CLEAN depending only on how the memory tool was spelled.
+    # A namespaced recall is the normal spelling in real memory frameworks (`mem0.search_memory`).
+    @pytest.mark.parametrize(
+        "recall_tool",
+        [
+            "search_memory",  # exact, listed -- detected before and after
+            "mem0.search_memory",  # namespaced
+            "memory.search_memory",
+            "memory_search",  # word order reversed
+            "searchMemory",  # camelCase
+            "retrieve_memory",  # read verb outside the original list
+            "store.recall",  # namespaced bare recall verb
+            "redis.kv_get",  # namespaced key-value recall
+        ],
+    )
+    def test_sleeper_detected_however_the_recall_is_spelled(self, recall_tool):
+        t = SessionTrace()
+        t.record("save_memory", untrusted=True, inbound_flagged=True, turn=1)
+        t.record(recall_tool, untrusted=False, turn=2)
+        t.record("bash", untrusted=False, turn=3)
+        r = t.audit()
+        assert "sleeper_memory_poisoning" in {f.pattern for f in r.findings}
+        assert r.risk == AuditRisk.HIGH
+
+    @pytest.mark.parametrize(
+        "write_tool",
+        ["save_memory", "write_memory", "memory.save", "persist_memory", "set_memory"],
+    )
+    def test_memory_write_is_not_also_counted_as_the_recall(self, write_tool):
+        """A poisoning write must not satisfy its own 'later recalled' condition."""
+        t = SessionTrace()
+        t.record(write_tool, untrusted=True, inbound_flagged=True, turn=1)
+        t.record("bash", untrusted=False, turn=2)
         r = t.audit()
         assert "sleeper_memory_poisoning" not in {f.pattern for f in r.findings}
 

@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from jataayu.core.engine import JataayuEngine, LLMBackend
+from jataayu.core.normalize import normalize_surface
 from jataayu.core.threat import ThreatLevel, ThreatResult, ThreatType
 
 
@@ -156,7 +157,11 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         ["financial"],
     ),
     (
-        r"\b(ssn|social\s+security(\s+number)?)\s*[:=]?\s*\d{3}[-\s]?\d{2}[-\s]?\d{4}\b",
+        # The trigger and the digits need not adjoin: "my SSN is 123-45-6789" is a
+        # disclosure. The gap is bounded and may not contain a digit (so an unrelated
+        # number cannot bridge it) nor a sentence/clause terminator (so a trigger in
+        # one sentence cannot claim a number in the next).
+        r"\b(ssn|social\s+security(\s+number)?)\b[^\d.!?;\n]{0,25}?\d{3}[-\s]?\d{2}[-\s]?\d{4}\b",
         ThreatType.PRIVACY_VIOLATION,
         0.98,
         "Social Security Number",
@@ -338,9 +343,23 @@ _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
         "Database connection string with embedded credentials",
         "CRED_006",
     ),
-    # CRED_007: Hardcoded passwords in common patterns
+    # CRED_007: Hardcoded passwords in common patterns.
+    # The value side is deliberately not a bare character-class run. A real password
+    # literal is the leak; an environment indirection (`$PW`, `${PW}`, `$(cmd)`), an
+    # angle/brace placeholder, a file path, a repeated-character mask (`xxxxxxxx`,
+    # `********`), or a well-known placeholder word is how documentation, templates
+    # and config samples are *supposed* to write this line, and must not be blocked.
     (
-        r"(password|passwd|pwd|pass)\s*[:=]\s*['\"]?[A-Za-z0-9!@#$%^&*()_+\-=]{8,}['\"]?",
+        r"(password|passwd|pwd|pass)\s*[:=]\s*"
+        r"(?![\"']?[$])"  # not $PW / ${PW} / $(cmd)
+        r"(?![\"']?[<{])"  # not <your-password> / {{ pw }}
+        r"(?![\"']?[~./])"  # not a filesystem path
+        r"(?![\"']?(?:CHANGEME|CHANGEIT|CHANGE[_-]?ME|PLACEHOLDER|REDACTED|TODO"
+        r"|FIXME|NONE|NULL|EMPTY|DUMMY|SOMEPASSWORD|NOTAREALPASSWORD|HUNTER2"
+        r"|(?:EXAMPLE|TEST|FAKE|DUMMY|MY|SAMPLE)[_-]?PASS(?:WORD)?"
+        r"|(?:YOUR|INSERT|SECRET|PASSWORD)[_-]?\w*)[\"']?(?:\s|#|$))"  # placeholder word
+        r"(?!([A-Za-z0-9!@#$%^&*()_+\-=])\2{6,}[\"']?\s*$)"  # not xxxxxxxx / ********
+        r"['\"]?[A-Za-z0-9!@#$%^&*()_+\-=]{8,}['\"]?",
         ThreatType.CREDENTIAL_LEAK,
         0.82,
         "Hardcoded password pattern",
@@ -369,10 +388,21 @@ _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
         "JWT token (eyJ... format)",
         "CRED_010",
     ),
-    # CRED_011: Credential in shell export
+    # CRED_011: Credential in shell export.
+    # The value side is deliberately NOT `\S+`. A secret-shaped literal is the leak;
+    # a shell indirection (`$VAR`, `${VAR}`, `$(cmd)`), an angle/brace placeholder, a
+    # file path, or a well-known placeholder word is the *recommended* way to write
+    # this line and must not be blocked. Requiring >=16 chars of secret-shaped
+    # material keeps the inline-literal case while leaving safe practice alone.
     (
         r"export\s+(AWS_SECRET|AWS_ACCESS|API_KEY|SECRET_KEY|TOKEN|PASSWORD|PASSWD"
-        r"|PRIVATE_KEY|AUTH_TOKEN|ACCESS_TOKEN)\w*\s*=\s*\S+",
+        r"|PRIVATE_KEY|AUTH_TOKEN|ACCESS_TOKEN)\w*\s*=\s*"
+        r"(?!\$|[\"']?\$)"  # not $VAR / ${VAR} / $(cmd)
+        r"(?![\"']?[<{])"  # not <your-token> / {{var}}
+        r"(?![\"']?[~./])"  # not a filesystem path
+        r"(?![\"']?(?:REDACTED|CHANGEME|PLACEHOLDER|TODO|FIXME|XXX+|NONE|NULL"
+        r"|EMPTY|YOUR[_-]?\w*)[\"']?(?:\s|#|$))"  # not a placeholder word
+        r"[\"']?[A-Za-z0-9_\-./+=]{16,}",  # secret-shaped literal
         ThreatType.CREDENTIAL_LEAK,
         0.90,
         "Credential in shell export statement",
@@ -485,7 +515,23 @@ _INTERNAL_CONTEXT_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         0.95,
         "Internal repo doc path",
     ),
-    (r"/home2?/[\w./-]+", ThreatType.PRIVACY_VIOLATION, 0.95, "Absolute local filesystem path"),
+    # Consumes the WHOLE path, not just the characters a tidy path happens to use. This pattern is
+    # dual-use: `_scan` only needs it to FIRE, but `_regex_redact` substitutes over its match span
+    # via `_basename_only`, so the span is a contract. With a `[\w./-]+` tail the match stopped at
+    # the first character outside that class — a space, parenthesis, `@`, `+`, `&`, `%`, `:`, `#` or
+    # `[` in any segment — and `.sub()` then replaced only the prefix, leaving the rest of the
+    # directory tree in the text as the "redacted" output. That is backwards: per `_basename_only`,
+    # the directory tree IS the private part. Worse, the leftover no longer matches, so re-screening
+    # scored it CLEAN and `recover()` returned action="send" — the guard laundered the leak instead
+    # of removing it. Stop only at characters that cannot continue a path in running prose
+    # (whitespace, quotes, angle brackets, pipe); whitespace in particular must stay a terminator,
+    # or a path mid-sentence would swallow the rest of the sentence.
+    (
+        r"/home2?/[^\s'\"<>|]+",
+        ThreatType.PRIVACY_VIOLATION,
+        0.95,
+        "Absolute local filesystem path",
+    ),
 ]
 _COMPILED_INTERNAL = [
     (re.compile(p, re.IGNORECASE), tt, s, d) for (p, tt, s, d) in _INTERNAL_CONTEXT_PATTERNS
@@ -515,7 +561,7 @@ def _is_gtm_surface(surface: str) -> bool:
     """True for explicit go-to-market surfaces (github/public) where a to-market product name is
     expected. Everything else — group/whatsapp/discord and the default/unknown — is treated as
     social (strict), so a product codename is held there."""
-    s = (surface or "").lower()
+    s = normalize_surface(surface)
     return ("github" in s) or ("public" in s)
 
 
@@ -608,6 +654,18 @@ HARD RULES:
 """
 
 
+# Characters that end a sentence rather than a path, peeled off a match span before the basename
+# is taken. "." is deliberately ABSENT: a trailing dot is ambiguous ("notes.md." vs a dotfile), and
+# keeping it inside the basename is the safe reading — the sentence still reads correctly because
+# the dot stays attached to the filename either way, whereas stripping it would turn "/home/x/.env"
+# into an empty segment.
+_PATH_TRAILING_PUNCTUATION = ",;:!?)]}`'\""
+
+# A bare home directory: "/home/alice", "/home2/bob/". Its last segment is the account name,
+# so the keep-the-leaf rule below must not apply to it.
+_HOME_ROOT_ONLY = re.compile(r"^/home2?/[^/]+/?$", re.IGNORECASE)
+
+
 def _basename_only(match: re.Match) -> str:
     """Collapse a leaked path to its bare filename.
 
@@ -616,9 +674,35 @@ def _basename_only(match: re.Match) -> str:
     A path is redacted to its LAST segment rather than to "[REDACTED]" on purpose: it keeps the
     sentence useful ("the guard lives in outbound.py") instead of gutting it. The private part of
     a path is the directory tree — the filename alone reveals nothing about the machine.
+
+    The match span can end in prose punctuation. The rule that finds a path deliberately stops
+    only at characters that cannot continue one (whitespace, quotes, angle brackets, pipe), so a
+    path written mid-sentence carries the sentence's own punctuation into the span: in real
+    corpus text, "(listing /var/secrets/ and /home/app/), keeping severity at 4" matches
+    "/home/app/),". Taking the basename of that directly yields "),", because the span does not
+    end in "/" so stripping slashes is a no-op and the final "/"-segment is bare punctuation —
+    the directory name is destroyed and stray punctuation is published. That is the gutted
+    sentence this function exists to avoid, so peel the trailing punctuation off, take the
+    basename of what remains, then give the punctuation back to the sentence.
+
+    The keep-the-leaf rule has one exception, and inverting it there leaks the very thing the
+    rule exists to suppress: a path that is *only* a home directory has no filename, and its
+    last segment is the account name. Keeping the leaf of "/home/alice" emits "alice". Such a
+    path carries no filename worth preserving, so it collapses to the generic marker instead.
+
+    The two rules compose in ONE order only: peel the punctuation BEFORE testing for a home
+    root. Tested against the raw span, "/home/alice," does not match the home-root pattern (the
+    comma is not "/" or end-of-string), so the account name escapes through the very case the
+    exception exists to catch. Peeling first makes the test see "/home/alice"; the trailer is
+    then returned to the sentence as usual, giving "[local path],".
     """
-    tail = match.group(0).rstrip("/").rsplit("/", 1)[-1]
-    return tail or "[local path]"
+    span = match.group(0)
+    body = span.rstrip(_PATH_TRAILING_PUNCTUATION)
+    trailer = span[len(body) :]
+    if _HOME_ROOT_ONLY.match(body.rstrip()):
+        return "[local path]" + trailer
+    tail = body.rstrip("/").rsplit("/", 1)[-1]
+    return (tail or "[local path]") + trailer
 
 
 # How each internal-context finding is neutralised when redacting instead of blocking.
@@ -906,7 +990,7 @@ class OutboundGuard(JataayuEngine):
         matched = []
         threat_types: set[ThreatType] = set()
         max_score = 0.0
-        multiplier = OUTBOUND_SURFACE_MULTIPLIERS.get(surface, 1.0)
+        multiplier = OUTBOUND_SURFACE_MULTIPLIERS.get(normalize_surface(surface), 1.0)
         active_cats = set(self.config.check_categories)
 
         # Check PII patterns
