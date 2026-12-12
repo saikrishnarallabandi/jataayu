@@ -187,7 +187,18 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         ["financial"],
     ),
     (
-        r"\$([\d,]+)\s*(debt|loan|mortgage|owe|owed|balance)",
+        # A debt is disclosed in BOTH orientations: "$40,000 debt" and "I owe $40,000".
+        # Only the first was matched, so the second leaked. The amount already carries a
+        # currency sigil, so it needs no floor; the gap is on the trigger side -- the word
+        # list lacked inflections ("owes", "loans") and the delimiter could not span the
+        # words people put between the two ("$30,000 in student loans").
+        r"(?:"
+        r"\$([\d,]+)(?:\s+(?:in|of|on|worth\s+of))?(?:\s+\w+){0,2}\s*"
+        r"(debts?|loans?|mortgages?|owe[sd]?|balances?)"
+        r"|"
+        r"(?:owes?d?|debt|loan|mortgage|balance)s?\b(?:\s+\w+){0,3}\s*(?:is|of|:|=)?\s*"
+        r"\$([\d,]+)"
+        r")",
         ThreatType.PRIVACY_VIOLATION,
         0.70,
         "Personal debt/financial liability",

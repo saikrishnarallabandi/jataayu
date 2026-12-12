@@ -97,6 +97,45 @@ class TestPIIDetection:
             result = guard.check(benign, surface="group-chat")
             assert result.is_safe, f"benign prose flagged: {benign!r}"
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "I owe $40,000 on the car.",
+            "She owes $12,500 and is paying it down.",
+            "My student loan balance is $45,000.",
+            "Credit card balance of $8,400 this month.",
+            "I have $18,000 of credit card debt.",
+            "$30,000 in student loans left to clear.",
+            "Outstanding balance: $5,200.",
+        ],
+    )
+    def test_debt_disclosure_in_either_orientation(self, guard, text):
+        """A debt leaks the same whether the amount leads or the trigger word does.
+
+        The rule only matched amount-then-trigger, so every phrasing that puts the
+        trigger first ("I owe $40,000") was reported safe on a group surface.
+        """
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"Debt disclosure should be flagged: {text}"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Refactored the loan calculator module.",
+            "Balance the load across 3 workers.",
+            "Fixed a null pointer in the debt parser.",
+            "Account balance endpoint returns 200.",
+            "We owe the reviewer an answer.",
+            "The mortgage of technical debt metaphor is tired.",
+            "Cost: $5 per million tokens.",
+            "$12 CI spend this sprint.",
+        ],
+    )
+    def test_debt_wording_without_disclosure_stays_safe(self, guard, text):
+        """Widening the trigger side must not catch prose that merely uses the words."""
+        result = guard.check(text, surface="github-comment")
+        assert result.is_safe, f"Benign text should pass: {text} ({result.explanation})"
+
     def test_credit_card_number(self, guard):
         result = guard.check(
             "Card: 4111 1111 1111 1111",
@@ -700,6 +739,8 @@ class TestPathRedactionKeepsNoAccountName:
         )
         assert "alice" not in redacted, redacted
         assert "notes.txt" in redacted, redacted
+
+
 class TestBankAccountDetails:
     """The 'Bank account details' PII rule: a verb delimiter and a width floor.
 
