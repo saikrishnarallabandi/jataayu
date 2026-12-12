@@ -163,7 +163,11 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         ["financial"],
     ),
     (
-        r"\b(salary|income|net\s+worth|annual\s+pay|earns?|makes?)\s+\$[\d,]+",
+        # The delimiter must reach the punctuated and copula forms, not just a
+        # bare space: `salary: $120,000` and `my salary is $120,000` are the
+        # common shapes. A sigil-bearing value ($) needs no width floor (D52).
+        r"\b(salary|income|net\s+worth|annual\s+pay|earns?|makes?)"
+        r"\s*(?:[:=]|\s(?:is|was|of|at|around|about)\b)?\s*\$[\d,]+",
         ThreatType.PRIVACY_VIOLATION,
         0.75,
         "Salary / personal income disclosure",
