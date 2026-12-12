@@ -186,12 +186,17 @@ def check_skillset(
     for combo, description in DANGEROUS_COMBOS:
         if not combo.issubset(aggregate):
             continue
-        # Skip combos already fully held by one skill — that's intra-skill (P0's job).
-        if any(combo.issubset(caps) for caps in per_skill.values()):
-            continue
         contributors = {
             cap: sorted(n for n, caps in per_skill.items() if cap in caps) for cap in sorted(combo)
         }
+        # Skip only when a single skill is the *only* thing realizing the combo — that is
+        # genuinely intra-skill (P0's job). Keying this skip on the combo alone also
+        # suppressed the real cross-skill realization among the *other* skills whenever any
+        # one skill happened to hold the whole combo, so adding a more dangerous skill
+        # LOWERED the verdict (issue #106).
+        realizers = {n for cap in combo for n in contributors[cap]}
+        if len(realizers) == 1:
+            continue
         risky_combinations.append(
             {
                 "capabilities": sorted(combo),
