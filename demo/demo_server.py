@@ -85,7 +85,11 @@ def main():
     a = ap.parse_args()
     Handler.sidecar = a.sidecar
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
-    print(f"[demo] serving injection demo on http://{a.host}:{a.port}/  -> sidecar {a.sidecar}")
+    # Report the port the socket actually BOUND, not the one requested: with
+    # --port 0 the kernel picks, so a.port is 0 and the URL printed is unusable.
+    # Same class of bug the MCP gateway and injectiond both hit.
+    bound_port = srv.server_address[1]
+    print(f"[demo] serving injection demo on http://{a.host}:{bound_port}/  -> sidecar {a.sidecar}")
     srv.serve_forever()
 
 
