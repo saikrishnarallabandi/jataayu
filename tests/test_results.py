@@ -8,6 +8,7 @@ instrumented.
 """
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -366,6 +367,29 @@ class TestTheLedgerCannotBeDestroyedByAnArtifactWrite:
         with pytest.raises(ValueError, match="same file"):
             R.assert_distinct_artifact(link, real)
 
+    def test_a_hard_link_to_the_ledger_is_still_the_ledger(self, tmp_path):
+        """The case `resolve()` could not see: one inode, two names, two resolved strings.
+
+        `Path.resolve()` collapses symlinks but not hard links, so the path comparison this
+        guard used to do let a hard-linked `--out` through and the artifact write truncated the
+        append-only ledger. Asserted on identity — `(st_dev, st_ino)` — the alias is caught.
+        """
+        real = tmp_path / "RESULTS.jsonl"
+        real.write_text('{"ok": 1}\n')
+        link = tmp_path / "alias.jsonl"
+        os.link(real, link)
+        # The precondition that makes this test non-trivial: the old check would have passed.
+        assert link.resolve() != real.resolve()
+        assert link.stat().st_ino == real.stat().st_ino
+        with pytest.raises(ValueError, match="same file"):
+            R.assert_distinct_artifact(link, real)
+
+    def test_an_artifact_that_does_not_exist_yet_is_allowed(self, tmp_path):
+        """The ordinary pre-write case: a path with no inode cannot alias the ledger."""
+        real = tmp_path / "RESULTS.jsonl"
+        real.write_text("")
+        R.assert_distinct_artifact(tmp_path / "not-written-yet.json", real)
+
     def test_a_relative_and_absolute_spelling_of_one_path_collide(self, tmp_path, monkeypatch):
         """`--out RESULTS.jsonl` from the repo root is the exact reported invocation."""
         real = tmp_path / "RESULTS.jsonl"
@@ -381,3 +405,231 @@ class TestTheLedgerCannotBeDestroyedByAnArtifactWrite:
         with pytest.raises(ValueError, match="same file"):
             R.assert_distinct_artifact(default, None)
         R.assert_distinct_artifact(tmp_path / "art.json", None)
+
+
+class TestArchiveArtifact:
+    """`archive_artifact` is what keeps a rerun from erasing the previous run's numbers."""
+
+    def test_the_copy_is_independent_of_the_original(self, tmp_path):
+        """A copy that tracked `--out` would preserve nothing -- that is the whole defect.
+
+        Overwriting `--out` is the normal case, not an edge case: it is what the default path
+        guarantees on the second run. So the archive is only worth anything if it holds its own
+        bytes afterwards.
+        """
+        art = tmp_path / "bench.json"
+        art.write_text(json.dumps({"repeat": 2}))
+        archive = R.archive_artifact(art, "recipe-task-20261206T000000Z-abcd1234")
+
+        art.write_text(json.dumps({"repeat": 3}))
+
+        assert json.loads(archive.read_text())["repeat"] == 2
+        assert json.loads(art.read_text())["repeat"] == 3
+
+    def test_the_archive_name_contains_the_run_id_and_keeps_the_suffix(self, tmp_path):
+        """Named for the run, next to the original, still a `.json` file to anything reading it."""
+        art = tmp_path / "bench.json"
+        art.write_text("{}")
+        run = "recipe-task-20261206T000000Z-abcd1234"
+        archive = R.archive_artifact(art, run)
+
+        assert archive.parent == art.parent
+        assert run in archive.name
+        assert archive.suffix == ".json"
+
+    def test_reusing_a_run_id_is_refused_rather_than_clobbered(self, tmp_path):
+        """Silently overwriting an archive would recreate the defect inside the fix.
+
+        A `run_id` carries a UUID suffix, so a collision means the caller invented one instead of
+        taking it from `build_row`. Failing loudly is the only outcome that cannot lose a run.
+        """
+        art = tmp_path / "bench.json"
+        art.write_text(json.dumps({"repeat": 2}))
+        run = "recipe-task-20261206T000000Z-abcd1234"
+        R.archive_artifact(art, run)
+
+        art.write_text(json.dumps({"repeat": 3}))
+        with pytest.raises(ValueError, match="not unique"):
+            R.archive_artifact(art, run)
+
+        archive = art.with_name(f"bench.{run}.json")
+        assert json.loads(archive.read_text())["repeat"] == 2, "the first run's copy was clobbered"
+
+
+class TestPublishedArtifactWarning:
+    """A run that invalidates a published figure must say so.
+
+    THE DEFECT THIS CLOSES. `cbbaf7b` re-ran the sink-overhead benchmark, rewrote
+    `benchmarks/results/sink_overhead.json` with slower numbers, and exited 0. The README kept
+    publishing the previous run's figures — every cell understated, p99 by up to 3.1x — and the
+    drift survived 140 days until an audit read the two side by side. The same failure mode had
+    already forced a second table to be withdrawn entirely.
+
+    The run is the only moment anyone is looking at both the artifact and the README, and it was
+    silent. These tests are about making it speak — and, just as load-bearing, about staying quiet
+    on the three shapes that are not the defect, since a warning that fires on every run is a
+    warning nobody reads.
+    """
+
+    @pytest.fixture
+    def published(self, tmp_path):
+        """A fake repo whose README cites one artifact and ignores another."""
+        (tmp_path / "benchmarks" / "results").mkdir(parents=True)
+        cited = tmp_path / "benchmarks" / "results" / "cited.json"
+        cited.write_text(json.dumps({"mean": 0.0104}))
+        uncited = tmp_path / "benchmarks" / "results" / "uncited.json"
+        uncited.write_text(json.dumps({"mean": 0.5}))
+        (tmp_path / "README.md").write_text(
+            "mean is **0.0104 ms** ([saved result](benchmarks/results/cited.json))\n"
+        )
+        return tmp_path, cited, uncited
+
+    def _warn(self, repo_root, artifact, content):
+        return R.warn_if_published_artifact_changed(
+            artifact, content, readme=repo_root / "README.md", root=repo_root
+        )
+
+    def test_changing_a_cited_artifact_warns(self, published):
+        """The historical defect, reproduced: new numbers under an unchanged README."""
+        root, cited, _ = published
+        warning = self._warn(root, cited, json.dumps({"mean": 0.0145}))
+        assert warning is not None, "a re-run that moved a published number said nothing"
+        assert "benchmarks/results/cited.json" in warning
+        assert "README" in warning
+
+    def test_identical_content_is_silent(self, published):
+        """A confirming re-run publishes nothing new, so it must not cry wolf."""
+        root, cited, _ = published
+        assert self._warn(root, cited, json.dumps({"mean": 0.0104})) is None
+
+    def test_uncited_artifact_is_silent(self, published):
+        """Most artifacts are not published. Warning on those trains the reader to ignore it."""
+        root, _, uncited = published
+        assert self._warn(root, uncited, json.dumps({"mean": 9.9})) is None
+
+    def test_first_run_is_silent(self, published):
+        """Nothing is invalidated by creating a file the README cannot yet be quoting."""
+        root, cited, _ = published
+        assert self._warn(root, cited.with_name("brand_new.json"), "{}") is None
+
+    def test_artifact_outside_the_repo_is_silent(self, published, tmp_path):
+        """`--out /tmp/x.json` cannot be what the README cites, and must not be guessed at."""
+        root, _, _ = published
+        outside = tmp_path / "elsewhere.json"
+        outside.write_text("{}")
+        assert self._warn(root, outside, '{"a": 1}') is None
+
+    def test_both_citation_forms_are_recognized(self, tmp_path):
+        """Neither form subsumes the other, and knowing only one is how the drift survived.
+
+        The latency table carries its producing command inline with `--out`; the sink-overhead
+        section links the saved file as prose and gives a command with no `--out` at all. The
+        existing README gate matched only the command form, which is precisely why the sink table
+        was structurally invisible to it.
+        """
+        (tmp_path / "README.md").write_text(
+            "run `python b.py --out benchmarks/results/from_cmd.json`\n"
+            "and see ([saved result](benchmarks/results/from_link.json))\n"
+        )
+        cited = R.readme_cited_artifacts(tmp_path / "README.md")
+        assert cited == {
+            "benchmarks/results/from_cmd.json",
+            "benchmarks/results/from_link.json",
+        }
+
+    def test_write_artifact_writes_even_when_it_warns(self, published, capsys):
+        """The measurement is the deliverable; the warning must not cost it.
+
+        A runner that failed here would punish the correct act of re-running a benchmark. The
+        bytes land, the warning goes to stderr, and the human decides.
+        """
+        root, cited, _ = published
+        new = json.dumps({"mean": 0.0145})
+        warning = R.write_artifact(
+            cited, new, readme=root / "README.md", root=root, stream=sys.stderr
+        )
+        assert warning is not None
+        assert json.loads(cited.read_text())["mean"] == 0.0145, "the measurement was lost"
+        assert "WARNING" in capsys.readouterr().err
+
+    def test_the_real_readme_cites_artifacts_that_exist(self):
+        """Against the REAL repo, not a fixture.
+
+        Every test above runs on a synthetic tree, so the extractor's logic could be flawless
+        while matching nothing in the actual README — a gate well covered and never fired. This
+        asserts the extraction works on the file it ships against, and that each path it claims
+        the README publishes is a real file. A citation pointing at nothing means either the
+        pattern drifted or the artifact was deleted out from under a published number.
+        """
+        cited = R.readme_cited_artifacts()
+        assert cited, "extracted no citations from the real README; the patterns match nothing"
+        missing = sorted(c for c in cited if not (R.REPO_ROOT / c).exists())
+        assert not missing, f"README cites artifact(s) that do not exist: {missing}"
+
+
+class TestRunnersAreWired:
+    """The gate's logic being correct is not evidence any runner calls it.
+
+    `write_artifact` shipped fully unit-tested while every runner but two still wrote its
+    artifact with a bare `Path(args.out).write_text(...)` — so re-running those runners moved a
+    published figure in silence, which is the entire defect the gate exists to catch. These tests
+    assert the wiring itself: a runner that produces a README-cited artifact must route its write
+    through the spine. They read source rather than execute, because several runners need a GPU,
+    a dataset download, or minutes of compute that do not belong in the unit suite.
+    """
+
+    #: Runner -> the README-cited artifact it produces, by `--out` default.
+    WIRED = {
+        "run_sink_overhead_bench.py": "sink_overhead.json",
+        "run_egress_bench.py": "egress_v1.json",
+        "run_effect_boundary_bench.py": "effect_boundary_v1.json",
+        "run_normalization_ablation.py": "normalization_ablation.json",
+        "run_outbound_privacy_bench.py": "outbound_privacy_v1.json",
+    }
+
+    def _source(self, runner: str) -> str:
+        path = R.REPO_ROOT / "benchmarks" / runner
+        assert path.exists(), f"{runner} has moved or been renamed; update this test"
+        return path.read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("runner", sorted(WIRED))
+    def test_runner_writes_through_the_spine(self, runner):
+        """The write goes through `write_artifact`, not a bare `write_text`."""
+        src = self._source(runner)
+        assert "write_artifact(" in src, (
+            f"{runner} produces a README-cited artifact but does not call write_artifact; "
+            "a re-run moves a published figure silently"
+        )
+        assert "Path(args.out).write_text" not in src, (
+            f"{runner} still writes its artifact directly, bypassing the published-figure check"
+        )
+
+    @pytest.mark.parametrize("runner,artifact", sorted(WIRED.items()))
+    def test_each_wired_runner_targets_a_cited_artifact(self, runner, artifact):
+        """Wiring an uncited runner adds noise, not coverage — so assert the citation is real.
+
+        This is the check the handoff called for before wiring any further runner: the warning is
+        only meaningful if the README actually publishes from the file being replaced.
+        """
+        src = self._source(runner)
+        assert artifact in src, f"{runner} no longer defaults --out to {artifact}"
+        cited = R.readme_cited_artifacts()
+        assert any(c.endswith(artifact) for c in cited), (
+            f"{artifact} is not cited by the real README, so wiring {runner} guards nothing"
+        )
+
+    def test_every_cited_benchmark_artifact_has_a_wired_producer(self):
+        """The set of guarded runners keeps pace with what the README publishes.
+
+        Without this, adding a new measured table to the README silently reopens the gap: the new
+        artifact is published, its runner writes directly, and nothing warns. Scoped to
+        `benchmarks/` because training-checkpoint artifacts are produced by a separate pipeline.
+        """
+        cited = {
+            Path(c).name for c in R.readme_cited_artifacts() if c.startswith("benchmarks/results/")
+        }
+        unguarded = sorted(cited - set(self.WIRED.values()))
+        assert not unguarded, (
+            "README publishes figures from benchmark artifact(s) whose runner is not wired to "
+            f"write_artifact: {unguarded}. Wire the producing runner, then add it to WIRED."
+        )

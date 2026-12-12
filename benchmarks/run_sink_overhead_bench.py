@@ -52,26 +52,45 @@ OUT_DIR.mkdir(exist_ok=True)
 #: test (`core/audit.py`), `bench_latency.py` computes every reported statistic, and the dataset
 #: supplies the actions. The dataset is listed as a path rather than hashed by `--dataset` so a
 #: non-default corpus is recorded as the step it actually was.
+#:
+#: `jataayu/core/taint.py` is here because `effect_boundary.py` imports the sink tables
+#: (`_SHELL_SINK_TOOLS`, `_FILE_WRITE_TOOLS`, `_NETWORK_TOOLS`, `_SECRET_TOOLS`) from it and
+#: `_classify` branches on all of them on the *timed* path. Omitting it was a missed-staleness
+#: defect, not a cosmetic gap: edit a sink table and the measured overhead changes while every
+#: recorded row still reads `ok`, because nothing in the hash covered the file that moved the
+#: number. A step list that omits a timed import cannot say "this number is stale".
 STEPS = (
     "benchmarks/run_sink_overhead_bench.py",
     "benchmarks/bench_latency.py",
     "jataayu/core/audit.py",
     "jataayu/guards/effect_boundary.py",
+    "jataayu/core/taint.py",
 )
 
 
 def repo_relative(path):
-    """`path` relative to the repo root when it is inside it, else unchanged.
+    """`path` relative to the repo root when it is inside it, else RESOLVED ABSOLUTE.
 
-    Both the committed artifact and the spine row record paths, and an absolute one leaks the
-    machine it ran on into a public repo while being useless to every other reader. Paths
-    outside the root (a dataset or `--out` elsewhere) are kept verbatim: that IS the honest
-    record of what ran, and inventing a relative form for it would be worse.
+    Both the committed artifact and the spine row record paths, and an inside path recorded
+    absolute leaks the machine it ran on into a public repo while being useless to every other
+    reader. A path outside the root (a dataset or `--out` elsewhere) cannot be made relative
+    honestly, so it is recorded as what it was -- but it must be recorded *unambiguously*.
+
+    Returning an outside path verbatim was wrong whenever it arrived relative to a cwd that is
+    not the repo root, which is the ordinary way to name a corpus living beside the caller.
+    `results.status()` resolves every step against the REPO ROOT (`_contained`), so a bare
+    relative name like `corpus.jsonl` was looked up as `<repo>/corpus.jsonl`: if a file of that
+    name happened to exist in the repo, the row read `ok` with its freshness hashed over THAT
+    file, which the run never opened. Reproduced with `--dataset README.md` from an outside
+    directory: editing the real corpus left the hash unchanged, editing the repo's `README.md`
+    moved it. Resolving makes the escape visible, so `status()` reports the row stale with
+    "resolve outside the repo" instead of inventing freshness from an unrelated file.
     """
+    resolved = Path(path).resolve()
     try:
-        return str(Path(path).resolve().relative_to(REPO_ROOT))
+        return str(resolved.relative_to(REPO_ROOT))
     except ValueError:
-        return str(path)
+        return str(resolved)
 
 
 def record_run(result, artifact, dataset, steps=STEPS, ledger=None):
@@ -96,17 +115,20 @@ def record_run(result, artifact, dataset, steps=STEPS, ledger=None):
     }
     metrics["n_calls_per_arm"] = next(iter(arms.values()), {}).get("n_calls")
     try:
-        return results.append(
-            results.build_row(
-                topic="overhead",
-                recipe="sink_overhead",
-                task="effect_boundary_preview",
-                metrics=metrics,
-                steps=[*steps, dataset],
-                artifact=repo_relative(artifact),
-            ),
-            path=ledger,
+        row = results.build_row(
+            topic="overhead",
+            recipe="sink_overhead",
+            task="effect_boundary_preview",
+            metrics=metrics,
+            steps=[*steps, dataset],
+            artifact=repo_relative(artifact),
         )
+        # Point the row at an immutable per-run copy, not at `--out`. `--out` is one fixed path
+        # by default, so the next default run overwrites it and this row would then open that
+        # later run's numbers while still reading `ok`. The archive is named for this row's
+        # run_id, so the binding cannot drift. `--out` remains the latest snapshot.
+        row["artifact"] = repo_relative(results.archive_artifact(artifact, row["run_id"]))
+        return results.append(row, path=ledger)
     except (OSError, ValueError) as exc:
         print(f"[sink-overhead] WARNING: results spine not updated ({exc})", file=sys.stderr)
         return None
@@ -218,7 +240,9 @@ def main():
         except ValueError as exc:
             ap.error(str(exc))
 
-    Path(args.out).write_text(json.dumps(result, indent=2))
+    # Warns when this run replaces an artifact the README publishes figures from. `cbbaf7b` did
+    # exactly that to THIS file and said nothing; the table stayed wrong until an audit caught it.
+    results.write_artifact(args.out, json.dumps(result, indent=2))
 
     row = None
     if not args.no_record:

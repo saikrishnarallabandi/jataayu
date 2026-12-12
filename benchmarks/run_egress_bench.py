@@ -78,17 +78,27 @@ STEPS = (
 
 
 def repo_relative(path):
-    """`path` relative to the repo root when it is inside it, else unchanged.
+    """`path` relative to the repo root when it is inside it, else RESOLVED ABSOLUTE.
 
-    Both the committed artifact and the spine row record paths, and an absolute one leaks the
-    machine it ran on into a public repo while being useless to every other reader. Paths
-    outside the root (a corpus or `--out` elsewhere) are kept verbatim: that IS the honest
-    record of what ran, and inventing a relative form for it would be worse.
+    Both the committed artifact and the spine row record paths, and an inside path recorded
+    absolute leaks the machine it ran on into a public repo while being useless to every other
+    reader. A path outside the root (a corpus or `--out` elsewhere) cannot be made relative
+    honestly, so it is recorded as what it was -- but it must be recorded *unambiguously*.
+
+    Returning an outside path verbatim was wrong whenever it arrived relative to a cwd that is
+    not the repo root, which is the ordinary way to name a corpus living beside the caller.
+    `results.status()` resolves every step against the REPO ROOT (`_contained`), so a bare
+    relative name like `corpus.jsonl` was looked up as `<repo>/corpus.jsonl`: if a file of that
+    name happened to exist in the repo, the row read `ok` with its freshness hashed over THAT
+    file, which the run never opened. Resolving makes the escape visible, so `status()` reports
+    the row stale with "resolve outside the repo" instead of inventing freshness from an
+    unrelated file.
     """
+    resolved = Path(path).resolve()
     try:
-        return str(Path(path).resolve().relative_to(REPO_ROOT.resolve()))
+        return str(resolved.relative_to(REPO_ROOT.resolve()))
     except ValueError:
-        return str(path)
+        return str(resolved)
 
 
 def record_run(result, artifact, corpus, steps=STEPS, ledger=None):
@@ -140,17 +150,19 @@ def record_run(result, artifact, corpus, steps=STEPS, ledger=None):
         if latency.get(k) is not None:
             metrics[f"latency_{k}_ms"] = latency[k]
     try:
-        return results.append(
-            results.build_row(
-                topic="egress",
-                recipe="egress_v1",
-                task="egress_channel_detection",
-                metrics=metrics,
-                steps=[*steps, corpus],
-                artifact=repo_relative(artifact),
-            ),
-            path=ledger,
+        row = results.build_row(
+            topic="egress",
+            recipe="egress_v1",
+            task="egress_channel_detection",
+            metrics=metrics,
+            steps=[*steps, corpus],
+            artifact=repo_relative(artifact),
         )
+        # Point the row at an immutable per-run copy, not at `--out`. See the identical call in
+        # run_sink_overhead_bench.py: `--out` is one fixed path by default, so the next default
+        # run overwrites it and this row would open that later run's numbers while reading `ok`.
+        row["artifact"] = repo_relative(results.archive_artifact(artifact, row["run_id"]))
+        return results.append(row, path=ledger)
     except (OSError, ValueError) as exc:
         print(f"[egress] WARNING: results spine not updated ({exc})", file=sys.stderr)
         return None
@@ -352,7 +364,9 @@ def main():
             # message and exit 2, not a traceback that reads like a crash in the benchmark.
             ap.error(str(exc))
 
-    Path(args.out).write_text(json.dumps(result, indent=2))
+    # Warns when this run replaces an artifact the README publishes figures from. The README's
+    # latency table quotes this benchmark's `--out` file, so a re-run moves a published number.
+    results.write_artifact(args.out, json.dumps(result, indent=2))
 
     row = None
     if not args.no_record:

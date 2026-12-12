@@ -36,6 +36,20 @@ runner = pytest.importorskip(
 )
 
 
+@pytest.fixture(autouse=True)
+def _artifact_exists_like_production(tmp_path):
+    """Create the artifact files these tests name, because `main()` always has.
+
+    `record_run` now archives the artifact to a run-ID-specific copy, so it reads the file. In
+    the real runner the artifact is written immediately before the call, so "the artifact exists"
+    is a property of every production invocation. Tests that passed a path to a file they never
+    wrote were exercising a shape `main()` cannot produce; without this, they would measure
+    `record_run`'s warn-and-degrade path instead of the recording behaviour they assert on.
+    """
+    for name in ("out.json", "sink_overhead.json", "egress_v1.json"):
+        (tmp_path / name).write_text("{}")
+
+
 @pytest.fixture
 def result_doc():
     """The shape `main()` builds: a confusion matrix, a per-channel split, and latency.
@@ -349,3 +363,76 @@ def test_the_two_runners_rows_are_comparable_in_one_ledger(tmp_path, result_doc)
     for row in rows:
         state, reason = R.status(row)
         assert state == "ok", f"{row['recipe']} row is not current: {reason}"
+
+
+def test_an_outside_corpus_named_relatively_does_not_borrow_a_repo_file(tmp_path, monkeypatch):
+    """Same defect as the sink runner carried: an outside corpus must not read as `ok`.
+
+    `repo_relative` returned an outside path verbatim, so a corpus named relative to the
+    caller's cwd was recorded as a bare name. `status()` resolves steps against the REPO ROOT,
+    so a name that also exists in the repo pinned the row's freshness to that unrelated file.
+    Both runners define their own copy of this function, so both need the assertion.
+    """
+    collider = "README.md"
+    assert (REPO_ROOT / collider).is_file(), "the colliding repo file must exist"
+
+    outside = tmp_path / collider
+    outside.write_text('{"text": "x"}\n', encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    recorded = runner.repo_relative(collider)
+
+    assert Path(recorded).resolve() == outside.resolve(), (
+        f"the step {recorded!r} does not name the corpus that was read; it would be looked up "
+        f"as {REPO_ROOT / recorded}"
+    )
+
+    row = R.build_row(
+        topic="overhead",
+        recipe="egress",
+        task="egress_screen",
+        metrics={"n": 1},
+        steps=[recorded],
+        artifact="benchmarks/results/probe.json",
+    )
+    state, reason = R.status(row)
+    assert state == "stale", f"expected stale for an outside corpus, got {state!r} ({reason!r})"
+    assert "outside the repo" in reason
+
+
+def test_an_inside_corpus_is_still_recorded_relative(tmp_path, monkeypatch):
+    """Resolving must not leak absolute repo paths into committed files."""
+    monkeypatch.chdir(tmp_path)
+    recorded = runner.repo_relative(str(REPO_ROOT / "benchmarks" / "run_egress_bench.py"))
+
+    assert recorded == "benchmarks/run_egress_bench.py"
+    assert not Path(recorded).is_absolute()
+    assert str(REPO_ROOT) not in recorded
+
+
+def test_a_rerun_to_the_same_out_leaves_both_runs_independently_readable(tmp_path, result_doc):
+    """Regression guard for history erasure in the egress runner.
+
+    `record_run` is duplicated per runner, and the last two defects in this pair were each
+    present in both copies. The archive call is now in `utils`, but the call site is still
+    per-runner, so this pins the egress side independently rather than trusting the sibling test.
+    """
+    out = tmp_path / "egress_v1.json"
+    ledger = tmp_path / "RESULTS.jsonl"
+
+    out.write_text(json.dumps({**result_doc, "repeat": 2}))
+    first = runner.record_run(result_doc, artifact=out, corpus="c.jsonl", ledger=ledger)
+
+    out.write_text(json.dumps({**result_doc, "repeat": 3}))
+    second = runner.record_run(result_doc, artifact=out, corpus="c.jsonl", ledger=ledger)
+
+    assert first is not None and second is not None
+    assert first["artifact"] != second["artifact"], "both rows still name one artifact"
+
+    opened = [
+        json.loads((tmp_path / Path(r["artifact"]).name).read_text()) for r in (first, second)
+    ]
+    assert [d["repeat"] for d in opened] == [2, 3], (
+        "each row must open the run it recorded, not the latest run"
+    )
+    assert out.exists(), "`--out` must survive as the latest snapshot"

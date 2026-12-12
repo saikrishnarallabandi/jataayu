@@ -25,7 +25,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
+import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -240,11 +242,35 @@ def assert_distinct_artifact(artifact: Path | str, ledger: Path | str | None = N
 
     `None` means the caller is using the default ledger, which the default artifact path never
     collides with; it is still compared, so a runner whose `--out` names RESULTS.jsonl is caught.
-    Resolution follows symlinks, so two names for one file are caught rather than compared as
-    strings.
+
+    Identity is `(st_dev, st_ino)`, not the resolved path. `Path.resolve()` collapses symlinks
+    but **not** hard links: two hard-linked names share one inode while resolving to different
+    strings, so a path comparison let `--out` destroy the ledger through a second name for it.
+    Reproduced before this check existed: `same inode? True` / `resolve equal? False`, the guard
+    passed, and the ledger read `{"overwritten": true}` afterwards. The inode pair catches hard
+    links, symlinks and `~`-expansion collisions alike, because it asks the question the defect
+    is actually about — "is this the ledger?" — rather than "is this spelled like the ledger?".
+
+    Falls back to the resolved-path comparison when either side cannot be stat'd. The artifact
+    normally does **not** exist yet (this is a pre-write check), and a non-existent path cannot
+    be an alias for the ledger, so that branch is the ordinary case, not a weakening.
     """
-    target = Path(ledger).resolve() if ledger is not None else RESULTS.resolve()
-    if Path(artifact).resolve() == target:
+    artifact_path = Path(artifact)
+    ledger_path = Path(ledger) if ledger is not None else RESULTS
+    target = ledger_path.resolve()
+
+    try:
+        artifact_id = artifact_path.stat()
+        ledger_id = ledger_path.stat()
+    except OSError:
+        same_file = artifact_path.resolve() == target
+    else:
+        same_file = (artifact_id.st_dev, artifact_id.st_ino) == (
+            ledger_id.st_dev,
+            ledger_id.st_ino,
+        )
+
+    if same_file:
         raise ValueError(
             f"refusing to run: the artifact path and the results ledger are the same file "
             f"({target}). Writing the artifact would truncate the append-only provenance "
@@ -261,6 +287,133 @@ def append(row: dict, path: Path | None = None) -> dict:
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, sort_keys=True) + "\n")
     return row
+
+
+def archive_artifact(artifact: Path | str, run_id_: str) -> Path:
+    """Copy `artifact` to an immutable, run-ID-specific sibling and return that path.
+
+    WHY. `--out` defaults to one fixed path per runner, so a second default run overwrites the
+    first run's result file in place. The row is not what loses the data — the row's summary
+    metrics survive — but only the artifact carries the repeat count and the per-run
+    distribution, and after a rerun both rows point at the *later* run's artifact. Row N then
+    opens run N+1's numbers while still reading `ok`, because `status()` hashes the producing
+    code, not the artifact: nothing in the spine notices that the file moved underneath the row.
+    Measured on the real runner (two runs, `--repeat 2` then `--repeat 3`): row 1's artifact
+    reported 3 repeats and row 1's state was `ok`.
+
+    The copy is named for the `run_id` that will appear in the row, so the row and its artifact
+    are bound by construction rather than by convention. `--out` keeps its meaning as the latest
+    snapshot, so anything that reads the stable filename is unaffected.
+
+    Refusing to clobber is deliberate. A `run_id` carries a UUID suffix, so a collision means the
+    caller passed a `run_id` it did not get from `build_row` — reusing one archive for two runs
+    would recreate exactly the defect this function exists to close, so it fails loudly instead.
+    """
+    artifact = Path(artifact)
+    archive = artifact.with_name(f"{artifact.stem}.{run_id_}{artifact.suffix}")
+    if archive.exists():
+        raise ValueError(
+            f"{archive} already exists; refusing to overwrite a run-specific archive. "
+            f"run_id {run_id_!r} is not unique to this run."
+        )
+    archive.write_bytes(artifact.read_bytes())
+    return archive
+
+
+#: Ways the README names an artifact it publishes numbers from. Both forms are load-bearing and
+#: neither subsumes the other: the latency and surface tables carry the producing command inline
+#: with its `--out`, while the sink-overhead and normalization sections link the saved file as
+#: prose (`([saved result](benchmarks/results/sink_overhead.json))`) and give the command without
+#: an `--out` at all. A gate that knew only the command form was structurally blind to the second
+#: group -- which is exactly how the sink-overhead table drifted for 140 days.
+_CITATION_PATTERNS = (
+    # `--out <path>` / `--out=<path>`, anywhere in a backticked reproduce command.
+    re.compile(r"--out[=\s]+([\w./-]+\.json)"),
+    # A markdown link to a result file: [saved result](benchmarks/results/x.json)
+    re.compile(r"\]\(([\w./-]+\.json)\)"),
+)
+
+
+def readme_cited_artifacts(readme: Path | None = None) -> set[str]:
+    """Repo-relative paths of every `.json` artifact the README cites.
+
+    This is the set of files whose contents the README makes claims about. It is derived from the
+    README rather than from a hand-maintained list on purpose: a list is a second place to forget,
+    and the failure this guards against *is* forgetting.
+    """
+    readme = readme or (REPO_ROOT / "README.md")
+    if not readme.exists():
+        return set()
+    text = readme.read_text(encoding="utf-8")
+    return {m.group(1) for pat in _CITATION_PATTERNS for m in pat.finditer(text)}
+
+
+def warn_if_published_artifact_changed(
+    artifact: Path | str,
+    new_content: str | bytes,
+    *,
+    readme: Path | None = None,
+    root: Path | None = None,
+) -> str | None:
+    """Return a warning if overwriting `artifact` would change a file the README publishes.
+
+    WHY THIS EXISTS. `cbbaf7b` re-ran the sink-overhead benchmark, rewrote
+    `benchmarks/results/sink_overhead.json` with slower numbers, and exited 0. The README kept
+    publishing the previous run's figures, and the drift -- every cell understated, p99 by up to
+    3.1x -- survived until a later audit read the two side by side. The same failure mode had
+    already forced one table to be withdrawn. In both cases the run that invalidated the published
+    number was the only moment anyone was looking at both the artifact and the README, and it said
+    nothing.
+
+    So the check is: the run is about to replace a file the README quotes, and the new bytes differ
+    from the old. That is not an error -- re-running a benchmark is the correct thing to do, and
+    numbers are *supposed* to move. It is a prompt to update the prose in the same change, which is
+    the step that was missed. A runner that fails here would punish the measurement; one that warns
+    puts the fact in front of the only person positioned to act on it.
+
+    Returns None when there is nothing to say: the artifact is not cited, does not exist yet (a
+    first run publishes nothing), or the new content is byte-identical (a confirming re-run).
+    """
+    root = (root or REPO_ROOT).resolve()
+    path = Path(artifact)
+    try:
+        rel = str(path.resolve().relative_to(root))
+    except ValueError:
+        # Outside the repo: the README cannot be citing it.
+        return None
+    if rel not in readme_cited_artifacts(readme):
+        return None
+    if not path.exists():
+        return None
+    old = path.read_bytes()
+    new = new_content.encode("utf-8") if isinstance(new_content, str) else new_content
+    if old == new:
+        return None
+    return (
+        f"{rel} is cited by README.md and its contents changed. Any figure the README quotes "
+        f"from this file is now unverified -- update the README in the same change, or the "
+        f"published number silently describes the previous run."
+    )
+
+
+def write_artifact(
+    artifact: Path | str,
+    content: str,
+    *,
+    readme: Path | None = None,
+    root: Path | None = None,
+    stream=None,
+) -> str | None:
+    """Write `content` to `artifact`, warning first if the README publishes what it replaces.
+
+    One call so that every runner gets the check by construction instead of by remembering to ask.
+    Returns the warning text (also printed to `stream`, default stderr) or None.
+    """
+    warning = warn_if_published_artifact_changed(artifact, content, readme=readme, root=root)
+    if warning:
+        print(f"[results] WARNING: {warning}", file=stream if stream is not None else sys.stderr)
+    Path(artifact).write_text(content, encoding="utf-8")
+    return warning
 
 
 def load(path: Path | None = None) -> list[dict]:
