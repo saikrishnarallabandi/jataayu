@@ -407,16 +407,25 @@ _INHERITED_BOOL_KEYS = (
 )
 
 
-def _validate_effect_fields(mode: Any, tool_effects: Any, where: str) -> None:
+def _validate_effect_fields(
+    mode: Any, tool_effects: Any, where: str, mode_where: Optional[str] = None
+) -> None:
     """Reject an unparseable mode / tool_effects block, naming the offending key.
 
     This is a trust boundary: `mode: obseve` silently enforcing, or
     `tool_effects: {x: shel}` silently ignored, is how a security config fails open.
+
+    `where` names the block `tool_effects` came from. `mode_where` names the block that
+    supplied `mode`, which since tool_effects began inheriting per key is not always the
+    same one: a single call can be checking `defaults:`' inventory against an agent's
+    own `mode`. It defaults to `where` so existing single-block callers are unchanged.
     """
     from jataayu.guards.effect_boundary import EffectClass
 
     if mode not in VALID_MODES:
-        raise ValueError(f"{where}: invalid mode {mode!r} — expected one of {list(VALID_MODES)}")
+        raise ValueError(
+            f"{mode_where or where}: invalid mode {mode!r} — expected one of {list(VALID_MODES)}"
+        )
     if not isinstance(tool_effects, dict):
         raise ValueError(
             f"{where}: tool_effects must be a mapping, got {type(tool_effects).__name__}"
@@ -430,6 +439,34 @@ def _validate_effect_fields(mode: Any, tool_effects: Any, where: str) -> None:
                 f"{where}: tool_effects[{tool!r}] has invalid effect {effect!r} — "
                 f"expected one of {sorted(valid)}"
             )
+
+
+def _validate_defaults(defaults: dict, where: str) -> None:
+    """Validate a `defaults:` block.
+
+    The defaults block feeds get_agent_policy()'s fallback for unknown agents, so it is
+    a config path in its own right and gets the same validation as an agent block —
+    unconditionally, not only when some agent block happens to omit the key. Otherwise
+    a defaults-only policy parses clean and raises from get_agent_policy() on every
+    authorization request instead.
+
+    from_dir() keeps only the FIRST file's defaults, so a check that lives only in
+    from_dict() never sees a later file's block: a dead key there was dropped before
+    validation and the operator got silence. Both entry points call this for that
+    reason — the same divergence _mapping_section() exists to prevent for
+    `agents:`/`surfaces:`, one section over.
+    """
+    _reject_dead_keys(defaults, where)
+    _validate_effect_fields(
+        defaults.get("mode", "enforce"),
+        defaults.get("tool_effects", {}) or {},
+        where,
+    )
+    for key in _INHERITED_LIST_KEYS:
+        _string_list(defaults.get(key), where, key)
+    for key in _INHERITED_BOOL_KEYS:
+        if key in defaults:
+            require_bool(defaults[key], where, key)
 
 
 @dataclass
@@ -504,12 +541,13 @@ class Policy:
         Returns:
             Profile dict — starts from built-in SURFACE_PROFILES, then applies overrides.
         """
+        from jataayu.core.normalize import normalize_surface
         from jataayu.surfaces.profiles import SURFACE_PROFILES
 
         # Start with built-in profile
         profile = dict(
             SURFACE_PROFILES.get(
-                surface,
+                normalize_surface(surface),
                 {
                     "trust_level": "medium",
                     "inbound_strict": True,
@@ -584,13 +622,16 @@ class PolicyLoader:
         - **Surfaces** — same last-file-wins, full replacement per surface key.
         - **Defaults** — first file wins; subsequent ``defaults:`` blocks are
           ignored.  Prefix the defaults file ``00-defaults.yml`` to make this
-          predictable.
+          predictable.  An ignored block is still **validated** (so a dead or
+          malformed key in it raises, naming the file, rather than being dropped
+          unread) and logs a ``WARNING`` saying it had no effect.
         """
         directory = Path(directory)
         if not directory.is_dir():
             raise NotADirectoryError(f"Not a directory: {directory}")
 
         merged: dict[str, Any] = {"version": 1, "agents": {}}
+        defaults_source = ""
         for yaml_file in sorted(directory.glob("*.y*ml")):
             raw = PolicyLoader._load_yaml(str(yaml_file))
             if not isinstance(raw, dict):
@@ -614,9 +655,25 @@ class PolicyLoader:
                         yaml_file.name,
                     )
                 merged["agents"][agent] = cfg
-            # Use first file's defaults
-            if "defaults" not in merged and "defaults" in raw:
-                merged["defaults"] = raw["defaults"]
+            # First file's defaults win, but every block is validated where it was
+            # written: from_dict() only ever sees the winner, so a dead or malformed
+            # key in a later block would be dropped before any check ran.
+            if "defaults" in raw:
+                block = _mapping_section(raw, "defaults", str(yaml_file))
+                _validate_defaults(block, f"{yaml_file}: defaults")
+                if "defaults" in merged:
+                    _logger.warning(
+                        "Policy directory %s: %s defines defaults: that are IGNORED — "
+                        "%s was loaded first and its defaults win. Merge them into that "
+                        "file, or rename so the authoritative defaults sort first "
+                        "(e.g. 00-defaults.yml).",
+                        directory,
+                        yaml_file.name,
+                        defaults_source,
+                    )
+                else:
+                    merged["defaults"] = block
+                    defaults_source = yaml_file.name
 
         return PolicyLoader.from_dict(merged, source_path=str(directory))
 
@@ -636,23 +693,7 @@ class PolicyLoader:
         _reject_surfaces_block(raw)
         version = _parse_version(raw)
         defaults = _mapping_section(raw, "defaults")
-        _reject_dead_keys(defaults, "defaults")
-
-        # The defaults block feeds get_agent_policy()'s fallback for unknown agents,
-        # so it is a config path in its own right and gets the same validation —
-        # unconditionally, not only when some agent block happens to omit the key.
-        # Otherwise a defaults-only policy parses clean and raises from
-        # get_agent_policy() on every authorization request instead.
-        _validate_effect_fields(
-            defaults.get("mode", "enforce"),
-            defaults.get("tool_effects", {}) or {},
-            "defaults",
-        )
-        for key in _INHERITED_LIST_KEYS:
-            _string_list(defaults.get(key), "defaults", key)
-        for key in _INHERITED_BOOL_KEYS:
-            if key in defaults:
-                require_bool(defaults[key], "defaults", key)
+        _validate_defaults(defaults, "defaults")
 
         agents: dict[str, AgentPolicy] = {}
         for agent_name, agent_cfg in _mapping_section(raw, "agents").items():
@@ -695,13 +736,32 @@ class PolicyLoader:
             return default
 
         mode = cfg.get("mode", defaults.get("mode", "enforce"))
-        # Validate BEFORE coercing: dict() on a list raises its own opaque ValueError,
-        # which would hide which key is actually wrong.
-        raw_effects = cfg.get("tool_effects", defaults.get("tool_effects", {})) or {}
-        # An empty cfg is the defaults-only fallback from get_agent_policy(); blame the
-        # block the bad value actually came from.
-        _validate_effect_fields(mode, raw_effects, f"agents.{name}" if cfg else "defaults")
-        tool_effects = dict(raw_effects)
+        # tool_effects INHERITS PER KEY, like every other field on this dataclass — it
+        # does not replace. `defaults:` is the org's tool inventory and an agent block
+        # names its own local tools; a whole-value override meant that adding one local
+        # tool silently dropped every classification the org had declared, downgrading a
+        # tool declared `shell` in `defaults:` to the name classifier's guess (READ,
+        # recognized=False) for that agent alone. That is the same failure mode the
+        # _INHERITED_LIST_KEYS comment above describes, in the one field excluded from
+        # the completeness test that enforces it, because it is a dict rather than a list.
+        #
+        # Validate BEFORE merging, each block naming itself: dict() on a list raises its
+        # own opaque ValueError, and a bad value in `defaults:` must not be blamed on the
+        # agent that merely inherited it.
+        # `mode` is a single scalar, so it belongs to whichever block actually supplied
+        # it — an empty cfg is the defaults-only fallback from get_agent_policy().
+        mode_where = f"agents.{name}" if "mode" in cfg else "defaults"
+        default_effects = defaults.get("tool_effects") or {}
+        _validate_effect_fields(mode, default_effects, "defaults", mode_where=mode_where)
+        tool_effects = dict(default_effects)
+        if "tool_effects" in cfg:
+            agent_effects = cfg.get("tool_effects") or {}
+            _validate_effect_fields(
+                mode, agent_effects, f"agents.{name}" if cfg else "defaults", mode_where=mode_where
+            )
+            # Agent wins per key: a local re-classification of an inventory tool is a
+            # deliberate narrowing, and EffectBoundary's kwarg merge has the same posture.
+            tool_effects.update(agent_effects)
 
         return AgentPolicy(
             name=name,

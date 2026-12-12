@@ -14,6 +14,7 @@ import os
 from abc import ABC, abstractmethod
 from typing import Optional
 
+from jataayu.core.normalize import normalize_surface
 from jataayu.core.threat import ThreatResult
 from jataayu.surfaces.profiles import SURFACE_PROFILES
 
@@ -43,6 +44,10 @@ class LLMBackend:
       1. Explicitly passed config
       2. JATAAYU_LLM_BACKEND env var (ollama | openai | anthropic | gateway)
       3. Default: ollama at localhost:11434
+
+    The backend name is matched case-insensitively and ignores surrounding whitespace,
+    and an unrecognized name is rejected at construction — never silently downgraded to
+    the ollama/localhost defaults.
     """
 
     BACKENDS = ("ollama", "openai", "anthropic", "gateway")
@@ -54,7 +59,29 @@ class LLMBackend:
         base_url: Optional[str] = None,
         api_key: Optional[str] = None,
     ):
-        self.backend = backend or os.environ.get("JATAAYU_LLM_BACKEND", "ollama")
+        # Normalize the backend NAME before anything reads it. Both _default_model and
+        # _default_url resolve off self.backend on the next two lines, and every transport
+        # branch in call() compares it literally, so an unnormalized name ("Gateway", a
+        # copy-pasted " gateway") used to miss every one of those lookups at once. The miss
+        # was silent and fail-quiet in the worst direction: dict.get fell through to the
+        # ollama defaults, so a backend the operator configured as the gateway constructed
+        # itself pointing at http://localhost:11434 with the llama3 default model, and only
+        # call() — one network hop later, past guard construction — raised "Unknown backend".
+        # Case and surrounding whitespace are the two ways a human writes the same name.
+        # A blank value means "not configured" and must fall through the precedence chain
+        # rather than become an error: strip FIRST so a whitespace-only arg or env var is
+        # treated exactly like an empty one (both are how "unset" arrives in practice —
+        # an unquoted shell var, a trailing newline from a secrets file).
+        _explicit = (backend or "").strip()
+        _from_env = os.environ.get("JATAAYU_LLM_BACKEND", "").strip()
+        self.backend = (_explicit or _from_env or "ollama").lower()
+        # Validate HERE rather than in call(). BACKENDS existed but nothing read it, which is
+        # why the typo survived construction; rejecting at config time means the error names
+        # the misconfiguration instead of surfacing as a silent localhost redirect.
+        if self.backend not in self.BACKENDS:
+            raise ValueError(
+                f"Unknown backend: {self.backend!r} (expected one of {', '.join(self.BACKENDS)})"
+            )
         self.model = model or os.environ.get("JATAAYU_LLM_MODEL", self._default_model())
         self.base_url = base_url or os.environ.get("JATAAYU_LLM_BASE_URL") or self._default_url()
         # Normalize regardless of source: base_url may arrive from the constructor arg, the
@@ -125,6 +152,9 @@ class LLMBackend:
         elif self.backend == "anthropic":
             return self._call_anthropic(system_prompt, user_message, max_tokens)
         else:
+            # Defensive only: __init__ rejects anything outside BACKENDS, so reaching this
+            # means self.backend was reassigned after construction. Kept so such a mutation
+            # fails loudly here rather than falling through and returning None.
             raise ValueError(f"Unknown backend: {self.backend!r}")
 
     def _call_ollama(self, system_prompt: str, user_message: str, max_tokens: int) -> str:
@@ -249,20 +279,45 @@ class JataayuEngine(ABC):
         self.llm_threshold = llm_threshold
 
     def get_surface_profile(self, surface: str) -> dict:
-        """Resolve a surface name to its profile dict."""
+        """Resolve a surface name to its profile dict.
+
+        The fallback for an unrecognized surface carries the same strictness keys as
+        Policy.get_surface_profile()'s fallback (jataayu/config/policy.py), which already
+        declares ``inbound_strict: True`` for this exact condition. Omitting them here made
+        is_strict_inbound() answer False for every unknown surface — see that method. An
+        unknown surface is the *least* trusted input this engine can be handed, so the
+        default must be the strict one, and both resolvers must agree on it.
+        """
         return SURFACE_PROFILES.get(
-            surface,
+            normalize_surface(surface),
             {
                 "trust_level": "medium",
                 "description": f"Unknown surface: {surface}",
                 "watch_for": [],
+                "inbound_strict": True,
+                "outbound_strict": False,
+                "risk_multiplier": 1.0,
             },
         )
 
     def is_strict_inbound(self, surface: str) -> bool:
-        return self.get_surface_profile(surface).get("inbound_strict", False)
+        """Whether inbound content on this surface gets strict treatment.
+
+        Defaults to True on a profile that does not say: a surface nobody has classified
+        is not evidence that it is safe. Before the fallback above carried
+        ``inbound_strict``, this read ``.get("inbound_strict", False)`` against a fallback
+        that omitted the key, so an unrecognized surface resolved to non-strict — a
+        fail-open that also contradicted Policy's fallback for the same surface.
+        """
+        return self.get_surface_profile(surface).get("inbound_strict", True)
 
     def is_strict_outbound(self, surface: str) -> bool:
+        """Whether outbound content on this surface gets strict treatment.
+
+        Defaults to False, matching Policy's fallback. Outbound strictness is a property
+        of where the text is *going*; an unknown destination gets the ordinary path, and
+        the scoring multiplier — not this flag — is what the outbound guard weights by.
+        """
         return self.get_surface_profile(surface).get("outbound_strict", False)
 
     @abstractmethod

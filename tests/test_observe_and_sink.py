@@ -452,6 +452,131 @@ class TestToolEffectsMapping:
         assert records[0]["unrecognized"] is False
 
 
+class TestToolEffectsKeyCollision:
+    """Two keys that normalize alike are ONE entry, so a silent collapse discards one of the
+    operator's declarations and lets key order in their YAML pick the effect class.
+
+    `classify()` normalizes its lookup key (case, surrounding space, and — since confusable
+    folding — homoglyphs), so the map's keys must be normalized to match. That makes
+    `deploy_prod`, `Deploy_Prod` and Cyrillic-е `dеploy_prod` indistinguishable *as keys*
+    while remaining distinct, independently-valid entries in the source mapping. Collapsing
+    them keeps whichever was yielded last; when the loser was the stronger class, a tool the
+    operator declared `shell` gets authorized as `read`. Ambiguity in a security declaration
+    must fail closed and name itself.
+    """
+
+    CYRILLIC_E = "d\u0435ploy_prod"  # U+0435, folds to ASCII 'e'
+
+    def test_case_collision_in_policy_raises(self):
+        from jataayu.config.policy import AgentPolicy
+
+        with pytest.raises(ValueError, match="differ only in case"):
+            EffectBoundary(
+                policy=AgentPolicy(
+                    name="a", tool_effects={"Deploy_Prod": "shell", "deploy_prod": "read"}
+                )
+            )
+
+    def test_confusable_collision_in_policy_raises(self):
+        """The folding that PR #68 added widens the collision beyond ASCII case."""
+        from jataayu.config.policy import AgentPolicy
+
+        with pytest.raises(ValueError, match="confusable"):
+            EffectBoundary(
+                policy=AgentPolicy(
+                    name="a", tool_effects={"deploy_prod": "shell", self.CYRILLIC_E: "read"}
+                )
+            )
+
+    def test_whitespace_collision_raises(self):
+        with pytest.raises(ValueError, match="two entries for tool"):
+            EffectBoundary(tool_effects={"  bash  ": "shell", "bash": "read"})
+
+    def test_collision_in_kwarg_names_the_kwarg(self):
+        """The message must name the source the operator can actually edit."""
+        with pytest.raises(ValueError, match=r"tool_effects=: "):
+            EffectBoundary(tool_effects={"Bash": "shell", "bash": "read"})
+
+    def test_collision_in_policy_names_the_policy(self):
+        from jataayu.config.policy import AgentPolicy
+
+        with pytest.raises(ValueError, match=r"policy: "):
+            EffectBoundary(
+                policy=AgentPolicy(name="a", tool_effects={"Bash": "shell", "bash": "read"})
+            )
+
+    def test_error_names_both_spellings(self):
+        """Naming only the normalized key would leave the operator grepping for a key that
+        appears nowhere in their file."""
+        with pytest.raises(ValueError) as exc:
+            EffectBoundary(tool_effects={"Deploy_Prod": "shell", "deploy_prod": "read"})
+        msg = exc.value.args[0]
+        assert "'Deploy_Prod'" in msg and "'deploy_prod'" in msg
+
+    def test_collision_raises_even_when_both_sides_agree(self):
+        """Still rejected when the two entries carry the SAME effect: the config is
+        ambiguous either way, and tolerating the benign case means the check stops firing
+        the moment one value is edited."""
+        with pytest.raises(ValueError, match="two entries for tool"):
+            EffectBoundary(tool_effects={"Bash": "shell", "bash": "shell"})
+
+    def test_policy_yaml_collision_raises_end_to_end(self, tmp_path):
+        """The real operator path: two spellings in the policy file, both independently
+        valid, reaching the effect table through PolicyLoader."""
+        from jataayu.config.policy import PolicyLoader
+
+        p = tmp_path / "p.yml"
+        p.write_text(
+            "version: 1\n"
+            "agents:\n"
+            "  a:\n"
+            "    tool_effects:\n"
+            "      deploy_prod: shell\n"
+            "      Deploy_Prod: read\n"
+        )
+        policy = PolicyLoader.from_file(p).get_agent_policy("a")
+        with pytest.raises(ValueError, match="two entries for tool"):
+            EffectBoundary(policy=policy)
+
+    # -- the precedence the fix must NOT break --------------------------------
+
+    def test_kwarg_still_overrides_policy_for_the_same_tool(self):
+        """Cross-source collapse is this map's documented precedence, not a collision."""
+        from jataayu.config.policy import AgentPolicy
+
+        b = EffectBoundary(
+            policy=AgentPolicy(name="a", tool_effects={"deploy_prod": "read"}),
+            tool_effects={"deploy_prod": "shell"},
+        )
+        assert b.classify("deploy_prod") is EffectClass.SHELL
+
+    def test_kwarg_overrides_policy_across_spellings(self):
+        """Normalizing the sources apart must not make the override miss: a kwarg spelled
+        differently from the policy entry still wins."""
+        from jataayu.config.policy import AgentPolicy
+
+        b = EffectBoundary(
+            policy=AgentPolicy(name="a", tool_effects={"deploy_prod": "read"}),
+            tool_effects={"Deploy_Prod": "shell"},
+        )
+        assert b.classify("deploy_prod") is EffectClass.SHELL
+
+    def test_distinct_tools_are_unaffected(self):
+        b = EffectBoundary(tool_effects={"bash": "shell", "read_file": "read"})
+        assert b.classify("bash") is EffectClass.SHELL
+        assert b.classify("read_file") is EffectClass.READ
+
+    def test_single_oddly_spelled_key_still_normalizes(self):
+        """No-regression guard for the behaviour PR #68 added: one key, any spelling,
+        still reaches the lookup."""
+        b = EffectBoundary(tool_effects={"  Deploy_Prod  ": "shell"})
+        assert b.classify("deploy_prod") is EffectClass.SHELL
+
+    def test_empty_and_absent_sources_are_fine(self):
+        assert EffectBoundary().tool_effects == {}
+        assert EffectBoundary(tool_effects={}).tool_effects == {}
+
+
 class TestStrictUnknownTools:
     def test_strict_gates_an_unrecognized_untrusted_call(self):
         b = EffectBoundary(strict=True)
