@@ -388,7 +388,6 @@ class TestLifecycle:
         own port. With a shared slot, a run finishing while a second run was
         bound-but-not-yet-waiting nulled the live server's port permanently.
         """
-        import contextlib
 
         async def scenario():
             gw = JataayuMCPGateway(
@@ -425,8 +424,19 @@ class TestLifecycle:
                 assert b_port[0] != port_a
 
                 a.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await a
+                # Drain with asyncio.wait(), not `await a`. `await` on a cancelled
+                # task re-delivers its CancelledError into *this* coroutine, and a
+                # CancelledError passing through a coroutine cancels the task running
+                # it: contextlib.suppress swallows the exception but cannot un-cancel
+                # the scenario task, so asyncio.run() below re-raises from
+                # future.result() even though every assertion here passed. Whether
+                # the error is still in flight when `await a` resumes depends on how
+                # far serve_forever() got through `await runner.cleanup()`, which is
+                # why this only bit under `coverage run` (slower tracing) and never
+                # in CI's bare pytest. asyncio.wait() reports completion instead of
+                # re-raising, so draining a cancelled run cannot fail the test.
+                await asyncio.wait({a})
+                assert a.cancelled(), "run A did not actually exit on cancel"
                 assert gw.bound_port == b_port[0], "live run's port was cleared by another run"
 
                 released.set()
@@ -434,7 +444,8 @@ class TestLifecycle:
                 assert gw.bound_port == b_port[0]
 
                 gw.stop()
-                await asyncio.wait_for(b, timeout=5.0)
+                _done_b, pending_b = await asyncio.wait({b}, timeout=5.0)
+                assert not pending_b, "run B did not exit within 5s of stop()"
                 assert gw.bound_port is None
                 assert _port_is_free(port_a) and _port_is_free(b_port[0])
             finally:
@@ -444,11 +455,13 @@ class TestLifecycle:
                 # already bound, since serve_forever() never received it to clean up.
                 released.set()
                 gw.stop()
-                for task in (a, b):
-                    if task is None:
-                        continue
-                    with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
-                        await asyncio.wait_for(task, timeout=5.0)
+                # asyncio.wait() for the same reason as above: this teardown runs even
+                # when an assertion in the try-block has already failed, and a
+                # CancelledError escaping here would replace that real failure with an
+                # opaque CancelledError from asyncio.run().
+                pending = {task for task in (a, b) if task is not None}
+                if pending:
+                    await asyncio.wait(pending, timeout=5.0)
 
         asyncio.run(scenario())
 
