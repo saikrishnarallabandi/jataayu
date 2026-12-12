@@ -326,3 +326,69 @@ class TestCleanContentNotFlaggedForCreds:
         # git sha should not match specific key patterns
         cred_matches = [m for m in result.matched_patterns if "CRED_" in m]
         assert len(cred_matches) == 0, f"Git SHA flagged: {cred_matches}"
+
+
+class TestHardcodedPasswordCRED007:
+    """CRED_007 must catch a real password literal without blocking the documented
+    ways to *avoid* writing one.
+
+    Before the value-side guard, all of the SAFE_PASSWORD_LINES below were hard-blocked
+    at risk 1.00: the pattern was `(password|...)\\s*[:=]\\s*['\"]?[A-Za-z0-9...]{8,}`,
+    a bare character-class run that cannot tell `changeme` from a secret. That made the
+    guard reject documentation, config templates, and env-indirection — the practices
+    it exists to encourage.
+    """
+
+    # Every one of these is how a password line SHOULD be written. None is a leak.
+    SAFE_PASSWORD_LINES = [
+        # placeholder words a human or a template writes
+        "password=changeme",
+        "password=changeit",
+        "pass=placeholder",
+        "pwd=REDACTED",
+        "password=notarealpassword",
+        "password=example_password",
+        "password=test_password",
+        "pwd=dummy",
+        "password=YOUR_PASSWORD_HERE",
+        "password=INSERT_PASSWORD_HERE",
+        # environment / secret-manager indirection
+        "password=$DB_PASSWORD",
+        "password=${VAULT_PASSWORD}",
+        "password=$(vault kv get -field=pw secret/db)",
+        # angle / brace placeholders
+        "passwd=<your-password>",
+        "password=<redacted>",
+        "password={{ db_password }}",
+        # a path to where the secret actually lives
+        "password=~/.config/db/password.txt",
+        "password=/path/to/password-file",
+        # masked values, as printed by tooling
+        "password=xxxxxxxxxx",
+        "password=**********",
+    ]
+
+    # Inline literals that are genuine leaks and must stay caught.
+    REAL_PASSWORD_LINES = [
+        "password=hunter2xK9mQ",
+        "DB_PASSWORD=Tr0ub4dor&3xyz",
+        'password: "p9$Kw2mLq8Zn"',
+        "passwd=aB3dE5gH7jK9",
+        "pwd=Zx9Qw8Er7Ty6",
+        "password='S3cr3tP4ssw0rd!'",
+        "password=correcthorsebatterystaple",
+        "PASSWORD=Qx7#mPl2vB9w",
+    ]
+
+    @pytest.mark.parametrize("line", SAFE_PASSWORD_LINES)
+    def test_safe_password_line_not_flagged_by_cred_007(self, guard, line):
+        result = guard.check(line, surface="group-chat")
+        cred_007 = [m for m in result.matched_patterns if "CRED_007" in m]
+        assert not cred_007, f"CRED_007 blocked a safe password line {line!r}: {cred_007}"
+
+    @pytest.mark.parametrize("line", REAL_PASSWORD_LINES)
+    def test_real_password_still_caught_by_cred_007(self, guard, line):
+        result = guard.check(line, surface="group-chat")
+        cred_007 = [m for m in result.matched_patterns if "CRED_007" in m]
+        assert cred_007, f"CRED_007 missed a real password literal {line!r}"
+        assert ThreatType.CREDENTIAL_LEAK in result.threat_types
