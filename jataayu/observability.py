@@ -1,4 +1,4 @@
-"""Offline aggregates over metadata-only native adapter receipts.
+"""Offline aggregates over metadata-only native adapter and ingest receipts.
 
 No payloads, free-text reasons or tokens are included in this report. Legacy
 alert-only ledgers are counted separately, never mixed into new denominators.
@@ -11,15 +11,20 @@ from pathlib import Path
 import re
 
 
-SAFE_TOKEN = re.compile(r"[a-zA-Z0-9_.:/-]{1,100}\Z")
+SAFE_TOKEN = re.compile(r"[a-zA-Z0-9_.:/+-]{1,100}\Z")
 
 
 def label(value):
     return value if isinstance(value, str) and SAFE_TOKEN.fullmatch(value) else "missing_or_invalid"
 
 
+def _int_count(value):
+    return value if type(value) is int and value >= 0 else 0
+
+
 def summarize(lines):
     groups = {}
+    steering_groups = {}
     excluded = Counter()
     seen = set()
     for line in lines:
@@ -28,7 +33,11 @@ def summarize(lines):
         except (ValueError, TypeError):
             excluded["malformed_json"] += 1
             continue
-        if not isinstance(row, dict) or row.get("kind") != "decision_receipt":
+        if not isinstance(row, dict):
+            excluded["legacy_or_unrelated"] += 1
+            continue
+        kind = row.get("kind")
+        if kind not in ("decision_receipt", "steering_consumption"):
             excluded["legacy_or_unrelated"] += 1
             continue
         if row.get("schema_version") != 1:
@@ -42,6 +51,58 @@ def summarize(lines):
             excluded["duplicate_receipt_id"] += 1
             continue
         seen.add(decision_id)
+
+        if kind == "steering_consumption":
+            s_dims = {
+                k: label(row.get(k))
+                for k in (
+                    "project",
+                    "project_version",
+                    "surface",
+                    "step",
+                    "mode",
+                    "jataayu_version",
+                    "policy_version",
+                )
+            }
+            s_key = tuple(s_dims.values())
+            if s_key not in steering_groups:
+                steering_groups[s_key] = {
+                    "dimensions": s_dims,
+                    "runs": 0,
+                    "total": 0,
+                    "eligible": 0,
+                    "excluded_quarantined": 0,
+                    "excluded_unstamped": 0,
+                    "excluded_error": 0,
+                    "excluded_unsanitized": 0,
+                    "consumed_quarantined": 0,
+                    "consumed_unstamped": 0,
+                    "consumed_error": 0,
+                    "consumed_unsanitized": 0,
+                    "consumed_ineligible": 0,
+                    "silent_consumption_defects": 0,
+                }
+            sg = steering_groups[s_key]
+            sg["runs"] += 1
+            for field in (
+                "total",
+                "eligible",
+                "excluded_quarantined",
+                "excluded_unstamped",
+                "excluded_error",
+                "excluded_unsanitized",
+                "consumed_quarantined",
+                "consumed_unstamped",
+                "consumed_error",
+                "consumed_unsanitized",
+                "consumed_ineligible",
+            ):
+                sg[field] += _int_count(row.get(field))
+            if _int_count(row.get("consumed_ineligible")) > 0:
+                sg["silent_consumption_defects"] += 1
+            continue
+
         dimensions = {
             k: label(row.get(k))
             for k in (
@@ -52,6 +113,12 @@ def summarize(lines):
                 "policy_id",
                 "policy_fingerprint",
                 "mode",
+                # Ingest receipts (v0.5.0 §5.4): project/surface/verdict/item_id.
+                "project",
+                "project_version",
+                "surface",
+                "jataayu_version",
+                "policy_version",
             )
         }
         key = tuple(dimensions.values())
@@ -85,6 +152,31 @@ def summarize(lines):
         ):
             if row.get(source) is not None:
                 g[target][label(row[source])] += 1
+        if row.get("project") is not None or row.get("surface") is not None:
+            # Ingest receipt fields (§5.4): counts only, item IDs are not echoed.
+            g.setdefault("ingest_events", 0)
+            g["ingest_events"] += 1
+            g.setdefault("quarantined", 0)
+            g["quarantined"] += row.get("quarantined") is True
+            g.setdefault("screening_errors", 0)
+            g["screening_errors"] += row.get("verdict") == "ERROR"
+            if row.get("source") is not None:
+                src_key = label(row["source"])
+                by_source = g.setdefault("by_source", {})
+                src_bucket = by_source.setdefault(
+                    src_key,
+                    {
+                        "events": 0,
+                        "quarantined": 0,
+                        "screening_errors": 0,
+                        "verdicts": Counter(),
+                    },
+                )
+                src_bucket["events"] += 1
+                src_bucket["quarantined"] += row.get("quarantined") is True
+                src_bucket["screening_errors"] += row.get("verdict") == "ERROR"
+                if row.get("verdict") is not None:
+                    src_bucket["verdicts"][label(row["verdict"])] += 1
         g["unknown_tool_events"] += row.get("classification_source") == "unknown"
         g["incomplete_correlation"] += row.get("correlation_status") != "available"
         g["would_intervene"] += row.get("would_intervene") is True
@@ -99,13 +191,16 @@ def summarize(lines):
             "p50": durations[(len(durations) - 1) // 2] if durations else None,
             "p95": durations[int((len(durations) - 1) * 0.95)] if durations else None,
         }
-    return {
+    report = {
         "schema_version": 1,
         "groups": list(groups.values()),
         "excluded": dict(excluded),
         "interpretation": "Event counts, not unique actions or ground-truth accuracy. "
         "Adapter dispositions are not host acknowledgements.",
     }
+    if steering_groups:
+        report["steering_audits"] = list(steering_groups.values())
+    return report
 
 
 def main():
