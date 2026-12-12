@@ -31,6 +31,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable, Optional
 
+from jataayu.core.normalize import reject_non_str_tool_name
+
 # ---------------------------------------------------------------------------
 # Decision sink — "which decisions did Jataayu make?"
 #
@@ -213,17 +215,10 @@ from jataayu.guards.effect_boundary import EffectBoundary, EffectClass, Provenan
 # boundary that actually decided the calls should be given that boundary.
 _CLASSIFIER = EffectBoundary()
 
-# Memory-read tool names (the recall side; the write side lives in effect_boundary).
-_MEMORY_READ_TOOLS = frozenset(
-    {
-        "memory_read",
-        "recall",
-        "load_memory",
-        "get_memory",
-        "kv_get",
-        "search_memory",
-    }
-)
+# Memory-read tool names. The set and the predicate that generalizes it both live in
+# effect_boundary beside the other curated sink sets; re-exported here because this name was
+# importable from this module before the recall test became EffectBoundary.is_memory_read().
+from jataayu.guards.effect_boundary import _MEMORY_READ_TOOLS  # noqa: E402,F401
 
 # Effects that terminate a kill chain — where exfiltrated/poisoned data does harm.
 _DANGEROUS_EFFECTS = frozenset(
@@ -379,7 +374,10 @@ class SessionTrace:
         else:
             self._auto_turn = max(self._auto_turn, turn)
 
-        t = tool_name.strip().lower()
+        # Refused on the type here rather than relying on the `classify` call above: that call
+        # only happens when `effect_class` is not supplied, so a caller passing one explicitly
+        # would otherwise reach `TraceEvent` with a non-str tool name.
+        reject_non_str_tool_name(tool_name, where="SessionTrace.record")
         event = TraceEvent(
             index=len(self.events),
             turn=turn,
@@ -387,7 +385,11 @@ class SessionTrace:
             effect_class=effect_class,
             provenance=provenance,
             inbound_flagged=inbound_flagged,
-            is_memory_read=t in _MEMORY_READ_TOOLS,
+            # Asked of the boundary, not of a bare set, so a namespaced recall
+            # (`mem0.search_memory`) is seen -- and so the trace's configured tool_effects can
+            # correct it. The write side on the next line already derives from the classifier;
+            # this is the read side catching up.
+            is_memory_read=self._boundary.is_memory_read(tool_name),
             is_memory_write=effect_class is EffectClass.MEMORY_WRITE,
             summary=summary,
         )
