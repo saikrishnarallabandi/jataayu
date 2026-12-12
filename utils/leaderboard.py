@@ -38,9 +38,9 @@ from utils.results import (  # noqa: E402
     REPO_ROOT,
     RESULTS,
     UNATTRIBUTED,
+    _contained,
     load,
     status,
-    step_escapes_root,
 )
 
 START = "<!-- LEADERBOARD:START -->"
@@ -130,7 +130,7 @@ def _artifact_link(row: dict, root: Path | None = None) -> str:
     artifact = row.get("artifact")
     if not artifact:
         return ""
-    if step_escapes_root(artifact, root):
+    if _contained(artifact, root or REPO_ROOT) is None:
         return f"<br>{ARTIFACT_OUTSIDE_REPO}: {_escape(artifact)}"
     if not ((root or REPO_ROOT) / str(artifact)).exists():
         return f"<br>{ARTIFACT_MISSING}: {_escape(artifact)}"

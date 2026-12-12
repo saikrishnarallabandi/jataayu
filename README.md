@@ -391,7 +391,12 @@ hand-written tables below this one predate the spine and are being migrated into
 
 <!-- LEADERBOARD:START -->
 
-_No results recorded yet._ Runners append rows to `RESULTS.jsonl` via `utils.results.append`; this table is generated from them by `utils/leaderboard.py`.
+| Topic | Recipe | Task | Model | Result | When | Provenance |
+|---|---|---|---|---|---|---|
+| egress | `egress_v1` | egress_channel_detection | — | **STALE** — re-run needed | 2026-12-06 | producing code changed since this run |
+| overhead | `sink_overhead` | effect_boundary_preview | — | **STALE** — re-run needed | 2026-12-06 | producing code changed since this run |
+
+0 current · 2 stale · 0 unattributed, of 2 rows. A **STALE** row's numbers are withheld, not shown with a caveat: its producing code has changed since it was measured, so the figure is not a current claim. An _unattributed_ row predates the results spine and has no recorded producer.
 
 <!-- LEADERBOARD:END -->
 

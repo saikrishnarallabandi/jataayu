@@ -183,7 +183,7 @@ class TestArtifactPathsAreUntrustedToo:
     @pytest.mark.parametrize("artifact", ESCAPING)
     def test_it_agrees_with_step_escapes_root(self, repo, artifact):
         """One decision point: the helper that exists so consumers cannot disagree."""
-        assert R.step_escapes_root(artifact, repo) is True
+        assert R._contained(artifact, repo) is None
 
     def test_a_missing_in_repo_path_is_not_a_link(self, repo):
         """The Phase 2 case. Moving training/injection_adapter/ into recipes/ turns 11
