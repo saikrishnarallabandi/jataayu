@@ -227,6 +227,31 @@ class TestStepPathsAreData:
         row["steps_hash"] = R.steps_hash(row["steps"], repo)  # rehash against the fake tree
         assert R.status(row, repo) == ("ok", "")
 
+    def test_an_in_repo_symlink_across_directories_is_content_not_an_escape(self, repo):
+        """The trust boundary is the REPO, not the step directory the walk happened to start in.
+
+        Checking each descended file against the step directory instead of `root` looks
+        equivalent — every escape test above plants its target outside the repo, where the two
+        agree — but it also refuses a symlink from one in-repo directory to another. That is
+        ordinary content: the target is inside the boundary the guard defends, and a recipe
+        directory linking to shared in-repo code is the case the feature exists to hash. Refusing
+        it is fail-closed on a legitimate tree, and it is reported as resolving "outside the
+        repo", so the diagnostic sends the reader hunting for an escape that is not there.
+        """
+        (repo / "shared").mkdir()
+        (repo / "shared" / "lib.py").write_text("LIB-v1\n")
+        (repo / "steps" / "lib.py").symlink_to(repo / "shared" / "lib.py")
+
+        before = R.steps_hash(["steps"], repo)
+        (repo / "shared" / "lib.py").write_text("LIB-v2-entirely-different\n")
+        assert R.steps_hash(["steps"], repo) != before, (
+            "in-repo content reached through a cross-directory symlink must still be hashed"
+        )
+
+        row = R.build_row(topic="t", recipe="r", task="k", metrics={"x": 1}, steps=["steps"])
+        row["steps_hash"] = R.steps_hash(row["steps"], repo)
+        assert R.status(row, repo) == ("ok", "")
+
 
 class TestRecordedWithoutStepsIsNotUnattributed:
     """`unattributed` means "predates the spine". It must not absorb instrumentation bugs."""
