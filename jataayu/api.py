@@ -503,9 +503,11 @@ def jataayu_check_outbound(
     Args:
         content: The draft message/comment to evaluate before sending.
         surface: The target surface where this content will be sent.
-                 Supported: github-issue, github-comment, discord-channel,
-                 discord-group, telegram-group, whatsapp, group-chat,
-                 email, direct-message, internal, public, unknown.
+                 Supported: github-issue, github-pr, github-comment, web-page,
+                 discord-channel, discord-group, telegram-group, whatsapp,
+                 group-chat, email, direct-message, internal, public, unknown.
+                 A surface not in this list scores as `unknown` (1.0) rather
+                 than raising, so a typo silently forfeits any uplift.
         protected_names: Optional list of names that must never appear
                          in outbound content (e.g., family member names).
                          MERGES with the policy file's `protected_names` — it does

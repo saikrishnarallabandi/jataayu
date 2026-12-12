@@ -1132,6 +1132,123 @@ class TestDeadKeysAreRejected:
         assert load_policy(str(p)).get_agent_policy("prod").check_credentials is True
 
 
+class TestFromDirValidatesEveryDefaultsBlock:
+    """from_dir keeps only the FIRST file's defaults, so from_dict() never saw a later
+    block: a dead or malformed key there was dropped before any check ran, and the
+    operator got silence. Precedence is unchanged — the first file still wins — but an
+    ignored block is now validated where it was written and says so.
+
+    The parametrized cases are the point: `TestDeadKeysAreRejected` already covers the
+    same keys on `agents:` via from_dir, and the defaults path was simply never given
+    the same treatment.
+    """
+
+    BODIES = {
+        "block_threshold": "0.3",
+        "llm_threshold": "0.1",
+        "use_llm": "true",
+        "allowed_surfaces": "[internal]",
+        "surface_overrides": "\n      github-issue:\n        block_threshold: 0.65",
+    }
+
+    def test_every_dead_key_has_a_body(self):
+        """Keeps BODIES from falling behind _DEAD_KEYS."""
+        assert set(self.BODIES) == set(_DEAD_KEYS)
+
+    @pytest.mark.parametrize("key", sorted(_DEAD_KEYS))
+    def test_a_dead_key_in_a_LATER_files_defaults_raises(self, tmp_path, key):
+        """The regression. These loaded clean before: first-file-wins dropped the block
+        containing the dead key before validation ever reached it."""
+        (tmp_path / "00-defaults.yml").write_text("version: 1\ndefaults:\n  mode: enforce\n")
+        (tmp_path / "10-overlay.yml").write_text(
+            f"version: 1\ndefaults:\n  {key}: {self.BODIES[key]}\n"
+        )
+        with pytest.raises(ValueError) as e:
+            load_policy(str(tmp_path))
+        assert key in str(e.value)
+        # It must name the file the key is actually in, not the merged directory.
+        assert "10-overlay.yml" in str(e.value)
+
+    @pytest.mark.parametrize("key", sorted(_DEAD_KEYS))
+    def test_a_dead_key_in_the_FIRST_files_defaults_still_raises(self, tmp_path, key):
+        """The half that already worked — pinned so the fix cannot trade one for the other."""
+        (tmp_path / "00-defaults.yml").write_text(
+            f"version: 1\ndefaults:\n  {key}: {self.BODIES[key]}\n"
+        )
+        (tmp_path / "10-overlay.yml").write_text("version: 1\nagents:\n  prod: {}\n")
+        with pytest.raises(ValueError) as e:
+            load_policy(str(tmp_path))
+        assert key in str(e.value)
+        assert "00-defaults.yml" in str(e.value)
+
+    def test_an_invalid_mode_in_a_later_block_raises(self, tmp_path):
+        """Not only dead keys: `mode: obseve` in an ignored block is still a config the
+        operator wrote and believes is in force."""
+        (tmp_path / "00-defaults.yml").write_text("version: 1\ndefaults:\n  mode: enforce\n")
+        (tmp_path / "10-overlay.yml").write_text("version: 1\ndefaults:\n  mode: obseve\n")
+        with pytest.raises(ValueError, match="invalid mode"):
+            load_policy(str(tmp_path))
+
+    def test_an_invalid_tool_effect_in_a_later_block_raises(self, tmp_path):
+        (tmp_path / "00-defaults.yml").write_text("version: 1\ndefaults:\n  mode: enforce\n")
+        (tmp_path / "10-overlay.yml").write_text(
+            "version: 1\ndefaults:\n  tool_effects:\n    bash: shel\n"
+        )
+        with pytest.raises(ValueError, match="invalid effect"):
+            load_policy(str(tmp_path))
+
+    @pytest.mark.parametrize("key", _INHERITED_LIST_KEYS)
+    def test_a_scalar_list_key_in_a_later_block_raises(self, tmp_path, key):
+        (tmp_path / "00-defaults.yml").write_text("version: 1\ndefaults:\n  mode: enforce\n")
+        (tmp_path / "10-overlay.yml").write_text(f"version: 1\ndefaults:\n  {key}: exec\n")
+        with pytest.raises(ValueError) as e:
+            load_policy(str(tmp_path))
+        assert key in str(e.value)
+
+    @pytest.mark.parametrize("key", _INHERITED_BOOL_KEYS)
+    def test_a_quoted_bool_in_a_later_block_raises(self, tmp_path, key):
+        """bool("false") is True, so the quoted form turns the switch ON."""
+        (tmp_path / "00-defaults.yml").write_text("version: 1\ndefaults:\n  mode: enforce\n")
+        (tmp_path / "10-overlay.yml").write_text(f'version: 1\ndefaults:\n  {key}: "false"\n')
+        with pytest.raises(ValueError, match=f"{key} must be true or false"):
+            load_policy(str(tmp_path))
+
+    def test_a_non_mapping_defaults_in_a_later_file_names_that_file(self, tmp_path):
+        (tmp_path / "00-defaults.yml").write_text("version: 1\ndefaults:\n  mode: enforce\n")
+        (tmp_path / "10-overlay.yml").write_text("version: 1\ndefaults:\n  - exec\n")
+        with pytest.raises(ValueError) as e:
+            load_policy(str(tmp_path))
+        assert "10-overlay.yml" in str(e.value)
+
+    def test_an_ignored_block_logs_a_warning_naming_both_files(self, tmp_path, caplog):
+        """Dropping it silently is the live-key half of the same defect: the operator
+        wrote forbidden_capabilities and got none."""
+        (tmp_path / "00-defaults.yml").write_text("version: 1\ndefaults:\n  mode: enforce\n")
+        (tmp_path / "10-overlay.yml").write_text(
+            "version: 1\ndefaults:\n  forbidden_capabilities: [network]\n"
+        )
+        with caplog.at_level("WARNING"):
+            load_policy(str(tmp_path))
+        assert "IGNORED" in caplog.text
+        assert "10-overlay.yml" in caplog.text
+        assert "00-defaults.yml" in caplog.text
+
+    def test_precedence_is_unchanged_first_file_still_wins(self, tmp_path):
+        """The fix validates; it must not silently change anyone's effective policy."""
+        (tmp_path / "00-defaults.yml").write_text("version: 1\ndefaults:\n  mode: enforce\n")
+        (tmp_path / "10-overlay.yml").write_text("version: 1\ndefaults:\n  mode: observe\n")
+        assert load_policy(str(tmp_path)).defaults["mode"] == "enforce"
+
+    def test_a_single_defaults_block_logs_no_warning(self, tmp_path, caplog):
+        """No false alarm on the normal one-defaults-file layout."""
+        (tmp_path / "00-defaults.yml").write_text("version: 1\ndefaults:\n  mode: observe\n")
+        (tmp_path / "10-agents.yml").write_text("version: 1\nagents:\n  prod: {}\n")
+        with caplog.at_level("WARNING"):
+            policy = load_policy(str(tmp_path))
+        assert "IGNORED" not in caplog.text
+        assert policy.defaults["mode"] == "observe"
+
+
 class TestVersionIsValidated:
     """`version:` was stored on Policy and never compared to anything, so `version: 7`
     — a file written against a format this build does not implement — loaded clean."""
