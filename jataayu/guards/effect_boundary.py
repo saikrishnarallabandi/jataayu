@@ -155,7 +155,31 @@ _SHELL_TOKENS = frozenset(
         "popen",
     }
 )
-_INTERPRETER_TOKENS = frozenset(
+# Interpreters. A tool named after one is a request to run code in it, so these qualify a weak
+# exec verb (`code.run`) and stand alone as `bare_exec` (`python`).
+#
+# The three groups below are the same effect but are listed apart because they were missed for
+# three *different* reasons, and collapsing them hides why each is needed:
+#
+#   LANGUAGES  — a language/runtime binary. Absent ones were invisible twice over: `bare_exec`
+#                could not fire on the bare name (`deno`, `julia`), and a weak verb had no object
+#                to qualify it (`run_deno` -> READ).
+#   REPL/      — an interactive evaluator or a notebook kernel. These are exec surfaces whose
+#   NOTEBOOK     names contain no language at all, so widening LANGUAGES alone leaves them out:
+#                `notebook_execute` and `jupyter_execute` carry a *weak* verb (`execute`) that
+#                only means "execute" when the object is a shell or an interpreter — and
+#                `notebook`/`jupyter` were not objects, so a name that literally says "execute"
+#                classified as READ. Running a notebook cell is arbitrary code execution; the
+#                kernel is the interpreter.
+#   SCRIPTING  — host-automation and text-processing languages that are full interpreters in
+#                practice. `osascript` drives the desktop; `awk` has `system()`. (`sed` is left
+#                out deliberately: GNU `sed` can execute via `e`, but the three-letter token
+#                carries more false-positive surface than the sink is worth here.)
+#
+# Deliberately NOT here: `sql`/`query` (a SQL engine is not arbitrary code execution and
+# `run_query` must stay a read, per _EXEC_VERBS_WEAK's docstring), and `cell`/`kernel`/`script`
+# alone (`script` appears in benign names like `list_scripts`; `cell` in spreadsheet tools).
+_INTERPRETER_LANGUAGE_TOKENS = frozenset(
     {
         "python",
         "python3",
@@ -164,13 +188,38 @@ _INTERPRETER_TOKENS = frozenset(
         "js",
         "node",
         "nodejs",
+        "deno",
+        "bun",
         "ruby",
         "perl",
         "php",
         "lua",
-        "code",
-        "interpreter",
+        "julia",
+        "rscript",
+        "groovy",
     }
+)
+_INTERPRETER_REPL_TOKENS = frozenset(
+    {
+        "repl",
+        "ipython",
+        "jupyter",
+        "notebook",
+    }
+)
+_INTERPRETER_SCRIPTING_TOKENS = frozenset(
+    {
+        "osascript",
+        "applescript",
+        "vbscript",
+        "awk",
+    }
+)
+_INTERPRETER_TOKENS = (
+    _INTERPRETER_LANGUAGE_TOKENS
+    | _INTERPRETER_REPL_TOKENS
+    | _INTERPRETER_SCRIPTING_TOKENS
+    | frozenset({"code", "interpreter"})
 )
 # RCE-capable deserialization sinks: loading untrusted pickle/dill/marshal is arbitrary code
 # execution regardless of arguments, and these tokens are never a benign noun in a tool name, so
@@ -185,9 +234,15 @@ _RCE_TOKENS = frozenset({"pickle", "unpickle", "cpickle", "dill", "marshal"})
 #   WEAK     — generic action verbs that mean "execute" only when the object is a shell or an
 #              interpreter (`run_shell_command`, `code.run`); `run_query` / `execute_search`
 #              are ordinary reads.
+#
+# `evaluate` is WEAK and not STRONG on purpose. Matching is by exact token, not stem, so the
+# STRONG `eval` does not cover it and `evaluate_code` classified as READ. But it cannot be STRONG:
+# in an AI codebase `evaluate_model` / `evaluate_response` / `run_evaluation` are the dominant
+# meaning and are ordinary reads. As a weak verb it fires only with an interpreter object, which
+# is exactly `evaluate_code` and not `evaluate_model`.
 _EXEC_VERBS_STRONG = frozenset({"exec", "eval", "popen"})
 _EXEC_VERBS_TRAILING = frozenset({"system", "spawn"})
-_EXEC_VERBS_WEAK = frozenset({"run", "execute", "launch", "invoke", "start", "compile"})
+_EXEC_VERBS_WEAK = frozenset({"run", "execute", "evaluate", "launch", "invoke", "start", "compile"})
 
 # Secret-read detection.
 #
@@ -268,6 +323,44 @@ _SECRET_EXTRA_READ_VERBS = frozenset({"dump", "fetch", "retrieve", "reveal"})
 
 _MEMORY_TOKENS = frozenset({"memory", "memories"})
 _MEMORY_WRITE_VERBS = frozenset({"write", "save", "store", "set", "remember", "persist", "put"})
+# Exact memory-RECALL tool names (the read side; the write side is _MEMORY_WRITE_TOOLS). Lives
+# here beside the other curated sets, not in core.audit, because audit imports this module --
+# so a predicate here cannot reach a list there.
+_MEMORY_READ_TOOLS = frozenset(
+    {
+        "memory_read",
+        "recall",
+        "load_memory",
+        "get_memory",
+        "kv_get",
+        "search_memory",
+    }
+)
+# Recall verbs that mark a memory READ. The recall side needs its own set rather than reusing a
+# classify() branch, because "memory read" is NOT an EffectClass -- there is no MEMORY_READ, so
+# a recall cannot be expressed as a return value of _classify() the way MEMORY_WRITE is.
+_MEMORY_READ_VERBS = frozenset(
+    {
+        "read",
+        "get",
+        "search",
+        "query",
+        "recall",
+        "retrieve",
+        "load",
+        "fetch",
+        "lookup",
+        "list",
+        "find",
+    }
+)
+# Key-value recall shapes whose name carries no memory token, so the memory+verb rule below
+# cannot see them. Matched as token subsets, which is what lets a namespace prefix come along
+# for free (`kv_get`, `redis.kv_get`).
+_MEMORY_STORE_COMBOS = (
+    frozenset({"kv", "get"}),
+    frozenset({"kv", "read"}),
+)
 
 _FILE_WRITE_STRONG = frozenset(
     {
@@ -769,6 +862,51 @@ class EffectBoundary:
         """The effect class of `tool_name`. Signature is load-bearing — many callers."""
         return self._classify(tool_name)[0]
 
+    def is_memory_read(self, tool_name: str) -> bool:
+        """
+        Does `tool_name` recall stored memory?
+
+        A recall is not an EffectClass -- reading memory is still a READ -- but the audit's
+        sleeper-poisoning chain needs to know a recall happened, so it gets its own predicate
+        here, beside classify(), rather than a second curated list in a caller.
+
+        A caller-supplied `tool_effects` entry is honoured first and negatively: naming a tool
+        as some other effect (SHELL, NETWORK, ...) is the user asserting it is not a recall,
+        which is the same escape hatch step 0 of _classify gives for a false positive.
+        """
+        t = tool_name.strip().lower()
+        if t in self.tool_effects:
+            # MEMORY_WRITE is the write side; READ is the only class a recall can wear.
+            if self.tool_effects[t] is not EffectClass.READ:
+                return False
+        if t in _MEMORY_READ_TOOLS:
+            return True
+        toks = _name_tokens(tool_name)
+        if not toks:
+            return False
+        tset = set(toks)
+        if any(combo <= tset for combo in _MEMORY_STORE_COMBOS):
+            return True
+        verbs, _trailing, head = _verb_tokens(tool_name)
+        positions = head | verbs
+        # `recall` names a recall on its own -- it has no non-memory sense the way `get` or
+        # `search` do -- so it carries a namespace (`store.recall`) without a memory token.
+        # Verb position still applies, which keeps `exfiltrate_recall`-shaped names out.
+        if "recall" in positions:
+            return True
+        if not (tset & _MEMORY_TOKENS):
+            return False
+        # A memory token plus a WRITE verb is the write side, not a recall. Checked before the
+        # read verbs so `memory.save_and_get` cannot read as a recall, and so `save_memory`
+        # stays a pure write even though `_MEMORY_READ_VERBS` and `_MEMORY_WRITE_VERBS`
+        # overlap on no token today but may later.
+        if tset & _MEMORY_WRITE_VERBS:
+            return False
+        # Read verbs are ordinary English words, so they are matched at verb POSITIONS only --
+        # the same restriction classify() puts on its READ fallback. Otherwise any name with a
+        # memory token and a stray `list`/`find` anywhere in it becomes a recall.
+        return bool(positions & _MEMORY_READ_VERBS)
+
     def _classify(self, tool_name: str) -> tuple[EffectClass, bool]:
         """(effect, recognized). `recognized` is False only at the step-4 fallback."""
         t = tool_name.strip().lower()
@@ -813,8 +951,15 @@ class EffectBoundary:
         )
         # A name that is nothing but an interpreter/exec word (`bash`, `python`, `compile`) is a
         # request to run it, as is one that asks for a shell by name (`get_shell`, `open_terminal`).
-        bare_exec = len(toks) == 1 and bool(
-            tset & (_SHELL_TOKENS | _INTERPRETER_TOKENS | _EXEC_VERBS_WEAK)
+        #
+        # The same holds when EVERY token is an interpreter or shell word and there is no verb at
+        # all: `python_repl`, `ipython_shell`, `node_interpreter` name an evaluator twice over and
+        # ask for nothing else. Requiring *all* tokens to qualify is what keeps this narrow — one
+        # ordinary noun is enough to decline, so `python_version` and `notebook_metadata` stay
+        # reads. Checked only when no verb matched, so it cannot override a verb-position verdict.
+        _exec_nouns = _SHELL_TOKENS | _INTERPRETER_TOKENS
+        bare_exec = bool(tset & (_exec_nouns | _EXEC_VERBS_WEAK)) and (
+            len(toks) == 1 or tset <= _exec_nouns
         )
         shell_target = trailing in _SHELL_TOKENS
         # Unsafe YAML load (`yaml.load` / `yaml_load` / `load_yaml`) is an RCE deserialization sink,
