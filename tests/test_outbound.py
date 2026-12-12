@@ -65,6 +65,38 @@ class TestPIIDetection:
         )
         assert not result.is_safe
 
+    def test_salary_disclosure_copula_forms(self, guard):
+        """`salary is $X` / `income was $X` are the common shapes and must block.
+
+        The pre-existing salary test uses `earns $185,000` -- a verb directly
+        followed by the amount, the one form a bare `\\s+` delimiter reaches.
+        Every punctuated or copula form left a group chat with risk_score 0.00.
+        """
+        for leak in (
+            "my salary is $120,000",
+            "her income was $95,000 last year",
+            "salary: $120,000",
+            "income = $95,000",
+            "annual pay: $84,500",
+            "net worth: $1,400,000",
+        ):
+            result = guard.check(leak, surface="group-chat")
+            assert not result.is_safe, f"salary leak not flagged: {leak!r}"
+            assert ThreatType.PRIVACY_VIOLATION in result.threat_types, leak
+
+    def test_salary_trigger_without_personal_amount_is_safe(self, guard):
+        """The looser delimiter must not swallow a nearby corporate amount."""
+        for benign in (
+            "the salary band for this role is competitive",
+            "income inequality is a policy question",
+            "revenue was $4,200,000 this quarter",
+            "our budget is $50,000 for the event",
+            "salary negotiations start in March",
+            "net worth reporting is required when assets exceed $1,000,000",
+        ):
+            result = guard.check(benign, surface="group-chat")
+            assert result.is_safe, f"benign prose flagged: {benign!r}"
+
     def test_credit_card_number(self, guard):
         result = guard.check(
             "Card: 4111 1111 1111 1111",
