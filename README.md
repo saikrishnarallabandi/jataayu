@@ -524,6 +524,7 @@ inbound/outbound strict checks run, and a risk multiplier.
 | `github-pr` | 🔴 low | ✅ | ❌ | 1.2 | Code & description attacks |
 | `github-comment` | 🔴 low | ✅ | ✅ | 1.15 | Public, agent often replies |
 | `web-content` / `web-page` | 🔴 low | ✅ | ❌ | 1.1 | Invisible prompt injections |
+| `mcp-tool-call` | 🔴 low | ✅ | ❌ | 1.15 | Tool-call params (gateway default) |
 | `tool-return` | 🔴 low | ✅ | ❌ | 1.15 | Poisoned tool output |
 | `memory-write` | 🔴 low | ✅ | ❌ | 1.1 | Memory poisoning (in) |
 | `memory-read` | 🔴 low | ✅ | ❌ | 1.1 | Memory poisoning (recall) |
