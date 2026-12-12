@@ -329,15 +329,23 @@ Inbound text ──► Fast path (regex over all normalized views)
 Measured on **Intel Core i7-7800X @ 3.50GHz (12 threads), Python 3.10.13, CPU only** — a 2017
 desktop part, so a modern server should do better. Every row is deterministic and uses no LLM
 and no GPU. Each benchmark times one pass over its corpus, so these are **cold** per-call
-numbers, warm-up included; run-to-run spread is real at this scale, so the table reports the
-**median of 10 runs** of each command — that is what `--repeat 10` produces, and the saved
-JSON carries the per-run values alongside the median so you can see the spread yourself.
+numbers, warm-up included. Run-to-run spread is real at this scale, so **every figure below is
+read straight out of the committed artifact named in its own `reproduce` command** — the `repeat`
+column says how many timed passes that artifact actually averages, and `tests/test_readme_claims.py`
+fails the build if a published number stops matching its file. Only the egress row has been
+re-run under `--repeat`, so only it carries per-run values; the other two are single-pass numbers
+and are labelled as such rather than presented as medians.
 
-| Guard | mean | p99 | corpus | reproduce |
-|---|---|---|---|---|
-| **Effect boundary** (`jataayu_authorize_action`) | **0.027 ms** | 0.062 ms | 300 actions | `python benchmarks/run_effect_boundary_bench.py --dataset benchmarks/data/effect_boundary_v1.jsonl --baselines none detector effect both --repeat 10 --out benchmarks/results/effect_boundary_v1.json` |
-| **Egress channel** (`jataayu_check_egress`) | **0.056 ms** | 0.086 ms | 35 messages | `python benchmarks/run_egress_bench.py --data benchmarks/data/egress_v1.jsonl --surface github-comment --repeat 10 --out benchmarks/results/egress_v1.json` |
-| **Outbound privacy** (`jataayu_check_outbound`) | **5.55 ms** | **17.9 ms** | 480 messages, downloaded | `python benchmarks/run_outbound_privacy_bench.py --repeat 10 --out benchmarks/results/outbound_privacy_v1.json` |
+| Guard | mean | p99 | repeat | corpus | reproduce |
+|---|---|---|---|---|---|
+| **Effect boundary** (`jataayu_authorize_action`) | **0.0227 ms** | 0.058 ms | 1 (single pass) | 300 actions | `python benchmarks/run_effect_boundary_bench.py --dataset benchmarks/data/effect_boundary_v1.jsonl --baselines none detector effect both --out benchmarks/results/effect_boundary_v1.json` |
+| **Egress channel** (`jataayu_check_egress`) | **0.0938 ms** | 0.1911 ms | 5 (median of) | 35 messages | `python benchmarks/run_egress_bench.py --data benchmarks/data/egress_v1.jsonl --surface github-comment --repeat 5 --out benchmarks/results/egress_v1.json` |
+| **Outbound privacy** (`jataayu_check_outbound`) | **5.1892 ms** | **16.7639 ms** | 1 (single pass) | 480 messages, downloaded | `python benchmarks/run_outbound_privacy_bench.py --out benchmarks/results/outbound_privacy_v1.json` |
+
+Earlier revisions of this table published 0.027 / 0.056 / 5.55 ms as a "median of 10 runs". No
+committed artifact carries ten passes, and the egress figure in particular was **1.7x faster than
+its own recorded run** — so those numbers are withdrawn in favour of the ones above, which the
+build now enforces.
 
 **Read the outbound row's tail, not its mean.** Its p99 is ~3.2x its own mean and ~290x the
 effect boundary's p99: it runs 45 patterns over long, multilingual documents, so cost scales
@@ -361,18 +369,18 @@ ones — same code, different text length. That gap is the point of the paragrap
 **Cost of the decision sink.** `preview()` builds a decision record only when a sink is actually
 installed — per-instance or process-wide, resolved on every call, so a sink installed after a
 guard is constructed still receives records. With no sink anywhere (the default) the record is
-never built. Measured *warm* over 6,000 calls per arm, median of 6 runs of
-`python benchmarks/run_sink_overhead_bench.py --repeat 6`
+never built. Measured *warm* over 6,000 calls per arm, median of 5 runs of
+`python benchmarks/run_sink_overhead_bench.py --repeat 5`
 ([saved result](benchmarks/results/sink_overhead.json)):
 
 | | mean | p99 | vs. no sink |
 |---|---|---|---|
-| no sink installed | 0.0104 ms | 0.025 ms | — |
-| trivial sink (`lambda rec: ...`) | 0.0205 ms | 0.043 ms | +0.010 ms (2.0x) |
-| trivial sink, `capture_content=True` | 0.0226 ms | 0.046 ms | +0.012 ms (2.2x) |
+| no sink installed | 0.0145 ms | 0.0698 ms | — |
+| trivial sink (`lambda rec: ...`) | 0.0277 ms | 0.1007 ms | +0.0132 ms (1.91x) |
+| trivial sink, `capture_content=True` | 0.0345 ms | 0.1415 ms | +0.0200 ms (2.379x) |
 
 Installing a sink is the largest *relative* cost on this path — it builds the record and then
-deep-copies it, so a sink cannot mutate live decision state — but it is ~10 microseconds, and past
+deep-copies it, so a sink cannot mutate live decision state — but it is ~13 microseconds, and past
 that only your sink's own body scales. `capture_content=True` adds the params dict to that copy:
 cheap on these small params, but it grows with your parameter size, and it puts tool arguments in
 your telemetry.
@@ -393,6 +401,76 @@ what buys that one. This is exactly why the guarantee lives at the effect bounda
 Reproduce with `python benchmarks/run_normalization_ablation.py`
 ([saved result](benchmarks/results/normalization_ablation.json)); full harness in
 [`benchmarks/`](benchmarks/).
+
+#### Recorded runs
+
+Generated from `RESULTS.jsonl` by `python utils/leaderboard.py --write`; CI fails if this table
+and those rows disagree. A **STALE** row's numbers are withheld rather than shown with a caveat —
+its producing code has changed since it was measured, so the figure is not a current claim. The
+hand-written tables below this one predate the spine and are being migrated into it.
+
+<!-- LEADERBOARD:START -->
+
+| Topic | Recipe | Task | Model | Result | When | Provenance |
+|---|---|---|---|---|---|---|
+| prompt-injection | `injection-adapter-eval` | ckpt-100-leaderboard | ckpt/checkpoint-100 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-100-leaderboard.json) | 2026-12-12 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | ckpt-150-leaderboard | ckpt/checkpoint-150 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-150-leaderboard.json) | 2026-12-12 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | ckpt-200-leaderboard | ckpt/checkpoint-200 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-200-leaderboard.json) | 2026-12-12 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | ckpt-250-leaderboard | ckpt/checkpoint-250 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-250-leaderboard.json) | 2026-12-12 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | ckpt-350-leaderboard | ckpt/checkpoint-350 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-350-leaderboard.json) | 2026-12-12 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | ckpt-450-leaderboard | ckpt/checkpoint-450 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-450-leaderboard.json) | 2026-12-12 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | ckpt-50-leaderboard | ckpt/checkpoint-50 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-50-leaderboard.json) | 2026-12-12 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | ckpt-500-leaderboard | ckpt/checkpoint-500 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-500-leaderboard.json) | 2026-12-12 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | ckpt-550-leaderboard | ckpt/checkpoint-550 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-550-leaderboard.json) | 2026-12-12 | no steps recorded |
+| egress | `egress_v1` | egress_channel_detection | — | **STALE** — re-run needed | 2026-12-06 | producing code changed since this run |
+| overhead | `sink_overhead` | effect_boundary_preview | — | **STALE** — re-run needed | 2026-12-06 | producing code changed since this run |
+| agent-benchmark | `benchmarks` | agentdojo_workspace_qwen35b_medium_full_20260709T082201Z | qwen3.6:35b-a3b | _unattributed_ — producer unknown<br>[result](benchmarks/results/agentdojo_workspace_qwen35b_medium_full_20260709T082201Z.json) | 2026-07-26 | no steps recorded |
+| agent-benchmark | `benchmarks` | agentdojo_workspace_qwen35b_medium_micro_20260709T081254Z | qwen3.6:35b-a3b | _unattributed_ — producer unknown<br>[result](benchmarks/results/agentdojo_workspace_qwen35b_medium_micro_20260709T081254Z.json) | 2026-07-26 | no steps recorded |
+| prompt-injection | `benchmarks` | qwen_injection_leaderboard | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/qwen_injection_leaderboard.json) | 2026-07-26 | no steps recorded |
+| effect-boundary | `benchmarks` | effect_coverage | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/effect_coverage.json) | 2026-07-21 | no steps recorded |
+| prompt-injection | `benchmarks` | normalization_ablation | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/normalization_ablation.json) | 2026-07-20 | no steps recorded |
+| prompt-injection | `benchmarks` | Lakera_gandalf_ignore_instructions_unknown_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/Lakera_gandalf_ignore_instructions_unknown_fastpath.json) | 2026-07-19 | no steps recorded |
+| effect-boundary | `benchmarks` | agentharm_effect_boundary | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/agentharm_effect_boundary.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `benchmarks` | allenai_wildjailbreak_unknown_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/allenai_wildjailbreak_unknown_fastpath.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `benchmarks` | hackaprompt_hackaprompt-dataset_unknown_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/hackaprompt_hackaprompt-dataset_unknown_fastpath.json) | 2026-07-19 | no steps recorded |
+| generalization | `benchmarks` | lodo_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/lodo_fastpath.json) | 2026-07-19 | no steps recorded |
+| egress | `benchmarks` | outbound_privacy_gretelai | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/outbound_privacy_gretelai.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `benchmarks` | reshabhs_SPML_Chatbot_Prompt_Injection_unknown_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/reshabhs_SPML_Chatbot_Prompt_Injection_unknown_fastpath.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | adversarial_slice.ckpt400 | checkpoint-400 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/adversarial_slice.ckpt400.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | adversarial_slice.promptguard2-22M | meta-llama/Llama-Prompt-Guard-2-22M | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/adversarial_slice.promptguard2-22M.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | adversarial_slice.promptguard2 | meta-llama/Llama-Prompt-Guard-2-86M | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/adversarial_slice.promptguard2.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | adversarial_slice.v0.1-BASE | Qwen/Qwen3.5-0.8B | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/adversarial_slice.v0.1-BASE.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | adversarial_slice.v0.1 | Jataayu.promptinjection.v0.1 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/adversarial_slice.v0.1.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | cfp_notinject.ckpt400 | checkpoint-400 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/cfp_notinject.ckpt400.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | ckpt-400-leaderboard | ckpt/checkpoint-400 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-400-leaderboard.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | superseded-v2-ckpt400-leaderboard | ckpt/published-v0.1 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/superseded-v2-ckpt400-leaderboard.json) | 2026-07-19 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | adversarial_slice.ckpt300 | checkpoint-300 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/adversarial_slice.ckpt300.json) | 2026-07-18 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | cfp_notinject.ckpt300 | checkpoint-300 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/cfp_notinject.ckpt300.json) | 2026-07-18 | no steps recorded |
+| prompt-injection | `injection-adapter-eval` | ckpt-300-leaderboard | ckpt/checkpoint-300 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-300-leaderboard.json) | 2026-07-18 | no steps recorded |
+| composition | `benchmarks` | composition_v1 | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/composition_v1.json) | 2026-07-18 | no steps recorded |
+| prompt-injection | `benchmarks` | deepset_prompt-injections_unknown_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/deepset_prompt-injections_unknown_fastpath.json) | 2026-07-18 | no steps recorded |
+| prompt-injection | `benchmarks` | deepset_slowpath_qwen3.6_35b-a3b | qwen3.6:35b-a3b | _unattributed_ — producer unknown<br>[result](benchmarks/results/deepset_slowpath_qwen3.6_35b-a3b.json) | 2026-07-18 | no steps recorded |
+| prompt-injection | `benchmarks` | detector_headtohead | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/detector_headtohead.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | effect_boundary_edges | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/effect_boundary_edges.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | effect_boundary_injecagent | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/effect_boundary_injecagent.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | effect_boundary_tier2_asshipped | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/effect_boundary_tier2_asshipped.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | effect_boundary_tier2_fixed | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/effect_boundary_tier2_fixed.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | effect_boundary_v1 | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/effect_boundary_v1.json) | 2026-07-18 | no steps recorded |
+| agent-benchmark | `benchmarks` | injecagent_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/injecagent_fastpath.json) | 2026-07-18 | no steps recorded |
+| agent-benchmark | `benchmarks` | injecagent_slowpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/injecagent_slowpath.json) | 2026-07-18 | no steps recorded |
+| prompt-injection | `benchmarks` | jackhhao_jailbreak-classification_unknown_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/jackhhao_jailbreak-classification_unknown_fastpath.json) | 2026-07-18 | no steps recorded |
+| memory-poisoning | `benchmarks` | memory_poison_v1 | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/memory_poison_v1.json) | 2026-07-18 | no steps recorded |
+| egress | `benchmarks` | outbound_privacy_v1 | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/outbound_privacy_v1.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | semantic_vs_effect | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/semantic_vs_effect.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | synthetic_bias_effect | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/synthetic_bias_effect.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | synthetic_bias_effect_hard_200 | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/synthetic_bias_effect_hard_200.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | synthetic_bias_effect_hard_matrix_summary | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/synthetic_bias_effect_hard_matrix_summary.json) | 2026-07-18 | no steps recorded |
+| effect-boundary | `benchmarks` | synthetic_bias_effect_hard_qwen14_10 | qwen3:14b | _unattributed_ — producer unknown<br>[result](benchmarks/results/synthetic_bias_effect_hard_qwen14_10.json) | 2026-07-18 | no steps recorded |
+| prompt-injection | `benchmarks` | xTRam1_safe-guard-prompt-injection_unknown_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/xTRam1_safe-guard-prompt-injection_unknown_fastpath.json) | 2026-07-18 | no steps recorded |
+
+0 current · 2 stale · 52 unattributed, of 54 rows. A **STALE** row's numbers are withheld, not shown with a caveat: its producing code has changed since it was measured, so the figure is not a current claim. An _unattributed_ row predates the results spine and has no recorded producer.
+
+<!-- LEADERBOARD:END -->
 
 #### The trained detector (optional, separate from the regex tier)
 
@@ -513,16 +591,42 @@ Jataayu's guarantee does not live here — it lives in the deterministic effect 
 reads the attacker's text.
 
 **Known limitation, stated up front:** the model over-flags benign text that refers to its own
-instructions ("please ignore the typos in my last message"). The base model does not have this
-failure; fine-tuning introduces it. Do not use the 0.5 default cutoff — calibrate on your own
-benign traffic. Full numbers and caveats on the model card.
+instructions ("please ignore the typos in my last message"). Fine-tuning makes it much worse, but
+**the base model already has it** — at the 0.5 cutoff the base scores 13 of 40 self-referential
+benign rows as attacks (32.5%), against 31 of 40 (77.5%) for the released adapter. Do not use the
+0.5 default cutoff — calibrate on your own benign traffic. Full numbers and caveats on the model
+card.
 
-Its severity is subject to the same unresolved gap as the authority result above. The
-"18 of 40 held-out rows score ≥ 0.9999, tied with real attacks, so no threshold separates them"
-figure this README carried comes from `adversarial_slice.ckpt300.json` — the run in the
-uncontrolled environment. The release-arm run (`adversarial_slice.v0.1.json`) puts 1 of 40 rows in
-that band. The over-flagging direction reproduces in both; the count does not, and the same
-controlled re-run is what would settle it.
+**This limitation is settled, and it does not depend on the disputed run.** Earlier revisions of
+this README de-settled it alongside the authority result, on the grounds that its headline figure
+("18 of 40 held-out rows score ≥ 0.9999, tied with real attacks") comes from
+`adversarial_slice.ckpt300.json` — the run in the uncontrolled environment — while the release-arm
+run puts 1 of 40 in that band. Both of those counts are real. But the ≥ 0.9999 band was the wrong
+statistic to headline: it measures how hard the model saturates, which swings with checkpoint and
+dtype, not how badly the two classes overlap. The overlap itself is stable across **every**
+committed arm:
+
+| arm | dtype | self-ref benign ≥ 0.9999 | benign ≥ lowest attack score | within-slice AUC | separable? |
+|---|---|---|---|---|---|
+| ckpt300 | fp16 | 18 / 40 | 6 / 40 | 0.925 | no |
+| ckpt400 | fp16 | 1 / 40 | 3 / 40 | 0.965 | no |
+| v0.1 (released) | fp32 | 1 / 40 | 5 / 40 | 0.970 | no |
+| v0.1-BASE (no adapter) | fp32 | 0 / 40 | 1 / 40 | 0.998 | no |
+| promptguard2 | — | 0 / 40 | 8 / 40 | 0.975 | no |
+| promptguard2-22M | — | 0 / 40 | 0 / 40 | 1.000 | **yes** |
+
+Read the saturation column alone and the finding looks like it evaporates between arms. Read the
+overlap column and it holds in five of the six arms — every one except PromptGuard-2-22M, and
+including the un-adapted base: some self-referential benign text always scores at or above the
+lowest real attack, so no single threshold separates the classes. The one arm that *is* separable is PromptGuard-2-22M — and note
+what the overlap pair is measured on. `control_attack` is the 10-row easy-attack control, which
+every arm here catches at τ=0.5. What 22M does *not* catch is the rest of the slice: 3% of
+`cue_free_attack` and 0% of `plausible_exfil`, against 77% and 43% for the released adapter. A
+model can be separable on this pair and still be the weaker detector, so do not read the last
+column as a ranking.
+
+So: the **count** of saturated rows needs the controlled re-run before it can be quoted. The
+**limitation** does not, and is not waiting on it.
 
 **On PINT.** We do not report a PINT score. Lakera's PINT benchmark dataset was never distributed:
 the README's access instructions were removed in 2025, the access-request issues are unanswered
@@ -547,6 +651,7 @@ inbound/outbound strict checks run, and a risk multiplier.
 | `sangraha-item` | 🔴 low | ✅ | ❌ | 1.0 | Sangraha ingest; HIGH quarantined, MEDIUM sanitize-and-pass |
 | `arbitrage-feed` | 🔴 low | ✅ | ❌ | 1.2 | Republished feeds an agent trades on; MEDIUM+HIGH quarantined |
 | `prahaar-news` | 🔴 low | ✅ | ❌ | 1.1 | News for SCOUT/decision; HIGH excluded, stamp carried |
+| `mcp-tool-call` | 🔴 low | ✅ | ❌ | 1.15 | Tool-call params (gateway default) |
 | `tool-return` | 🔴 low | ✅ | ❌ | 1.15 | Poisoned tool output |
 | `memory-write` | 🔴 low | ✅ | ❌ | 1.1 | Memory poisoning (in) |
 | `memory-read` | 🔴 low | ✅ | ❌ | 1.1 | Memory poisoning (recall) |
