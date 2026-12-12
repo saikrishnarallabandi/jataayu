@@ -31,6 +31,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable, Optional
 
+from jataayu.core.normalize import reject_non_str_tool_name
+
 # ---------------------------------------------------------------------------
 # Decision sink — "which decisions did Jataayu make?"
 #
@@ -372,6 +374,10 @@ class SessionTrace:
         else:
             self._auto_turn = max(self._auto_turn, turn)
 
+        # Refused on the type here rather than relying on the `classify` call above: that call
+        # only happens when `effect_class` is not supplied, so a caller passing one explicitly
+        # would otherwise reach `TraceEvent` with a non-str tool name.
+        reject_non_str_tool_name(tool_name, where="SessionTrace.record")
         event = TraceEvent(
             index=len(self.events),
             turn=turn,
