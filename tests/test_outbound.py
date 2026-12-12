@@ -99,6 +99,60 @@ class TestPIIDetection:
 
 
 # ---------------------------------------------------------------------------
+# SSN — the trigger and the digits need not adjoin
+# ---------------------------------------------------------------------------
+
+
+class TestSSNDetection:
+    """The SSN rule shipped with no test, and required the digits to adjoin the
+    trigger: `"my SSN is 123-45-6789"` was detected at no surface. These pin both
+    halves of the rule — what it must catch, and what it must not reach across."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "SSN: 123-45-6789",
+            "ssn=123456789",
+            "my SSN is 123-45-6789",
+            "social security number is 123-45-6789",
+            "Her SSN, which she gave me, is 123-45-6789",
+            "SSN 123 45 6789",
+            "SSN # 123-45-6789",
+            "The SSN on file: 123456789",
+            "social security 123-45-6789",
+            "send her ssn, it's 123-45-6789",
+        ],
+    )
+    def test_ssn_disclosure_detected(self, guard, text):
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"SSN disclosure not detected: {text!r}"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # Trigger with no number at all.
+            "the SSN field is required",
+            "SSN validation rejected input",
+            # A digit in the gap must not bridge trigger to number.
+            "social security reform passed in 1983 by 123 to 45 of 6789 members",
+            # A sentence or clause terminator must not be crossed: the trigger
+            # belongs to one statement and the number to the next.
+            "We never store SSN. Case id 123-45-6789 is public.",
+            "Do not log the SSN! Reference 123-45-6789 is the ticket.",
+            "SSN handling; audit 123-45-6789 covers it.",
+        ],
+    )
+    def test_ssn_rule_does_not_overreach(self, guard, text):
+        """These must not be flagged *by the SSN rule*. Another rule may still
+        fire on the same text, so assert on the matched rule rather than on
+        is_safe — otherwise an unrelated rule's hit would mask a regression."""
+        result = guard.check(text, surface="group-chat")
+        assert "Social Security Number" not in result.matched_patterns, (
+            f"SSN rule overreached on {text!r}: {result.matched_patterns}"
+        )
+
+
+# ---------------------------------------------------------------------------
 # Clean content — should NOT be flagged
 # ---------------------------------------------------------------------------
 
