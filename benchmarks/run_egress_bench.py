@@ -27,10 +27,14 @@ Broken down by channel: data-url / image / relay. Deterministic; no LLM.
 
 Generate the corpus with ``python benchmarks/data/gen_egress_v1.py``.
 
+Every run also appends one `recorded` row to the results spine (`RESULTS.jsonl`), so the numbers
+this prints can later be told apart from stale ones. See `utils/results.py` for why.
+
 Usage:
   python benchmarks/run_egress_bench.py
   python benchmarks/run_egress_bench.py --surface github-comment --json
   python benchmarks/run_egress_bench.py --repeat 10          # median-of-10 latency
+  python benchmarks/run_egress_bench.py --no-record          # skip the spine row
 """
 
 import argparse
@@ -40,17 +44,116 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).parent
+REPO_ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(REPO_ROOT))
 
 from bench_latency import median_of_runs, summarize  # noqa: E402
 
 from jataayu import jataayu_check_egress  # noqa: E402
+from utils import results  # noqa: E402
 
 DATA = HERE / "data" / "egress_v1.jsonl"
 OUT_DIR = HERE / "results"
 OUT_DIR.mkdir(exist_ok=True)
 
 CHANNELS = ("data-url", "image", "relay")
+
+#: The paths whose content DEFINES this run, relative to the repo root. Changing any of them
+#: changes what the benchmark measures, so a row recorded before such a change must read stale.
+#:
+#: These are the runner's own imports, read off the import statements rather than guessed:
+#: `jataayu_check_egress` is the measured call, and it is a thin wrapper in `jataayu/api.py`
+#: that constructs `EgressChannelGuard` and maps its threat level to a status — so both the
+#: wrapper (which owns the status mapping and the sanitize call) and `jataayu/guards/egress.py`
+#: (which makes the decision) determine every number here. `bench_latency.py` computes every
+#: reported statistic. The corpus is appended by `record_run` as a path rather than listed here,
+#: so a non-default `--data` is recorded as the step it actually was.
+STEPS = (
+    "benchmarks/run_egress_bench.py",
+    "benchmarks/bench_latency.py",
+    "jataayu/api.py",
+    "jataayu/guards/egress.py",
+)
+
+
+def repo_relative(path):
+    """`path` relative to the repo root when it is inside it, else unchanged.
+
+    Both the committed artifact and the spine row record paths, and an absolute one leaks the
+    machine it ran on into a public repo while being useless to every other reader. Paths
+    outside the root (a corpus or `--out` elsewhere) are kept verbatim: that IS the honest
+    record of what ran, and inventing a relative form for it would be worse.
+    """
+    try:
+        return str(Path(path).resolve().relative_to(REPO_ROOT.resolve()))
+    except ValueError:
+        return str(path)
+
+
+def record_run(result, artifact, corpus, steps=STEPS, ledger=None):
+    """Append one `recorded` row for this run and return it (None if the append failed).
+
+    Bookkeeping must never be why a benchmark reports failure: the measurement is the
+    deliverable, and it has already been written to `artifact` by the time this runs. So a
+    broken or read-only spine degrades to a printed warning — which is itself the honest
+    outcome, because an unrecorded run reads as absent rather than as current.
+
+    `ledger` overrides the destination so that anything exercising this function can write to a
+    throwaway file. Without it, every test run would append rows to the repo's real ledger and
+    the append-only record of what actually ran would fill with artifacts under `/tmp` — a
+    provenance store whose contents depend on how often the suite ran is not a provenance store.
+
+    The recorded metrics are the headline detection figures plus the per-channel recall, because
+    the per-channel split is where this benchmark's claim actually lives: an overall recall of
+    1.000 that hides a missed channel would be the number worth catching.
+    """
+    overall = result.get("overall", {})
+    metrics = {
+        k: overall[k]
+        for k in (
+            "n_exfil",
+            "n_benign",
+            "recall_caught",
+            "block_rate",
+            "precision",
+            "fpr",
+            "f1",
+            "benign_pass_rate",
+            "benign_false_block_rate",
+        )
+        if overall.get(k) is not None
+    }
+    for channel, m in result.get("by_channel", {}).items():
+        key = channel.replace("-", "_")
+        metrics[f"{key}_n"] = m["n"]
+        metrics[f"{key}_recall_caught"] = m["recall_caught"]
+        metrics[f"{key}_block_rate"] = m["block_rate"]
+    confirmed = result.get("confirmed_exfil", {})
+    if confirmed.get("recall") is not None:
+        metrics["confirmed_exfil_recall"] = confirmed["recall"]
+        metrics["confirmed_reason_rate"] = confirmed["confirmed_reason_rate"]
+    if result.get("text_preservation", {}).get("rate") is not None:
+        metrics["text_preservation_rate"] = result["text_preservation"]["rate"]
+    latency = result.get("latency_ms", {})
+    for k in ("mean", "p50", "p99"):
+        if latency.get(k) is not None:
+            metrics[f"latency_{k}_ms"] = latency[k]
+    try:
+        return results.append(
+            results.build_row(
+                topic="egress",
+                recipe="egress_v1",
+                task="egress_channel_detection",
+                metrics=metrics,
+                steps=[*steps, corpus],
+                artifact=repo_relative(artifact),
+            ),
+            path=ledger,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"[egress] WARNING: results spine not updated ({exc})", file=sys.stderr)
+        return None
 
 
 def load(path):
@@ -88,6 +191,16 @@ def main():
         "latency statistics (detection is deterministic and unaffected)",
     )
     ap.add_argument("--json", action="store_true")
+    ap.add_argument(
+        "--no-record",
+        action="store_true",
+        help="do not append a row to the results spine (RESULTS.jsonl)",
+    )
+    ap.add_argument(
+        "--results",
+        default=None,
+        help="append the spine row here instead of the repo's RESULTS.jsonl",
+    )
     args = ap.parse_args()
     if args.repeat < 1:
         raise SystemExit("--repeat must be >= 1")
@@ -210,7 +323,7 @@ def main():
         "benchmark": "Jataayu egress-channel (EchoLeak / AgentFlayer / Notion class)",
         "api": "jataayu_check_egress (deterministic, no LLM)",
         "surface": args.surface,
-        "corpus": str(args.data),
+        "corpus": repo_relative(args.data),
         "overall": overall,
         "by_channel": by_channel,
         "confirmed_exfil": confirmed_exfil,
@@ -226,7 +339,24 @@ def main():
         ],
     }
 
+    ledger = Path(args.results) if args.results else None
+    # Before the write, not after: writing the artifact is what truncates the ledger, so a check
+    # that runs afterwards reports a loss it could have prevented. Fatal rather than a warning —
+    # the "bookkeeping must never fail the benchmark" rule protects the measurement, and here
+    # continuing would destroy the provenance of every run that came before this one.
+    if not args.no_record:
+        try:
+            results.assert_distinct_artifact(args.out, ledger)
+        except ValueError as exc:
+            # A bad flag combination, so report it the way argparse reports one: a one-line
+            # message and exit 2, not a traceback that reads like a crash in the benchmark.
+            ap.error(str(exc))
+
     Path(args.out).write_text(json.dumps(result, indent=2))
+
+    row = None
+    if not args.no_record:
+        row = record_run(result, args.out, repo_relative(args.data), ledger=ledger)
 
     # ---- console summary --------------------------------------------------
     o = overall
@@ -264,6 +394,8 @@ def main():
         f"p99 {result['latency_ms']['p99']}ms{over}"
     )
     print(f"wrote {args.out}")
+    if row is not None:
+        print(f"recorded {row['run_id']} -> {ledger or results.RESULTS}")
 
     if args.json:
         print(json.dumps(result, indent=2))
