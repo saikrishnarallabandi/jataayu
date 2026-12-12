@@ -170,7 +170,8 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         ["financial"],
     ),
     (
-        r"\b(bank\s+account|routing\s+number|account\s+number)\s*[:=]?\s*[\d\-]+",
+        r"\b(bank\s+account|routing\s+number|account\s+number)"
+        r"\s*(?::|=|is|was|are)?\s*(?:\d[\d\-]*){8,}",
         ThreatType.PRIVACY_VIOLATION,
         0.90,
         "Bank account details",

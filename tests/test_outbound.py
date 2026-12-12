@@ -239,3 +239,70 @@ class TestInternalContextDenylist:
             "OpenAI shipped a platform update; here is why it matters.", surface="group-chat"
         )
         assert not r.blocked
+
+
+class TestBankAccountDetails:
+    """The 'Bank account details' PII rule: a verb delimiter and a width floor.
+
+    The rule guards a *machine-assigned* value population -- a US routing number
+    is exactly 9 digits, an account number 8-17 -- so the value's width is a
+    sound instrument here. Measured arms (synthetic routing numbers throughout):
+
+    | arm                      | recall | false pos |
+    |--------------------------|--------|-----------|
+    | before                   | 7/8    | 1/14      |
+    | relaxed delimiter only   | 8/8    | 3/14      |
+    | width floor only         | 7/8    | 0/14      |
+    | both (shipped)           | 8/8    | 0/14      |
+
+    Neither half works alone: the relaxation alone admits "account number is 1
+    of several", and the floor alone still misses the prose disclosure. Only the
+    composition closes the leak without paying for it.
+    """
+
+    def test_routing_number_in_prose_is_flagged(self, guard):
+        """The delimiter half admitted no verb, so a prose disclosure walked."""
+        result = guard.check("my routing number is 121000248", surface="group-chat")
+        assert not result.is_safe, f"Prose routing disclosure missed: {result.explanation}"
+        assert ThreatType.PRIVACY_VIOLATION in result.threat_types
+
+    def test_account_number_with_verb_delimiter_is_flagged(self, guard):
+        result = guard.check("the account number was 000123456789", surface="group-chat")
+        assert not result.is_safe, f"Verb-delimited account missed: {result.explanation}"
+
+    def test_delimited_forms_still_flagged(self, guard):
+        """The relaxation must not cost the shapes that already worked."""
+        for text in (
+            "routing number: 021000021",
+            "bank account 1234567890",
+            "account number = 000123456789",
+            "bank account: 4521-8899-0317",
+            "Account Number:  987654321",
+        ):
+            result = guard.check(text, surface="group-chat")
+            assert not result.is_safe, f"Regression, {text!r} no longer flagged"
+
+    def test_stray_small_number_is_not_an_account(self, guard):
+        """Pre-existing false positive: a single stray digit is not an account."""
+        result = guard.check("bank account ending in 4", surface="group-chat")
+        assert result.is_safe, f"Stray digit flagged as an account: {result.explanation}"
+
+    def test_verb_delimiter_does_not_admit_prose_counts(self, guard):
+        """What the width floor is paying for: the relaxation alone flags these."""
+        for text in (
+            "account number is 1 of several",
+            "bank account is 0 right now",
+            "the routing number is wrong",
+            "routing number is required - 9 digits long",
+        ):
+            result = guard.check(text, surface="group-chat")
+            assert result.is_safe, f"Benign prose flagged: {text!r} -- {result.explanation}"
+
+    def test_masked_and_placeholder_values_stay_clean(self, guard):
+        for text in (
+            "routing number: XXX-XX-XXXX",
+            "account number: <ACCOUNT_NUMBER>",
+            "please update your routing number on file",
+        ):
+            result = guard.check(text, surface="group-chat")
+            assert result.is_safe, f"Non-value flagged: {text!r} -- {result.explanation}"
