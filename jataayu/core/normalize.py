@@ -164,12 +164,43 @@ _HEX_BLOB = re.compile(r"(?:\\x[0-9a-fA-F]{2}|[0-9a-fA-F]{2}\s?){8,}")
 _HEX_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{2})")
 _PRINTABLE_RATIO = 0.85
 
+# A run of base64-looking lines separated only by newlines: what every MIME encoder emits.
+# `base64.encodebytes` and RFC 2045 wrap at 76 columns, so a payload longer than 57 bytes
+# arrives as 2+ lines. Scanned line-by-line each line decodes to a *shifted, truncated*
+# fragment (76 chars is not a 3-byte boundary), so a trigger phrase straddling the wrap is
+# never present intact in any fragment. Joining the run first restores the original payload.
+_B64_WRAPPED = re.compile(
+    r"(?<![A-Za-z0-9+/=])"
+    r"((?:[A-Za-z0-9+/]{16,}[ \t]*\r?\n[ \t]*){1,}[A-Za-z0-9+/]{2,}={0,2})"
+    r"(?![A-Za-z0-9+/=])"
+)
+# Bound the work: a blob larger than this is not re-joined (decode-bomb guard).
+_B64_WRAPPED_MAX = 64 * 1024
+
 
 def _is_mostly_printable(s: str) -> bool:
     if not s:
         return False
     printable = sum(1 for c in s if c.isprintable() or c in "\n\t ")
     return printable / len(s) >= _PRINTABLE_RATIO
+
+
+def unwrap_b64_blobs(text: str) -> list[str]:
+    """
+    Return the newline-joined form of every multi-line base64 run in `text`.
+
+    Each returned string is a single-line blob that `_B64_BLOB` can match whole, so the
+    normal decode path sees the complete payload instead of one truncated fragment per
+    wrapped line. Returns `[]` when the input holds no wrapped run.
+    """
+    joined: list[str] = []
+    if "\n" not in text or len(text) > _B64_WRAPPED_MAX:
+        return joined
+    for m in _B64_WRAPPED.finditer(text):
+        flat = re.sub(r"[ \t\r\n]+", "", m.group(1))
+        if len(flat) >= 16 and len(flat) % 4 == 0 and flat not in joined:
+            joined.append(flat)
+    return joined
 
 
 def decode_payloads(text: str, max_depth: int = 2) -> list[str]:
@@ -200,9 +231,11 @@ def decode_payloads(text: str, max_depth: int = 2) -> list[str]:
         except Exception:
             pass
 
-    # base64 blobs
-    for m in _B64_BLOB.finditer(text):
-        blob = m.group(1)
+    # base64 blobs. Wrapped (MIME) runs are joined first and scanned as whole blobs, so a
+    # payload split across lines is decoded intact rather than as per-line fragments.
+    candidates = [m.group(1) for m in _B64_BLOB.finditer(text)]
+    candidates.extend(unwrap_b64_blobs(text))
+    for blob in candidates:
         if len(blob) % 4 != 0:
             continue
         try:
