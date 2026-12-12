@@ -504,12 +504,13 @@ class Policy:
         Returns:
             Profile dict — starts from built-in SURFACE_PROFILES, then applies overrides.
         """
+        from jataayu.core.normalize import normalize_surface
         from jataayu.surfaces.profiles import SURFACE_PROFILES
 
         # Start with built-in profile
         profile = dict(
             SURFACE_PROFILES.get(
-                surface,
+                normalize_surface(surface),
                 {
                     "trust_level": "medium",
                     "inbound_strict": True,

@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from jataayu.core.engine import JataayuEngine, LLMBackend
+from jataayu.core.normalize import normalize_surface
 from jataayu.core.threat import ThreatLevel, ThreatResult, ThreatType
 
 
@@ -515,7 +516,7 @@ def _is_gtm_surface(surface: str) -> bool:
     """True for explicit go-to-market surfaces (github/public) where a to-market product name is
     expected. Everything else — group/whatsapp/discord and the default/unknown — is treated as
     social (strict), so a product codename is held there."""
-    s = (surface or "").lower()
+    s = normalize_surface(surface)
     return ("github" in s) or ("public" in s)
 
 
@@ -893,7 +894,7 @@ class OutboundGuard(JataayuEngine):
         matched = []
         threat_types: set[ThreatType] = set()
         max_score = 0.0
-        multiplier = OUTBOUND_SURFACE_MULTIPLIERS.get(surface, 1.0)
+        multiplier = OUTBOUND_SURFACE_MULTIPLIERS.get(normalize_surface(surface), 1.0)
         active_cats = set(self.config.check_categories)
 
         # Check PII patterns

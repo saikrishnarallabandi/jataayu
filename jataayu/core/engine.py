@@ -13,6 +13,7 @@ import os
 from abc import ABC, abstractmethod
 from typing import Optional
 
+from jataayu.core.normalize import normalize_surface
 from jataayu.core.threat import ThreatResult
 from jataayu.surfaces.profiles import SURFACE_PROFILES
 
@@ -230,7 +231,7 @@ class JataayuEngine(ABC):
     def get_surface_profile(self, surface: str) -> dict:
         """Resolve a surface name to its profile dict."""
         return SURFACE_PROFILES.get(
-            surface,
+            normalize_surface(surface),
             {
                 "trust_level": "medium",
                 "description": f"Unknown surface: {surface}",

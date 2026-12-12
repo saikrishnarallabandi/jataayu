@@ -270,3 +270,28 @@ def normalized_views(text: str, *, include_deleet: bool = True) -> list[str]:
             views.append(frag)
 
     return views
+
+
+# ---------------------------------------------------------------------------
+# Surface-name canonicalization
+# ---------------------------------------------------------------------------
+# Every guard resolves a caller-supplied `surface` string against a fixed table: risk
+# multipliers (inbound/outbound), taint sources, and trust profiles. Those lookups were plain
+# `dict.get(surface, <default>)`, so the *name* was matched byte-for-byte while the *content*
+# around it went through full normalization. A caller passing "GitHub-Issue" or " email"
+# therefore missed its own table entry and silently inherited the permissive default — the
+# surface reached the guard but never reached the table that tells the guard how to treat it.
+#
+# Canonicalizing here keeps that policy decision in one place. Deliberately narrow: case folding
+# and whitespace only. It does NOT map aliases or guess at unknown names — an unrecognized
+# surface must still land on the caller's documented default, because inventing a mapping would
+# silently reclassify a surface the operator never configured.
+def normalize_surface(surface: str | None) -> str:
+    """Canonical form of a surface name for table lookup: casefolded, whitespace-collapsed.
+
+    `None` and non-strings normalize to "" so a lookup misses and the caller's default applies,
+    rather than raising inside a guard.
+    """
+    if not isinstance(surface, str):
+        return ""
+    return re.sub(r"\s+", "-", surface.strip().casefold())
