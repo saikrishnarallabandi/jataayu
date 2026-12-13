@@ -161,6 +161,66 @@ _HSPACE_CHARS = (
 )
 _HSPACE = f"[{_HSPACE_CHARS}]"
 
+# Every boundary `str.splitlines()` honours -- the ASCII five, the C0 information
+# separators, and the three Unicode ones. Excluding only `\n` from a label-to-value gap
+# leaves nine ways to join two lines: `Bank account summary Invoice 98765432 is
+# paid.` was redacted to `[REDACTED] is paid.`, destroying the sender's prose and the
+# invoice number, while the identical message with `\n` passed untouched. `str` already
+# knows what ends a line, so the set is re-derived from it in
+# `test_linebreak_chars_match_str_splitlines` rather than enumerated from memory --
+# the same checked-not-trusted contract `_HSPACE` carries, and for the same reason:
+# every hand-written version of a separator class here has been wrong in both
+# directions.
+_LINEBREAK_CHARS = "\\n\\x0b\\x0c\\r\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029"
+
+# What may sit between a financial trigger and its digits. A bounded run of *label
+# vocabulary* -- the connectives, determiners and field names people actually write
+# between "account" and the number -- rather than arbitrary same-line text.
+#
+# The free-form version (`[^\d.!?;\n]{0,20}?`) was the opposite failure to the closed
+# alternation it replaced: it admitted any prose, so `Bank account closed per ticket
+# 12345678.` and `The bank account received $12000000 in deposits.` both scored
+# 0.90/BLOCKED and were redacted to `[REDACTED].` -- the span is both detector and
+# removal here, so an over-wide gap deletes the sender's sentence. Naming the vocabulary
+# keeps `details:`/`on file is`/`for the wire:` matching while refusing the verbs and
+# nouns that reclassify the digits as a ticket, an invoice or a deposit.
+#
+# The list is derived from the rows' own passing fixtures, not from imagination -- a
+# first pass written from the account phrasings alone dropped `Her SSN, which she gave
+# me, is ...` and `send her ssn, it's ...`, because the SSN row's disclosures carry
+# pronouns and a handing-over verb that account disclosures do not. Guessing the
+# vocabulary is the same mistake as guessing a separator class; when adding a row to
+# this gap, run its fixtures first.
+_FINANCIAL_LABEL_WORDS = (
+    r"(?:no|num|nos|number|numbers|details|detail|info|information|id|ending|for|the"
+    r"|is|was|are|it|its|on|file|of|my|our|his|her|hers|their|theirs|she|he|they|me"
+    r"|us|him|them|you|your|a|an|and|to|in|at|wire|transfer|ref|reference|which|that"
+    r"|here|below|as|follows|gave|gives|given|sent|sends|shared|said|says|reads"
+    # The clitic in `it's`/`account's`, as its own token: the apostrophe is a
+    # separator in the class above, so the trailing `s` arrives alone.
+    r"|s)"
+)
+_FINANCIAL_GAP = r"(?:[" + _HSPACE_CHARS + r"]|[:=#\-,/()']|" + _FINANCIAL_LABEL_WORDS + r"){0,24}?"
+
+# A pasted account field puts its value BELOW the label, and that is the disclosure the
+# free-form gap missed outright: `Account number:\n  1234 5678 9012` scored
+# 0.000/CLEAN and went out whole to a group chat. So one line break is permitted --
+# but only directly after a colon-terminated label, which is what a pasted field looks
+# like, and only one: CRLF counts as the single boundary it is, while a blank line means
+# the digits belong to a new paragraph (`Account number:\n\n98765432 is the invoice`
+# stays clean).
+_FINANCIAL_VALUE_BELOW_LABEL = (
+    r"(?:["
+    + _HSPACE_CHARS
+    + r"]*[:=]["
+    + _HSPACE_CHARS
+    + r"]*(?:\r\n|["
+    + _LINEBREAK_CHARS
+    + r"])["
+    + _HSPACE_CHARS
+    + r"]*)?"
+)
+
 # Verbs that make a nearby amount a COST or a VALUATION rather than a liability:
 # "the debt cleanup *costs* $500", "paying down debt *saved* $12,000". Used to keep
 # the debt rule's trigger-to-amount gap wide (creditors and adverbs live there) while
@@ -205,10 +265,15 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
     ),
     (
         # The trigger and the digits need not adjoin: "my SSN is 123-45-6789" is a
-        # disclosure. The gap is bounded and may not contain a digit (so an unrelated
-        # number cannot bridge it) nor a sentence/clause terminator (so a trigger in
-        # one sentence cannot claim a number in the next).
-        r"\b(ssn|social\s+security(\s+number)?)\b[^\d.!?;\n]{0,25}?\d{3}[-\s]?\d{2}[-\s]?\d{4}\b",
+        # disclosure. This row is where the free-form gap was first written, and the
+        # account row below copied it as a pre-reviewed sibling contract -- so when
+        # review found that gap over-reaching into unrelated prose and under-reaching
+        # past a line break, the defect was in both rows, not one. Both now carry the
+        # named label vocabulary and the pasted-field allowance.
+        r"\b(ssn|social\s+security(\s+number)?)\b"
+        + _FINANCIAL_GAP
+        + _FINANCIAL_VALUE_BELOW_LABEL
+        + r"\d{3}[-\s]?\d{2}[-\s]?\d{4}\b",
         ThreatType.PRIVACY_VIOLATION,
         0.98,
         "Social Security Number",
@@ -253,14 +318,27 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # `Account #:`, `Account number -- `). Every fixture had put the digits
         # immediately after the delimiter, so the slot the regex pins was never varied.
         #
-        # The gap carries the SSN row's contract (see above), for the same reasons:
-        # bounded width, no digit (an unrelated number must not bridge it), and no
-        # sentence/clause terminator or line break (a trigger in one sentence must not
-        # claim a number in the next). Those three exclusions are what keep
-        # `We reviewed the bank account.\n\n2026 revenue was 12345678` clean.
+        # Widening that delimiter to any same-line text then failed the other way, on
+        # both axes at once. Over-reach: `Bank account closed per ticket 12345678.` and
+        # `The bank account received $12000000 in deposits.` scored 0.90/BLOCKED and
+        # were redacted to `[REDACTED].`, deleting the sender's sentence along with a
+        # ticket ID and a deposit amount that were never account numbers. Under-reach:
+        # the gap excluded `\n` but none of the other nine boundaries `str.splitlines()`
+        # knows, so `Bank account summary Invoice 98765432 is paid.` joined two
+        # lines and ate the invoice -- while the pasted field that puts the value BELOW
+        # its label, `Account number:\n  1234 5678 9012`, scored 0.000/CLEAN and went
+        # out whole.
+        #
+        # So the gap names its vocabulary (`_FINANCIAL_GAP`) instead of excluding a
+        # handful of characters, and the pasted-field form is matched explicitly
+        # (`_FINANCIAL_VALUE_BELOW_LABEL`) instead of falling out of a permissive class.
+        # Both are shared with the SSN row above, which had the same defect.
         r"\b(bank\s+account|routing\s+number|account\s+number)"
-        r"[^\d.!?;\n]{0,20}?"
-        r"\d(?:(?:[\d\-]|" + _HSPACE + r")*\d){7,}",
+        + _FINANCIAL_GAP
+        + _FINANCIAL_VALUE_BELOW_LABEL
+        + r"\d(?:(?:[\d\-]|"
+        + _HSPACE
+        + r")*\d){7,}",
         ThreatType.PRIVACY_VIOLATION,
         0.90,
         "Bank account details",

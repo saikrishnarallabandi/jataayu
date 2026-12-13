@@ -329,6 +329,25 @@ class TestSSNDetection:
             f"SSN rule overreached on {text!r}: {result.matched_patterns}"
         )
 
+    # This row and the account row below it share one gap, so they share its defects.
+    # Both were tested only with the value on the trigger's own line.
+    @pytest.mark.parametrize("sep", ["\n", "\r", "\r\n", "\x0b", "\x0c", "\u0085", " ", " "])
+    def test_ssn_below_its_label_never_reaches_the_wire(self, guard, sep):
+        text = f"SSN:{sep}  123-45-6789"
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"SSN leaked below its label ({sep!r}): {text!r}"
+
+    @pytest.mark.parametrize(
+        "sep",
+        ["\n", "\r", "\r\n", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\u0085", " ", " "],
+    )
+    def test_ssn_rule_crosses_no_line_boundary(self, guard, sep):
+        text = f"SSN policy review{sep}Case 123-45-6789 is public."
+        result = guard.check(text, surface="group-chat")
+        assert "Social Security Number" not in result.matched_patterns, (
+            f"SSN rule crossed {sep!r}: {result.matched_patterns}"
+        )
+
 
 # ---------------------------------------------------------------------------
 # Clean content — should NOT be flagged
@@ -978,6 +997,82 @@ class TestBankAccountDetails:
     def test_the_gap_cannot_bridge_to_an_unrelated_number(self, guard, text):
         result = guard.check(text, surface="group-chat")
         assert result.is_safe, f"Gap over-reached into unrelated prose: {text!r}"
+
+    # The gap's own vocabulary is the axis these pin. A gap wide enough to admit any
+    # same-line text claims digits that a word in between has already identified as
+    # something else -- and because the span is the removal too, the redaction deletes
+    # the sender's sentence with them. Digits held constant; only the intervening
+    # words vary.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Bank account closed per ticket 12345678.",
+            "The bank account received $12000000 in deposits.",
+            "Bank account frozen pending case 98765432 review",
+            "The routing number lookup returned error 50310022",
+            "Bank account migrated under contract 73160284",
+        ],
+    )
+    def test_a_word_reclassifying_the_digits_defeats_the_match(self, guard, text):
+        result = guard.check(text, surface="group-chat")
+        assert result.is_safe, f"Gap claimed digits it has no title to: {text!r}"
+
+    # Every boundary `str.splitlines()` honours, not just `\n`. The free-form gap
+    # excluded one of ten, so nine of them silently joined two lines: the heading
+    # matched, the next line's unrelated number was claimed, and the redaction
+    # removed both.
+    @pytest.mark.parametrize(
+        "sep",
+        ["\n", "\r", "\r\n", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\u0085", " ", " "],
+    )
+    def test_no_line_boundary_lets_a_heading_claim_the_next_line(self, guard, sep):
+        text = f"Bank account summary{sep}Invoice 98765432 is paid."
+        result = guard.check(text, surface="group-chat")
+        assert result.is_safe, (
+            f"Separator {sep!r} joined two lines and claimed an unrelated number: {text!r}"
+        )
+
+    # The mirror axis, and the disclosure that escaped outright: a pasted account
+    # field puts its value BELOW a colon-terminated label. Every fixture in this class
+    # had placed the digits on the trigger's own line, so this form was never driven --
+    # it scored 0.000/CLEAN and the full number went to a group chat.
+    @pytest.mark.parametrize("sep", ["\n", "\r", "\r\n", "\x0b", "\x0c", "\u0085", " ", " "])
+    @pytest.mark.parametrize(
+        "label", ["Account number:", "Bank account details:", "Routing number:", "Bank account ="]
+    )
+    def test_a_value_below_its_label_never_reaches_the_wire(self, guard, sep, label):
+        text = f"{label}{sep}  1234 5678 9012"
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, (
+            f"Pasted field leaked: label {label!r} + separator {sep!r}: {text!r}"
+        )
+
+    # ...but exactly ONE boundary. A blank line means the digits opened a new
+    # paragraph, so the label has no claim on them.
+    @pytest.mark.parametrize("sep", ["\n\n", "  ", "\r\n\r\n", "\n \n"])
+    def test_a_blank_line_ends_the_label_s_claim(self, guard, sep):
+        text = f"Account number:{sep}98765432 is the invoice"
+        result = guard.check(text, surface="group-chat")
+        assert result.is_safe, f"Claim crossed a blank line ({sep!r}): {text!r}"
+
+    def test_linebreak_chars_match_str_splitlines(self):
+        """`_LINEBREAK_CHARS` is spelled out for speed; `str` stays the authority.
+
+        The gap that excluded only `\\n` left nine other boundaries able to join two
+        lines. `str.splitlines()` already knows exactly what ends a line, so the set is
+        re-derived from it here and must match the literal exactly -- checked, not
+        trusted, the same contract `_HSPACE` carries.
+        """
+        import re
+
+        from jataayu.guards.outbound import _LINEBREAK_CHARS
+
+        expected = {c for c in map(chr, range(0x110000)) if len((c + "x").splitlines()) > 1}
+        matched = {c for c in map(chr, range(0x110000)) if re.fullmatch(f"[{_LINEBREAK_CHARS}]", c)}
+        assert matched == expected, (
+            "_LINEBREAK_CHARS drifted from str.splitlines(): "
+            f"missing={sorted(expected - matched)!r} extra={sorted(matched - expected)!r}"
+        )
 
     def test_hspace_matches_the_unicode_space_separators(self):
         """`_HSPACE` is spelled out for import speed; Unicode stays the authority.
