@@ -1265,6 +1265,82 @@ class TestBankAccountDetails:
                 f"Digits survived beside the marker: {text!r} -> {recovered!r}"
             )
 
+    # Admitting `:` to the same class as the separator spaces let the two COMBINE, so an
+    # unlabelled value ran past a clause-ending colon into the next number. The trailing
+    # reclassifier then vetoed the WHOLE match and the account number went out
+    # UNCHANGED: a total leak produced by the widening that was meant to stop a partial
+    # one. A colon followed by a space is not a separator inside a number at all.
+    @pytest.mark.parametrize(
+        "clause",
+        [
+            ": 4500 for deposits.",
+            ": 4500 in deposits.",
+            ": 250 for deposits today.",
+            ": 400 as balance.",
+            ": 1200 in payments.",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "value",
+        ["1234 5678 9012", "1234-5678-9012", "12345678"],
+    )
+    @pytest.mark.parametrize(
+        "layout",
+        [
+            "Please wire to bank account {}{}",
+            "Send to account number {}{}",
+            "Transfer to routing number {}{}",
+        ],
+    )
+    def test_a_trailing_numeric_clause_cannot_excuse_an_account_number(
+        self, guard, layout, value, clause
+    ):
+        text = layout.format(value, clause)
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"Trailing clause cleared the number: {text!r}"
+        recovered = guard.recover(text).text
+        assert "[REDACTED]" in recovered, f"No redaction marker: {text!r}"
+        for group in value.replace("-", " ").split():
+            assert group not in recovered, f"Account digits survived: {text!r} -> {recovered!r}"
+
+    # The mirror of that leak: a bare TIME, or a range of them, supplies eight digits on
+    # its own and was counted as an account value, so published access hours were
+    # redacted away. `_FINANCIAL_NOT_A_DATE` cannot catch this -- it requires a date
+    # first, and a bare range has none.
+    @pytest.mark.parametrize(
+        "value",
+        ["09:30-17:00", "09:30 - 17:00", "9:30-17:00", "09:00-17:00", "08:00-20:00"],
+    )
+    @pytest.mark.parametrize(
+        "layout",
+        [
+            "Bank account access: {} weekdays.",
+            "Bank account hours: {} daily.",
+            "Account number access: {}",
+            "Routing number access: {}",
+            "Bank account access {} weekdays.",
+        ],
+    )
+    def test_a_bare_time_range_is_not_an_account_number(self, guard, layout, value):
+        text = layout.format(value)
+        recovered = guard.recover(text).text
+        assert recovered == text, (
+            f"Access hours were redacted as an account number: {text!r} -> {recovered!r}"
+        )
+
+    # ...but a value that merely BEGINS like a time and continues IS an account number,
+    # exactly as a date-prefixed one is. This is what keeps the exemption narrow.
+    @pytest.mark.parametrize(
+        "value",
+        ["09:30-17:00-1234-5678", "09:30-1234 5678 9012", "12:34-5678-9012-3456"],
+    )
+    def test_a_time_prefix_does_not_excuse_a_longer_account_number(self, guard, value):
+        text = f"Bank account: {value}"
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"A time prefix excused an account number: {text!r}"
+        recovered = guard.recover(text).text
+        assert "[REDACTED]" in recovered, f"No redaction marker: {text!r}"
+
     # Label width is not what holds this rule together, and a bound tight enough to
     # refuse a real label costs a disclosure. Every refused phrasing was measured, not
     # felt: these run 58, 44 and 41 characters between trigger and value.

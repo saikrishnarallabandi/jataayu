@@ -343,6 +343,32 @@ _FINANCIAL_GAP = (
 # outside the value's separator class and so was already safe by accident; naming it
 # here makes that deliberate rather than incidental.
 _FINANCIAL_CLOCK_FOLLOWS = r"(?:[" + _HSPACE_CHARS + r"]+|T)\d{1,2}:\d{2}"
+
+# A date is not the only all-digit thing that is not an account number: a bare TIME, or
+# a range of them, supplies eight digits on its own. `Bank account access: 09:30-17:00
+# weekdays.` counted those digits as an account value and recovery returned
+# `[REDACTED] weekdays.`, erasing published access hours -- the mirror of the leak
+# above: a false positive that destroys information rather than disclosing it.
+#
+# `_FINANCIAL_NOT_A_DATE` cannot cover this, because it requires a DATE first and a bare
+# range has none. So the test is its own: reject a value that is ENTIRELY one clock, or
+# several joined by hyphens or spaces, and nothing more. The trailing test is what keeps
+# it narrow -- a value that merely BEGINS like a time and then continues
+# (`09:30-17:00-1234-5678`) is still an account number and must stay matched, exactly as
+# a date-prefixed account number does.
+#
+# That tail has to ask whether any further DIGIT is reachable through the separators, not
+# merely whether the next character is one. Spelled `(?![\d:])` it read only the
+# character directly after the range, which for `09:30-17:00-1234-5678` is a HYPHEN -- so
+# the exemption fired and a real account number carrying a time prefix went clean. The
+# separator class in the lookahead must match the one the value itself crosses.
+_FINANCIAL_NOT_A_TIME_RANGE = (
+    r"(?!\d{1,2}:\d{2}(?:[-"
+    + _HSPACE_CHARS
+    + r"]*\d{1,2}:\d{2})*(?![-:"
+    + _HSPACE_CHARS
+    + r"]*\d))"
+)
 _FINANCIAL_NOT_A_DATE = (
     r"(?!\d{4}-\d{2}-\d{2}(?:(?![\d\-"
     + _HSPACE_CHARS
@@ -391,7 +417,16 @@ _FINANCIAL_NOT_A_DATE = (
 # value was removed while its last digits sat beside it. Including `:` is only half the
 # answer -- the value's own separator class has to admit it too, or rejecting the short
 # match leaves no match at all. Both are widened together; see the account row.
-_FINANCIAL_VALUE_MAXIMAL = r"(?![\d\-:" + _HSPACE_CHARS + r"]*\d)"
+#
+# The colon must be TIGHT -- directly between two digits, with no space on either side.
+# Admitting it to the same class as the spaces let the two COMBINE, and a colon followed
+# by a space is not a separator inside a number at all; it ends one clause and starts
+# the next. `bank account 1234 5678 9012: 4500 for deposits` then extended the value
+# past the colon into the amount, where the trailing `deposits` vetoed the WHOLE match
+# and the account number went out UNCHANGED -- a total leak created by the widening that
+# was meant to stop a partial one. So the colon is its own alternative, never a member
+# of the space class.
+_FINANCIAL_VALUE_MAXIMAL = r"(?!(?:[\d\-" + _HSPACE_CHARS + r"]|(?<=\d):(?=\d))*\d)"
 _FINANCIAL_VALUE_NOT_RETITLED = (
     r"(?!["
     + _HSPACE_CHARS
@@ -607,12 +642,28 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # WHOLE. Without it `Bank account: 2026-12-1312:34` stopped at the colon and
         # emitted `[REDACTED]:34`, leaving the final digits beside a marker that said
         # they were gone. A separated clock is still a clock -- `_FINANCIAL_NOT_A_DATE`
-        # rejects `2026-12-13 09:30` before the value starts, so widening the class here
-        # cannot eat a timestamp; it only reaches a colon with no space before it, which
-        # no real time has.
+        # rejects `2026-12-13 09:30` before the value starts.
+        #
+        # But the colon is a SEPARATE alternative, not a member of the space class, and
+        # the earlier claim that it "only reaches a colon with no space before it, which
+        # no real time has" was wrong twice over. Inside one class the colon and the
+        # spaces COMBINE, so `bank account 1234 5678 9012: 4500 for deposits` ran the
+        # value past the colon into the amount; the trailing `deposits` then vetoed the
+        # whole match and the account number went out UNCHANGED -- a total leak. And a
+        # time range has no space before its colons either, so `Bank account access:
+        # 09:30-17:00 weekdays` supplied all eight digits itself and was redacted away
+        # as though the access hours were an account number.
+        #
+        # Hence two changes that belong together: the colon only separates when TIGHT
+        # (digit, colon, digit), and a value that is ENTIRELY a clock or a range of them
+        # is not an account number at all. The second is a lookahead rather than a digit
+        # count because the digits of `09:30-17:00` are indistinguishable from an
+        # account's by count alone -- only their clock SHAPE tells them apart.
         r"\b(bank\s+account|routing\s+number|account\s+number)"
         + _FINANCIAL_GAP
-        + _financial_value(r"\d(?:[-:" + _HSPACE_CHARS + r"]*\d){7,}"),
+        + _financial_value(
+            _FINANCIAL_NOT_A_TIME_RANGE + r"\d(?:(?:[-" + _HSPACE_CHARS + r"]*|:)\d){7,}"
+        ),
         ThreatType.PRIVACY_VIOLATION,
         0.90,
         "Bank account details",
