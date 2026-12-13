@@ -128,6 +128,17 @@ class PrivacyConfig:
 # per disclosure that shares a token with the previous one; real drafts need two.
 _REDACT_FIXPOINT_LIMIT = 8
 
+# Horizontal whitespace: every Unicode space separator and the tab, but NO line break.
+#
+# Enumerating the separators by hand got this wrong twice on the same rule. `[\d\-]`
+# missed the ASCII space, so a statement-shaped account number matched nothing; the
+# fix `[\d\- \t]` then missed U+00A0 and friends, which is exactly what a number
+# pasted from a bank's web page contains. `\s` covers all 17 Zs code points but also
+# the newline, whose inclusion was its own defect (a following line beginning with a
+# year was claimed as account digits). This double negation is the one expression
+# that is both: all whitespace, minus the vertical kind.
+_HSPACE = r"[^\S\n\r\v\f]"
+
 # Verbs that make a nearby amount a COST or a VALUATION rather than a liability:
 # "the debt cleanup *costs* $500", "paying down debt *saved* $12,000". Used to keep
 # the debt rule's trigger-to-amount gap wide (creditors and adverbs live there) while
@@ -203,13 +214,14 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # run is anchored on a digit at BOTH ends, so a permitted space cannot
         # reach past the value into the prose that follows it.
         #
-        # Spaces and tabs only, never a line break: `\s` let the run cross into the
-        # next line, so `Account number: 12345678\n2026 report...` claimed the year
-        # as account digits and the redaction ate the following line with it. The
-        # span is both the detector and the removal, so an over-wide match deletes
-        # unrelated prose.
+        # Horizontal whitespace only, never a line break (see `_HSPACE`): `\s` let the
+        # run cross into the next line, so `Account number: 12345678\n2026 report...`
+        # claimed the year as account digits and the redaction ate the following line
+        # with it. The span is both the detector and the removal, so an over-wide
+        # match deletes unrelated prose. `_HSPACE` also reaches the non-breaking
+        # spaces a number pasted from a bank's web page actually contains.
         r"\b(bank\s+account|routing\s+number|account\s+number)"
-        r"\s*(?::|=|is|was|are)?\s*\d(?:[\d\- \t]*\d){7,}",
+        r"\s*(?::|=|is|was|are)?\s*\d(?:(?:[\d\-]|" + _HSPACE + r")*\d){7,}",
         ThreatType.PRIVACY_VIOLATION,
         0.90,
         "Bank account details",

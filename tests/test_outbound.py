@@ -938,6 +938,33 @@ class TestBankAccountDetails:
             for group in ("1234", "5678", "9012"):
                 assert group not in rec.text, rec.text
 
+    @pytest.mark.parametrize(
+        ("name", "sep"),
+        [
+            ("ASCII space", " "),
+            ("NBSP", " "),
+            ("narrow NBSP", " "),
+            ("thin space", " "),
+            ("figure space", " "),
+            ("ideographic space", "　"),
+        ],
+    )
+    def test_grouped_account_number_in_any_unicode_space(self, guard, name, sep):
+        """A number pasted from a bank's page carries NBSP, not U+0020.
+
+        Enumerating the separators by hand got this rule wrong twice: `[\\d\\-]`
+        missed the plain space, and the fix `[\\d\\- \\t]` still missed every
+        non-breaking variant -- the exact characters a real copy-paste contains.
+        The class is now defined by what it EXCLUDES (line breaks), so it covers
+        all 17 Unicode space separators without an enumeration to get wrong.
+        """
+        text = f"account number: 1234{sep}5678{sep}9012"
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"{name} grouped account missed: {text!r}"
+        redacted = guard._regex_redact(text, result)
+        for group in ("1234", "5678", "9012"):
+            assert group not in redacted, f"{name}: group survived: {redacted!r}"
+
     def test_digit_run_does_not_cross_a_line_break(self, guard):
         """A permitted space must not be a permitted NEWLINE.
 
