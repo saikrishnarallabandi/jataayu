@@ -128,16 +128,38 @@ class PrivacyConfig:
 # per disclosure that shares a token with the previous one; real drafts need two.
 _REDACT_FIXPOINT_LIMIT = 8
 
-# Horizontal whitespace: every Unicode space separator and the tab, but NO line break.
+# Horizontal whitespace: every Unicode space separator and the tab, and NOTHING that
+# ends a line. Derived from the Unicode database, not hand-listed, because every
+# hand-written version of this class has been wrong:
 #
-# Enumerating the separators by hand got this wrong twice on the same rule. `[\d\-]`
-# missed the ASCII space, so a statement-shaped account number matched nothing; the
-# fix `[\d\- \t]` then missed U+00A0 and friends, which is exactly what a number
-# pasted from a bank's web page contains. `\s` covers all 17 Zs code points but also
-# the newline, whose inclusion was its own defect (a following line beginning with a
-# year was claimed as account digits). This double negation is the one expression
-# that is both: all whitespace, minus the vertical kind.
-_HSPACE = r"[^\S\n\r\v\f]"
+#   [\d\-]            missed the plain space -- a statement-shaped account number
+#                     matched nothing at all and the full value was sent
+#   [\d\-\s]          `\s` ate line breaks, so a following line beginning with a
+#                     year was claimed as account digits and deleted with the match
+#   [\d\- \t]         missed U+00A0 and friends -- i.e. what a number pasted from a
+#                     bank's web page actually contains
+#   [^\S\n\r\v\f]     excluded the ASCII line breaks but still admitted U+0085,
+#                     U+2028, U+2029 and the C0 separators
+#
+# Each fix repaired the previous miss and introduced a new one, because an enumeration
+# encodes the author's imagination rather than the input domain. Asking Unicode which
+# characters are space separators removes the judgement call: category Zs is exactly
+# "space, separator", and the tab is the one horizontal control worth accepting. The
+# span is both detector and removal here, so an over-wide class deletes a victim's
+# prose while an under-wide one sends their account number.
+#
+# Listed as escapes rather than computed, because scanning the database costs ~190ms
+# of import time -- and rather than as literal characters, because a source line of
+# invisible spaces cannot be reviewed or diffed.
+# `test_hspace_matches_the_unicode_space_separators` re-derives the set from
+# `unicodedata` and fails if this list ever drifts from category Zs, so the source of
+# truth is still Unicode -- checked, not trusted.
+_HSPACE_CHARS = (
+    "\t"
+    "\\u0020\\u00a0\\u1680\\u2000\\u2001\\u2002\\u2003\\u2004\\u2005"
+    "\\u2006\\u2007\\u2008\\u2009\\u200a\\u202f\\u205f\\u3000"
+)
+_HSPACE = f"[{_HSPACE_CHARS}]"
 
 # Verbs that make a nearby amount a COST or a VALUATION rather than a liability:
 # "the debt cleanup *costs* $500", "paying down debt *saved* $12,000". Used to keep

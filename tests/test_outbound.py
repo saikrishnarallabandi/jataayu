@@ -938,6 +938,29 @@ class TestBankAccountDetails:
             for group in ("1234", "5678", "9012"):
                 assert group not in rec.text, rec.text
 
+    def test_hspace_matches_the_unicode_space_separators(self):
+        """`_HSPACE` is spelled out for import speed; Unicode stays the authority.
+
+        Every hand-written version of this class was wrong -- in both directions,
+        admitting line breaks and missing non-breaking spaces. So the literal is
+        re-derived here and must equal category Zs plus the tab, exactly. If a
+        future Unicode release adds a space separator, this fails rather than the
+        guard silently missing it.
+        """
+        import re
+        import unicodedata
+
+        from jataayu.guards.outbound import _HSPACE
+
+        expected = {"\t"} | {
+            chr(c) for c in range(0x110000) if unicodedata.category(chr(c)) == "Zs"
+        }
+        matched = {chr(c) for c in range(0x110000) if re.fullmatch(_HSPACE, chr(c))}
+        assert matched == expected, (
+            f"missing={sorted(hex(ord(c)) for c in expected - matched)} "
+            f"extra={sorted(hex(ord(c)) for c in matched - expected)}"
+        )
+
     @pytest.mark.parametrize(
         ("name", "sep"),
         [
@@ -947,6 +970,8 @@ class TestBankAccountDetails:
             ("thin space", " "),
             ("figure space", " "),
             ("ideographic space", "　"),
+            ("ogham space mark", " "),
+            ("tab", "\t"),
         ],
     )
     def test_grouped_account_number_in_any_unicode_space(self, guard, name, sep):
@@ -965,20 +990,39 @@ class TestBankAccountDetails:
         for group in ("1234", "5678", "9012"):
             assert group not in redacted, f"{name}: group survived: {redacted!r}"
 
-    def test_digit_run_does_not_cross_a_line_break(self, guard):
-        """A permitted space must not be a permitted NEWLINE.
+    @pytest.mark.parametrize(
+        ("name", "sep"),
+        [
+            ("LF", "\n"),
+            ("CR", "\r"),
+            ("vertical tab", "\v"),
+            ("form feed", "\f"),
+            # Python counts these as whitespace too, so a class built by excluding
+            # only the ASCII line breaks still joined the lines they separate. The
+            # LF-only version of this test passed on exactly that class.
+            ("NEL U+0085", "\u0085"),
+            ("line separator U+2028", " "),
+            ("paragraph separator U+2029", " "),
+            ("file separator U+001C", "\x1c"),
+            ("group separator U+001D", "\x1d"),
+            ("record separator U+001E", "\x1e"),
+            ("unit separator U+001F", "\x1f"),
+        ],
+    )
+    def test_digit_run_does_not_cross_a_line_break(self, guard, name, sep):
+        """A permitted space must not be a permitted LINE BREAK, in any encoding.
 
-        `\\s` includes line breaks, so a following line that starts with digits --
-        a year, a version, a count -- was claimed as account digits, and since the
-        span is both the detector and the removal, the redaction ate that line
-        with it. Anchoring on a digit does not help: the newline is interior.
+        A following line that starts with digits -- a year, a version, a count --
+        was claimed as account digits, and since the span is both the detector and
+        the removal, the redaction ate that line with it. Anchoring the run on a
+        digit does not help: the break is interior to the match.
         """
-        text = "Account number: 12345678\n2026 report is available."
+        text = f"Account number: 12345678{sep}2026 report is available."
         result = guard.check(text, surface="group-chat")
-        assert not result.is_safe, "Account number itself must still be flagged"
+        assert not result.is_safe, f"{name}: account number must still be flagged"
         redacted = guard._regex_redact(text, result)
-        assert "2026 report is available." in redacted, redacted
-        assert "12345678" not in redacted, redacted
+        assert "2026 report is available." in redacted, f"{name}: {redacted!r}"
+        assert "12345678" not in redacted, f"{name}: {redacted!r}"
 
     def test_permitted_space_does_not_reach_past_the_value(self, guard):
         """What anchoring the run on a digit at both ends is paying for.
