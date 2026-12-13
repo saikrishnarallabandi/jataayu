@@ -35,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -339,7 +340,7 @@ _COMMAND_SHAPED_PARAM = re.compile(
 )
 
 
-def _param_floor_applies(param_sink: TaintSink, param_text: str) -> bool:
+def _param_floor_applies(param_sink: TaintSink, param_values: Sequence[str]) -> bool:
     """
     Whether a param-derived sink is solid enough to raise a recognized tool's score.
 
@@ -348,6 +349,13 @@ def _param_floor_applies(param_sink: TaintSink, param_text: str) -> bool:
     *names* a shell scored exactly as high as a pipeline into one. It now needs corroborating
     command shape (see :data:`_COMMAND_SHAPED_PARAM`).
 
+    The corroboration is looked for **inside a single parameter value**, never across the
+    flattened join. The flattener concatenates values with a space and discards field
+    boundaries, so an email whose subject ended `Bash` and whose body began `./scripts/build.sh`
+    produced the substring `Bash ./` at the seam and blocked at 0.95 — a command neither field
+    contained and that no single value could execute. A shell command is a property of one
+    value; two innocuous fields sitting next to each other are not one.
+
     Every other param sink already carries structural evidence of its own and floors
     unconditionally — a URL, a `cat ~/.ssh/id_rsa`-shaped access, an injected instruction, and
     notably ``CODE_EVAL``, whose pattern requires call syntax (`eval\\s*\\(`). Gating
@@ -355,7 +363,7 @@ def _param_floor_applies(param_sink: TaintSink, param_text: str) -> bool:
     which is already as command-shaped as a parameter gets.
     """
     if param_sink is TaintSink.SHELL_EXECUTION:
-        return bool(_COMMAND_SHAPED_PARAM.search(param_text))
+        return any(_COMMAND_SHAPED_PARAM.search(value) for value in param_values)
     return True
 
 
@@ -699,7 +707,8 @@ class TaintTracker:
         param_sink = TaintSink.NONE
         eligible_param_sink = TaintSink.NONE
 
-        all_param_text = self._flatten_params(params)
+        param_values = self._param_values(params)
+        all_param_text = " ".join(param_values)
 
         # Keep the most severe sink the params imply. `worst()` is an explicit rank comparison;
         # the previous `sink.value < detected_sink.value` compared the enum's *string* values,
@@ -711,7 +720,7 @@ class TaintTracker:
                 param_sink = param_sink.worst(sink)
                 # Filter before ranking: an ineligible shell mention must not
                 # hide a lower-ranked but independently blocking prompt match.
-                if _param_floor_applies(sink, all_param_text):
+                if _param_floor_applies(sink, param_values):
                     eligible_param_sink = eligible_param_sink.worst(sink)
                 param_findings.append(f"Dangerous pattern in params: {pattern.pattern[:50]}")
                 param_max_score = max(param_max_score, 0.80)
@@ -904,9 +913,20 @@ class TaintTracker:
         self._evicted_hashes.clear()
         self._seq = 0
 
-    def _flatten_params(self, params: dict[str, Any]) -> str:
-        """Flatten all parameter values to a single string for pattern matching."""
-        parts = []
+    def _param_values(self, params: dict[str, Any]) -> list[str]:
+        """
+        Every parameter value as its own string, with field boundaries preserved.
+
+        `_flatten_params` joins these for substring detection, which is right for patterns that
+        describe content. It is wrong for patterns that describe *command shape*: the join
+        fabricates adjacency, so `Bash` ending one field and `./x.sh` beginning the next read as
+        an interpreter invocation. Callers that need shape ask one value at a time — see
+        `_param_floor_applies`.
+
+        A nested dict contributes its own leaf values rather than a pre-joined blob, for the
+        same reason: `{"a": "bash", "b": "./x"}` is two values, not one command.
+        """
+        parts: list[str] = []
         for val in params.values():
             if isinstance(val, str):
                 parts.append(val)
@@ -915,10 +935,14 @@ class TaintTracker:
                     if isinstance(item, str):
                         parts.append(item)
             elif isinstance(val, dict):
-                parts.append(self._flatten_params(val))
+                parts.extend(self._param_values(val))
             else:
                 parts.append(str(val))
-        return " ".join(parts)
+        return parts
+
+    def _flatten_params(self, params: dict[str, Any]) -> str:
+        """Flatten all parameter values to a single string for pattern matching."""
+        return " ".join(self._param_values(params))
 
 
 def _sink_risk_score(sink: TaintSink, is_tainted: bool, param_max_score: float) -> float:
