@@ -328,13 +328,13 @@ _FINANCIAL_NOT_A_DATE = r"(?!\d{4}-\d{2}-\d{2}(?![\d\-" + _HSPACE_CHARS + r"]*\d
 #    value must already be at its maximal extent before the noun test runs, which turns
 #    a backtrack into a rejection.
 #
-# Constraint 1 is carried by the ROWS, not by this constant: each row spells out two
-# alternatives -- a labelled value, which skips the noun test because the sender has
-# already said what the digits are, and an unlabelled one, which must survive it.
+# The helper applies the value-specific boundary before either branch returns.
+# Variable-width accounts need maximal digit-run extent; fixed-width SSNs end at
+# their own word boundary, even when another numeric column follows. The noun
+# exclusion below is separate from that boundary and applies only when unlabelled.
 _FINANCIAL_VALUE_MAXIMAL = r"(?![\d\-" + _HSPACE_CHARS + r"]*\d)"
 _FINANCIAL_VALUE_NOT_RETITLED = (
-    _FINANCIAL_VALUE_MAXIMAL
-    + r"(?!["
+    r"(?!["
     + _HSPACE_CHARS
     + r"]*(?:in|of|for|as|per)?["
     + _HSPACE_CHARS
@@ -348,7 +348,7 @@ _FINANCIAL_VALUE_NOT_RETITLED = (
 _FINANCIAL_LABEL_DELIM = r"[" + _HSPACE_CHARS + r"]*[:=][" + _HSPACE_CHARS + r"]*"
 
 
-def _financial_value(value: str) -> str:
+def _financial_value(value: str, *, boundary: str = _FINANCIAL_VALUE_MAXIMAL) -> str:
     """Compose a financial value with its label branch and its trailing-noun test.
 
     Two alternatives, in order:
@@ -358,7 +358,9 @@ def _financial_value(value: str) -> str:
       said what the digits are and no following noun can retitle them;
     * an unlabelled value, which must survive `_FINANCIAL_VALUE_NOT_RETITLED`.
 
-    Both require the value to be at its maximal extent first, so the engine cannot
+    The boundary defaults to maximal digit-run extent for variable-width accounts.
+    Fixed-width identifiers supply their own boundary so a later numeric column is
+    not mistaken for more identifier digits. This prevents the engine from trying to
     backtrack to a shorter value to satisfy a trailing lookahead -- that is how
     `Account number: 1234 5678 9012 for deposits` came to be redacted one digit short,
     emitting `[REDACTED]2 for deposits` and disclosing the last digit under a marker
@@ -369,10 +371,11 @@ def _financial_value(value: str) -> str:
         + _FINANCIAL_LABEL_DELIM
         + _FINANCIAL_NOT_A_DATE
         + value
-        + _FINANCIAL_VALUE_MAXIMAL
+        + boundary
         + r"|"
         + _FINANCIAL_VALUE_BELOW_LABEL
         + value
+        + boundary
         + _FINANCIAL_VALUE_NOT_RETITLED
         + r")"
     )
@@ -462,7 +465,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # was one of the disclosures the closed-vocabulary attempt let through.
         r"\b(ssn|social\s+security(\s+number)?)\b"
         + _FINANCIAL_GAP
-        + _financial_value(r"\d{3}[-\s]?\d{2}[-\s]?\d{4}\b"),
+        + _financial_value(r"\d{3}[-\s]?\d{2}[-\s]?\d{4}", boundary=r"\b"),
         ThreatType.PRIVACY_VIOLATION,
         0.98,
         "Social Security Number",

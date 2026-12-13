@@ -1392,3 +1392,15 @@ class TestBankAccountDetails:
         ):
             result = guard.check(text, surface="group-chat")
             assert result.is_safe, f"Span reached past the value: {text!r}"
+
+
+@pytest.mark.parametrize("ssn", ["123-45-6789", "123456789", "123 45 6789"])
+@pytest.mark.parametrize("separator", [" ", "\t", "  "])
+@pytest.mark.parametrize("label", ["SSN: ", "SSN is ", "SSN:\n"])
+def test_ssn_numeric_column_does_not_extend_fixed_width_value(guard, ssn, separator, label):
+    text = f"{label}{ssn}{separator}42"
+    result = guard.check(text, surface="group-chat")
+    assert not result.is_safe
+    recovered = guard.recover(text, surface="group-chat")
+    assert "6789" not in recovered.text
+    assert recovered.text.endswith(f"{separator}42")
