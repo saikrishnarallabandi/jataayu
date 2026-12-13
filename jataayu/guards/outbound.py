@@ -318,15 +318,31 @@ _FINANCIAL_GAP = (
 # exclusion off. The two shapes are:
 #
 #   1. the date is the WHOLE value -- no separator reaches further digits; or
-#   2. a CLOCK follows it -- one or two digits, `:`, two digits. A time is the one
-#      follower that reaches digits without continuing the value, and the value can only
-#      ever match a truncated prefix of it (up to the colon it cannot cross), which is
-#      exactly what makes the leak partial rather than total.
+#   2. a SEPARATED CLOCK follows it -- a space or `T`, then one or two digits, `:`, two
+#      digits. A time is the one follower that reaches digits without continuing the
+#      value, and the value can only ever match a truncated prefix of it (up to the colon
+#      it cannot cross), which is exactly what makes the leak partial rather than total.
+#      The separator is required: without it the account number's own digits qualify.
 #
 # Digits that are NOT a time still count as continuation, so the pasted
 # `2026-12-13-1234-5678` and `2026-12-13 1234 5678 9012` remain the account numbers
 # they are.
-_FINANCIAL_CLOCK_FOLLOWS = r"[" + _HSPACE_CHARS + r"]*\d{1,2}:\d{2}"
+#
+# The clock must be SEPARATED from the date, and that is the whole load-bearing part of
+# this constant. Written with `[<hspace>]*` the separator was OPTIONAL, which let an
+# account number's own digits pose as a time: in `Bank account: 2026-12-1312:34` the
+# `12` directly after the date is hour-shaped and the `:34` completes the clock, so the
+# exclusion fired and recovery returned the account number UNCHANGED -- a total leak,
+# strictly worse than the partial one the clock alternative was added to fix.
+# `2026-12-13-12:34` failed the other way: a hyphen is not a space, so clause 2 missed
+# it, the value ran to the colon it cannot cross, and recovery emitted `[REDACTED]:34`.
+#
+# A real timestamp always separates its date from its clock -- a space, or the ISO `T`.
+# Requiring that separator is what distinguishes a time from digits that merely contain
+# a colon, so the quantifier is `+`, not `*`, and `T` joins it as an alternative. `T` is
+# outside the value's separator class and so was already safe by accident; naming it
+# here makes that deliberate rather than incidental.
+_FINANCIAL_CLOCK_FOLLOWS = r"(?:[" + _HSPACE_CHARS + r"]+|T)\d{1,2}:\d{2}"
 _FINANCIAL_NOT_A_DATE = (
     r"(?!\d{4}-\d{2}-\d{2}(?:(?![\d\-"
     + _HSPACE_CHARS
@@ -368,7 +384,14 @@ _FINANCIAL_NOT_A_DATE = (
 # Variable-width accounts need maximal digit-run extent; fixed-width SSNs end at
 # their own word boundary, even when another numeric column follows. The noun
 # exclusion below is separate from that boundary and applies only when unlabelled.
-_FINANCIAL_VALUE_MAXIMAL = r"(?![\d\-" + _HSPACE_CHARS + r"]*\d)"
+#
+# A COLON that reaches further digits is non-maximal too. Leaving it out of this class
+# is what made the unseparated clock shapes redact PARTIALLY: the value stopped at the
+# colon it could not cross and recovery emitted `[REDACTED]:34`, the marker claiming a
+# value was removed while its last digits sat beside it. Including `:` is only half the
+# answer -- the value's own separator class has to admit it too, or rejecting the short
+# match leaves no match at all. Both are widened together; see the account row.
+_FINANCIAL_VALUE_MAXIMAL = r"(?![\d\-:" + _HSPACE_CHARS + r"]*\d)"
 _FINANCIAL_VALUE_NOT_RETITLED = (
     r"(?!["
     + _HSPACE_CHARS
@@ -579,9 +602,17 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # linear: 0.013 ms at 26 digits, 0.18 ms at 200. The eight-digit floor and
         # the accepted separators are unchanged -- digits were never needed in the
         # separator class, because the repetition already consumes each one.
+        #
+        # `:` joins the separator class so an account number containing one redacts
+        # WHOLE. Without it `Bank account: 2026-12-1312:34` stopped at the colon and
+        # emitted `[REDACTED]:34`, leaving the final digits beside a marker that said
+        # they were gone. A separated clock is still a clock -- `_FINANCIAL_NOT_A_DATE`
+        # rejects `2026-12-13 09:30` before the value starts, so widening the class here
+        # cannot eat a timestamp; it only reaches a colon with no space before it, which
+        # no real time has.
         r"\b(bank\s+account|routing\s+number|account\s+number)"
         + _FINANCIAL_GAP
-        + _financial_value(r"\d(?:[-" + _HSPACE_CHARS + r"]*\d){7,}"),
+        + _financial_value(r"\d(?:[-:" + _HSPACE_CHARS + r"]*\d){7,}"),
         ThreatType.PRIVACY_VIOLATION,
         0.90,
         "Bank account details",

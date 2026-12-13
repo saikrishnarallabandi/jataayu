@@ -1210,6 +1210,61 @@ class TestBankAccountDetails:
             f"Timestamp partially redacted, minutes left under a marker: {text!r}"
         )
 
+    # The ISO `T` form is a timestamp too, and it used to pass only by accident -- `T`
+    # sits outside the value's separator class, so the value could never reach the clock.
+    # Pinned so that relying on it is deliberate: the separator requirement below is what
+    # keeps it clean now, and a future widening of the class must not silently undo it.
+    @pytest.mark.parametrize("stamp", ["09:30", "09:30:15", "23:59", "00:00"])
+    def test_an_iso_t_timestamp_is_not_an_account_number(self, guard, stamp):
+        text = f"Bank account:\n2026-12-13T{stamp} Statement available."
+        result = guard.check(text, surface="group-chat")
+        assert result.is_safe, f"ISO timestamp read as an account number: {text!r}"
+        assert guard.recover(text).text == text, f"ISO timestamp partially redacted: {text!r}"
+
+    # ...but the clock that excuses a date has to be SEPARATED from it. Written with an
+    # optional space, the exclusion let an account number's own digits pose as a time:
+    # `Bank account: 2026-12-1312:34` has an hour-shaped `12` directly after the date and
+    # a `:34` completing the clock, so the date exclusion fired and recovery returned the
+    # number UNCHANGED -- a total leak, strictly worse than the partial redaction the
+    # clock alternative was added to fix. `2026-12-13-12:34` failed the other way: a
+    # hyphen is not a space, so the exclusion missed it, the value ran to the colon it
+    # cannot cross, and `[REDACTED]:34` left the last digits beside a marker claiming
+    # they were gone. No real timestamp omits the separator, so requiring it costs
+    # nothing; `:` joined the value's separator class so these redact WHOLE rather than
+    # stopping short. Asserted on the recovered text: a marker with digits beside it is
+    # the failure being pinned, not merely the verdict.
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "2026-12-1312:34",
+            "2026-12-13-12:34",
+            "2026-12-1309:30:15",
+            "2026-12-13-09:30:15",
+            "2026-12-1300:00",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "layout",
+        [
+            "Bank account: {}",
+            "Bank account:\n{}",
+            "Routing number: {}",
+            "Account number: {}",
+            "Please wire to bank account {} today.",
+        ],
+    )
+    def test_an_unseparated_clock_is_an_account_number(self, guard, value, layout):
+        text = layout.format(value)
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"Account number posed as a timestamp: {text!r}"
+        recovered = guard.recover(text).text
+        assert "[REDACTED]" in recovered, f"No redaction marker: {text!r}"
+        for fragment in value.split(":"):
+            tail = fragment[-2:]
+            assert tail not in recovered, (
+                f"Digits survived beside the marker: {text!r} -> {recovered!r}"
+            )
+
     # Label width is not what holds this rule together, and a bound tight enough to
     # refuse a real label costs a disclosure. Every refused phrasing was measured, not
     # felt: these run 58, 44 and 41 characters between trigger and value.
