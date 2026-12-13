@@ -1199,6 +1199,81 @@ class TestBankAccountDetails:
         result = guard.check(text, surface="group-chat")
         assert not result.is_safe, f"A {len(gap)}-char label leaked the number: {text!r}"
 
+    # A trailing noun can only retitle digits the sender never labelled. `Account
+    # number: 1234 5678 9012 for deposits` is an account number whose PURPOSE is a
+    # deposit -- the noun says what it is for, not that it was never an account. The
+    # axis is the label: every fixture for the trailing-noun rule had used an unlabelled
+    # value, so the rule's reach into labelled ones was invisible.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "SSN: 123-45-6789 for payroll",
+            "Account number: 1234 5678 9012 for deposits",
+            "Account number: 1234 5678 9012 as reference",
+            "Account number: 1234 5678 9012 in payments",
+            "Bank account = 1234 5678 9012 for transactions",
+            "Routing number: 123456789 for payments",
+        ],
+    )
+    def test_a_purpose_phrase_cannot_excuse_a_labelled_value(self, guard, text):
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"A purpose phrase excused a labelled value: {text!r}"
+
+    # ...and the number must be redacted WHOLE. A negative lookahead after a
+    # variable-length value does not reject the match -- the engine backtracks until it
+    # passes, so the value matched one digit short and recovery emitted
+    # `[REDACTED]2 for deposits`: the final digit disclosed beneath a marker claiming
+    # the number was gone. A partially redacted secret is worse than an unredacted one,
+    # because the marker is what a reviewer trusts.
+    @pytest.mark.parametrize(
+        ("text", "secret"),
+        [
+            ("Account number: 1234 5678 9012 for deposits", "9012"),
+            ("Account number: 1234 5678 9012 in payments", "9012"),
+            ("SSN: 123-45-6789 for payroll", "6789"),
+            ("Routing number: 123456789 for payments", "6789"),
+        ],
+    )
+    def test_the_redaction_leaves_no_trailing_digit_behind(self, guard, text, secret):
+        recovered = guard.recover(text, surface="group-chat")
+        assert secret not in recovered.text, (
+            f"Redaction truncated the value and leaked its tail: {recovered.text!r}"
+        )
+
+    # A qualifier makes the noun belong to a different entity. `ID` and `reference` had
+    # to lose their power in the gap, since a bank labels the account number itself with
+    # them -- but `per audit ID 44718890` is an audit reference, and the redaction took
+    # the sender's update with it.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Bank account updated per audit ID 44718890.",
+            "Bank account reconciled per audit reference 44718890.",
+            "Bank account flagged in review ID 90210445",
+            "Routing number verified against vendor reference 55123890",
+        ],
+    )
+    def test_a_qualified_id_names_something_other_than_the_account(self, guard, text):
+        result = guard.check(text, surface="group-chat")
+        assert result.is_safe, f"A qualified foreign ID read as an account: {text!r}"
+
+    # "Continues as a number" has to mean a separator that REACHES more digits. A
+    # punctuation dash after a date satisfied a bare `(?![\d\-])` and switched the date
+    # exclusion off, so the heading and date were redacted away. The exclusion must ask
+    # the same question the value matcher does -- a lookahead laxer than the pattern it
+    # guards is a gap.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Bank account:\n2026-12-13 - Statement available.",
+            "Bank account:\n2026-12-13 -- balance confirmed",
+            "Account number:\n2026-01-02 - audit closed",
+        ],
+    )
+    def test_a_punctuation_dash_after_a_date_is_not_more_number(self, guard, text):
+        result = guard.check(text, surface="group-chat")
+        assert result.is_safe, f"A punctuation dash disabled the date exclusion: {text!r}"
+
     def test_linebreak_chars_match_str_splitlines(self):
         """`_LINEBREAK_CHARS` is spelled out for speed; `str` stays the authority.
 

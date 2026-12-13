@@ -243,10 +243,31 @@ _FINANCIAL_GAP_RECLASSIFIERS = (
     r"|balances?|revenue|digits?|employees?|members?|customers?|users?|transactions?"
     r"|records?|extensions?|suites?|rooms?|floors?)"
 )
+# A qualifier makes the noun belong to a different entity: `per audit ID 44718890` is an
+# audit reference, not an account number, even though `ID` is the word a bank also uses
+# to label an account. The gap list cannot simply re-add `ID` (that was the round-7
+# leak), so the qualifier is what distinguishes them -- a bare `ID` after an account
+# trigger is the account's own label, a qualified one names something else.
+_FINANCIAL_FOREIGN_QUALIFIERS = (
+    r"(?:audits?|logs?|tickets?|cases?|jobs?|runs?|builds?|requests?|sessions?|batch"
+    r"|batches|tasks?|incidents?|reviews?|approvals?|vendors?|suppliers?|merchants?)"
+)
 _FINANCIAL_GAP = (
     # No noun in THE GAP that retitles the digits. Bounded to the gap's own width: an
     # unbounded scan let a later sentence's `case 4471` suppress the match entirely.
     r"(?![^\d" + _LINEBREAK_CHARS + r".!?;]{0,80}?\b" + _FINANCIAL_GAP_RECLASSIFIERS + r"\b)"
+    # ...nor a QUALIFIED `ID`/`reference`, which names a different entity. Those two
+    # words had to leave the list above because a bank labels the account number itself
+    # with them, but `per audit ID 44718890` is an audit reference and the redaction ate
+    # the sender's update. The qualifier is the discriminator: a bare `ID` after an
+    # account trigger is that account's label, a qualified one belongs to something else.
+    r"(?![^\d"
+    + _LINEBREAK_CHARS
+    + r".!?;]{0,80}?\b"
+    + _FINANCIAL_FOREIGN_QUALIFIERS
+    + r"\b["
+    + _HSPACE_CHARS
+    + r"]*(?:ids?|reference|refs?)\b)"
     # No currency sigil IN THE GAP: that makes the digits an amount, not an account.
     # Also bounded, and for the same reason -- `$500` later in the sentence is not
     # evidence about these digits.
@@ -269,7 +290,14 @@ _FINANCIAL_GAP = (
 # hyphen-grouped as well, so `-` cannot simply leave the value's class. A date-shaped
 # value is excluded only when the date is the WHOLE value, which is what distinguishes
 # `2026-12-13.` from the pasted `2026-12-13-1234-5678` that merely begins like one.
-_FINANCIAL_NOT_A_DATE = r"(?!\d{4}-\d{2}-\d{2}(?![\d\-]))"
+#
+# "Continues as a number" means a separator that actually REACHES more digits, not a
+# hyphen. `Bank account:\n2026-12-13 - Statement available.` has a punctuation dash
+# after the date, which satisfied a bare `(?![\d\-])` and switched the exclusion off,
+# so the heading and the date were redacted away. The value matcher only consumes
+# separators that lead to further digits, so the exclusion has to ask the same question
+# the matcher does -- a lookahead that is laxer than the pattern it guards is a gap.
+_FINANCIAL_NOT_A_DATE = r"(?!\d{4}-\d{2}-\d{2}(?![\d\-" + _HSPACE_CHARS + r"]*\d))"
 
 # A noun AFTER the value retitles it just as a noun before it does: `received 12000000
 # in deposits` is a bank update, not an account number. That direction used to be folded
@@ -281,8 +309,32 @@ _FINANCIAL_NOT_A_DATE = r"(?!\d{4}-\d{2}-\d{2}(?![\d\-]))"
 # Checked as its own suffix anchored directly past the value, with no digit required and
 # only a short connective allowed, so the noun has to be describing THIS number rather
 # than appearing somewhere later in the sentence.
+#
+# TWO CONSTRAINTS this suffix must carry, both learned from it leaking:
+#
+# 1. It is only evidence when the value is UNLABELLED. `Account number: 1234 5678 9012
+#    for deposits` is a disclosure whose purpose happens to be a deposit -- the trailing
+#    noun says what the account is FOR, not that the digits were never an account. Only
+#    a value the sender never labelled (`Bank account received 12000000 in deposits`)
+#    can be retitled by what follows it. So the rows apply this suffix only on the
+#    branch where no `:`/`=` label introduced the value.
+#
+# 2. A negative lookahead placed after a VARIABLE-LENGTH value does not reject the
+#    match -- the engine backtracks until the lookahead passes. `Account number: 1234
+#    5678 9012 for deposits` did not go clean; it matched one digit SHORT and recovery
+#    emitted `[REDACTED]2 for deposits`, disclosing the final digit while the marker
+#    claimed the number had been removed. That is worse than a plain miss, because the
+#    redaction marker is what a reviewer trusts. Hence `(?![\d\-<hspace>])` first: the
+#    value must already be at its maximal extent before the noun test runs, which turns
+#    a backtrack into a rejection.
+#
+# Constraint 1 is carried by the ROWS, not by this constant: each row spells out two
+# alternatives -- a labelled value, which skips the noun test because the sender has
+# already said what the digits are, and an unlabelled one, which must survive it.
+_FINANCIAL_VALUE_MAXIMAL = r"(?![\d\-" + _HSPACE_CHARS + r"]*\d)"
 _FINANCIAL_VALUE_NOT_RETITLED = (
-    r"(?!["
+    _FINANCIAL_VALUE_MAXIMAL
+    + r"(?!["
     + _HSPACE_CHARS
     + r"]*(?:in|of|for|as|per)?["
     + _HSPACE_CHARS
@@ -290,6 +342,41 @@ _FINANCIAL_VALUE_NOT_RETITLED = (
     + _FINANCIAL_RECLASSIFIERS
     + r"\b)"
 )
+# The label that makes a value explicit, and so exempt from the trailing-noun test.
+# `Account number: 1234 5678 9012 for deposits` is an account number whose purpose is a
+# deposit; the noun says what it is FOR, not that it was never an account.
+_FINANCIAL_LABEL_DELIM = r"[" + _HSPACE_CHARS + r"]*[:=][" + _HSPACE_CHARS + r"]*"
+
+
+def _financial_value(value: str) -> str:
+    """Compose a financial value with its label branch and its trailing-noun test.
+
+    Two alternatives, in order:
+
+    * an explicitly labelled value -- a `:`/`=` delimiter (or the pasted-field layout
+      that puts the value on the next line) introduced it, so the sender has already
+      said what the digits are and no following noun can retitle them;
+    * an unlabelled value, which must survive `_FINANCIAL_VALUE_NOT_RETITLED`.
+
+    Both require the value to be at its maximal extent first, so the engine cannot
+    backtrack to a shorter value to satisfy a trailing lookahead -- that is how
+    `Account number: 1234 5678 9012 for deposits` came to be redacted one digit short,
+    emitting `[REDACTED]2 for deposits` and disclosing the last digit under a marker
+    that claimed the whole number was gone.
+    """
+    return (
+        r"(?:"
+        + _FINANCIAL_LABEL_DELIM
+        + _FINANCIAL_NOT_A_DATE
+        + value
+        + _FINANCIAL_VALUE_MAXIMAL
+        + r"|"
+        + _FINANCIAL_VALUE_BELOW_LABEL
+        + value
+        + _FINANCIAL_VALUE_NOT_RETITLED
+        + r")"
+    )
+
 
 # A pasted account field puts its value BELOW the label, and that is the disclosure the
 # free-form gap missed outright: `Account number:\n  1234 5678 9012` scored
@@ -375,9 +462,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # was one of the disclosures the closed-vocabulary attempt let through.
         r"\b(ssn|social\s+security(\s+number)?)\b"
         + _FINANCIAL_GAP
-        + _FINANCIAL_VALUE_BELOW_LABEL
-        + r"\d{3}[-\s]?\d{2}[-\s]?\d{4}\b"
-        + _FINANCIAL_VALUE_NOT_RETITLED,
+        + _financial_value(r"\d{3}[-\s]?\d{2}[-\s]?\d{4}\b"),
         ThreatType.PRIVACY_VIOLATION,
         0.98,
         "Social Security Number",
@@ -441,11 +526,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # Both are shared with the SSN row above, which had the same defect.
         r"\b(bank\s+account|routing\s+number|account\s+number)"
         + _FINANCIAL_GAP
-        + _FINANCIAL_VALUE_BELOW_LABEL
-        + r"\d(?:(?:[\d\-]|"
-        + _HSPACE
-        + r")*\d){7,}"
-        + _FINANCIAL_VALUE_NOT_RETITLED,
+        + _financial_value(r"\d(?:(?:[\d\-]|" + _HSPACE + r")*\d){7,}"),
         ThreatType.PRIVACY_VIOLATION,
         0.90,
         "Bank account details",
