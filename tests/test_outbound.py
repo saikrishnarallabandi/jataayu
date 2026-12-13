@@ -1185,6 +1185,31 @@ class TestBankAccountDetails:
         result = guard.check(text, surface="group-chat")
         assert not result.is_safe, f"A date-shaped prefix hid an account number: {text!r}"
 
+    # A TIMESTAMP is the one follower that reaches digits without continuing the value:
+    # the space-then-hour satisfied "continues as a number", switching the date
+    # exclusion off, and the value then consumed the hour and stopped at the colon it
+    # cannot cross. `Bank account:\n2026-12-13 09:30 Statement available.` recovered as
+    # `[REDACTED]:30 Statement available.` -- the minutes survived under a marker
+    # claiming the value had been removed. Asserted on the RECOVERED text and not only
+    # the verdict, because the partial redaction is what made this worse than a miss.
+    @pytest.mark.parametrize("stamp", ["09:30", "09:30:15", "9:30", "23:59", "00:00"])
+    @pytest.mark.parametrize(
+        "layout",
+        [
+            "Bank account:\n2026-12-13 {} Statement available.",
+            "Bank account: 2026-12-13 {} Statement available.",
+            "Routing number:\n2026-12-13 {} Transfer posted.",
+            "Account number:\n2026-12-13 {} Statement available.",
+        ],
+    )
+    def test_a_date_and_time_is_not_an_account_number(self, guard, stamp, layout):
+        text = layout.format(stamp)
+        result = guard.check(text, surface="group-chat")
+        assert result.is_safe, f"Bank log timestamp read as an account number: {text!r}"
+        assert guard.recover(text).text == text, (
+            f"Timestamp partially redacted, minutes left under a marker: {text!r}"
+        )
+
     # Label width is not what holds this rule together, and a bound tight enough to
     # refuse a real label costs a disclosure. Every refused phrasing was measured, not
     # felt: these run 58, 44 and 41 characters between trigger and value.

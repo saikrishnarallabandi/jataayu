@@ -297,7 +297,43 @@ _FINANCIAL_GAP = (
 # so the heading and the date were redacted away. The value matcher only consumes
 # separators that lead to further digits, so the exclusion has to ask the same question
 # the matcher does -- a lookahead that is laxer than the pattern it guards is a gap.
-_FINANCIAL_NOT_A_DATE = r"(?!\d{4}-\d{2}-\d{2}(?![\d\-" + _HSPACE_CHARS + r"]*\d))"
+#
+# ...but a TIME is digits too, and a timestamp is the one follower that reaches digits
+# without continuing the value. `Bank account:\n2026-12-13 09:30 Statement available.`
+# let the space-then-`09` satisfy that continuation test, switching the date exclusion
+# off; the value then consumed the hour and stopped at the colon it cannot cross, so
+# recovery emitted `[REDACTED]:30 Statement available.` -- the heading, the date and the
+# hour removed, the MINUTES left behind under a marker claiming the value was gone.
+# `09:30:15` leaked `:30:15` the same way. A partial redaction is worse than a miss
+# because the marker is what a reviewer trusts, which ranks this above a plain leak.
+#
+# The `T`-separated form was already safe, and only by accident: `T` is not in the
+# value's separator class, so the value could never reach the time and the date stayed
+# the whole value. The space form had no such luck.
+#
+# So a date is excluded on EITHER of two shapes, and the two are alternatives inside the
+# one negative lookahead rather than nested tests -- nesting them inverts the polarity.
+# A `(?!clock)` placed INSIDE this exclusion reads "exclude a date not followed by a
+# clock", so the timestamp it was meant to catch became the one input that switched the
+# exclusion off. The two shapes are:
+#
+#   1. the date is the WHOLE value -- no separator reaches further digits; or
+#   2. a CLOCK follows it -- one or two digits, `:`, two digits. A time is the one
+#      follower that reaches digits without continuing the value, and the value can only
+#      ever match a truncated prefix of it (up to the colon it cannot cross), which is
+#      exactly what makes the leak partial rather than total.
+#
+# Digits that are NOT a time still count as continuation, so the pasted
+# `2026-12-13-1234-5678` and `2026-12-13 1234 5678 9012` remain the account numbers
+# they are.
+_FINANCIAL_CLOCK_FOLLOWS = r"[" + _HSPACE_CHARS + r"]*\d{1,2}:\d{2}"
+_FINANCIAL_NOT_A_DATE = (
+    r"(?!\d{4}-\d{2}-\d{2}(?:(?![\d\-"
+    + _HSPACE_CHARS
+    + r"]*\d)|(?="
+    + _FINANCIAL_CLOCK_FOLLOWS
+    + r")))"
+)
 
 # A noun AFTER the value retitles it just as a noun before it does: `received 12000000
 # in deposits` is a bank update, not an account number. That direction used to be folded
