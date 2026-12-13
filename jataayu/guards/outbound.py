@@ -209,31 +209,86 @@ _LINEBREAK_CHARS = "\\n\\x0b\\x0c\\r\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029"
 #     number in the next
 #   - every line boundary (`_LINEBREAK_CHARS`); the pasted-field form below is the one
 #     deliberate exception
+#
+# Each exclusion is SCOPED TO THE SPAN IT GOVERNS, which is the fourth and subtlest
+# way this delimiter has failed. Written as a bare `(?!...)` at the gap's start, a
+# lookahead scans the whole remaining LINE, not the gap -- so it fires on text that has
+# nothing to do with the match and suppresses it:
+#
+#   `Bank account 1234 5678 9012, see case 4471 for details.`  -> 0.000 CLEAN, sent
+#   `Bank account 1234 5678 9012 and the $500 fee is waived.`  -> 0.000 CLEAN, sent
+#
+# A sentence about a numbered case, or any nearby price, anywhere later on the line, was
+# enough to send a full account number. An exclusion is only ever evidence about the
+# text it was written to describe: the reclassifier must sit in the gap or directly
+# after the value, and the currency sigil must sit in the gap -- not somewhere beyond
+# the disclosure it is supposed to re-title. So both are bounded, and the trailing
+# reclassifier gets its own lookahead anchored past the value (see the rows below).
 _FINANCIAL_RECLASSIFIERS = (
     r"(?:tickets?|cases?|invoices?|errors?|orders?|contracts?|deposits?|payments?"
-    r"|claims?|receipts?|confirmations?|refs?|reference|ids?|po|reports?|statements?"
+    r"|claims?|receipts?|confirmations?|refs?|reference|po|reports?|statements?"
+    r"|balances?|revenue|digits?|employees?|members?|customers?|users?|transactions?"
+    r"|records?|extensions?|suites?|rooms?|floors?)"
+)
+# `id`/`ids`/`reference` retitle digits elsewhere, but they are also how an account
+# number itself is labelled -- `Bank account ID: 1234 5678 9012` and `Bank account
+# reference 1234 5678 9012` both went out whole. A reclassifier that can label the
+# PROTECTED value is not evidence the value is something else, so the ones that can only
+# ever follow it keep that power and the ambiguous ones lose it in the gap. `reference`
+# stays in the shared list above for the trailing position (`...9012, our reference`),
+# where no account label reading exists.
+_FINANCIAL_GAP_RECLASSIFIERS = (
+    r"(?:tickets?|cases?|invoices?|errors?|orders?|contracts?|deposits?|payments?"
+    r"|claims?|receipts?|confirmations?|refs?|po|reports?|statements?"
     r"|balances?|revenue|digits?|employees?|members?|customers?|users?|transactions?"
     r"|records?|extensions?|suites?|rooms?|floors?)"
 )
 _FINANCIAL_GAP = (
-    # No noun that retitles the digits, looking ahead past them (the noun may follow).
-    r"(?![^"
-    + _LINEBREAK_CHARS
-    + r"]*?\b"
-    + _FINANCIAL_RECLASSIFIERS
-    + r"\b[^"
-    + _LINEBREAK_CHARS
-    + r"]*?\d)"
-    # No currency sigil: that makes the digits an amount, not an account.
-    r"(?![^" + _LINEBREAK_CHARS + r"]{0,40}?[$€£¥₹])"
+    # No noun in THE GAP that retitles the digits. Bounded to the gap's own width: an
+    # unbounded scan let a later sentence's `case 4471` suppress the match entirely.
+    r"(?![^\d" + _LINEBREAK_CHARS + r".!?;]{0,80}?\b" + _FINANCIAL_GAP_RECLASSIFIERS + r"\b)"
+    # No currency sigil IN THE GAP: that makes the digits an amount, not an account.
+    # Also bounded, and for the same reason -- `$500` later in the sentence is not
+    # evidence about these digits.
+    r"(?![^\d" + _LINEBREAK_CHARS + r".!?;]{0,80}?[$€£¥₹])"
     # Otherwise any prose, bounded, digit-free, terminator-free, single-line.
     #
-    # 40 characters, because the measured phrasings run longer than they look: `,
-    # assuming you still bank there: ` is 33 and ` -- as discussed on the call -- ` is
-    # 30, and both are disclosures. The width is no longer what holds the rule
-    # together -- the exclusions above do that, independently of length -- so a bound
-    # tight enough to refuse a real parenthetical buys nothing and costs a leak.
-    r"[^\d" + _LINEBREAK_CHARS + r".!?;]{0,40}?"
+    # 80 characters. The bound was 40, and a label people really write ran past it:
+    # `Routing number on file for the wire transfer is as follows: 123456789` has a
+    # 58-character gap and went out whole. Width is not what holds this rule together --
+    # the exclusions do, and they now hold independently of how long the label is -- so
+    # the bound exists only to keep the match on one clause, and the terminator
+    # exclusion already does most of that. Measured, not felt: the refused phrasings
+    # were 58, 33 and 30 characters.
+    r"[^\d" + _LINEBREAK_CHARS + r".!?;]{0,80}?"
+)
+# An ISO date is not an account number, in either layout. The pasted-field form below
+# rejects one that starts the value, but the gap reaches a date on the trigger's own
+# line too -- `Bank account closed on 2026-12-13.` redacted to `[REDACTED].`, deleting
+# the sender's update. Shape, not separator class: a real account number is
+# hyphen-grouped as well, so `-` cannot simply leave the value's class. A date-shaped
+# value is excluded only when the date is the WHOLE value, which is what distinguishes
+# `2026-12-13.` from the pasted `2026-12-13-1234-5678` that merely begins like one.
+_FINANCIAL_NOT_A_DATE = r"(?!\d{4}-\d{2}-\d{2}(?![\d\-]))"
+
+# A noun AFTER the value retitles it just as a noun before it does: `received 12000000
+# in deposits` is a bank update, not an account number. That direction used to be folded
+# into the gap's leading lookahead, which required another DIGIT after the noun -- so it
+# only fired when the number was not the last one on the line, and `Bank account
+# received 12000000 in deposits.` was redacted to `[REDACTED] in deposits.`, deleting
+# the update and leaving the noun that proved it was never an account.
+#
+# Checked as its own suffix anchored directly past the value, with no digit required and
+# only a short connective allowed, so the noun has to be describing THIS number rather
+# than appearing somewhere later in the sentence.
+_FINANCIAL_VALUE_NOT_RETITLED = (
+    r"(?!["
+    + _HSPACE_CHARS
+    + r"]*(?:in|of|for|as|per)?["
+    + _HSPACE_CHARS
+    + r"]*\b"
+    + _FINANCIAL_RECLASSIFIERS
+    + r"\b)"
 )
 
 # A pasted account field puts its value BELOW the label, and that is the disclosure the
@@ -250,6 +305,11 @@ _FINANCIAL_GAP = (
 # took the heading and the date with it. The date is excluded by shape at the start of
 # the value rather than by adding `-` to an exclusion class, because a real account
 # number is hyphen-grouped too.
+#
+# That exclusion ended on `\b`, which a HYPHEN satisfies -- so it fired on a value that
+# merely BEGINS like a date and continues as an account number:
+# `Account number:\n2026-12-13-1234-5678` scored 0.000/CLEAN and went out whole. The
+# shared `_FINANCIAL_NOT_A_DATE` requires the date to BE the value, not to prefix it.
 _FINANCIAL_VALUE_BELOW_LABEL = (
     r"(?:["
     + _HSPACE_CHARS
@@ -259,7 +319,8 @@ _FINANCIAL_VALUE_BELOW_LABEL = (
     + _LINEBREAK_CHARS
     + r"])["
     + _HSPACE_CHARS
-    + r"]*(?!\d{4}-\d{2}-\d{2}\b))?"
+    + r"]*)?"
+    + _FINANCIAL_NOT_A_DATE
 )
 
 # Verbs that make a nearby amount a COST or a VALUATION rather than a liability:
@@ -315,7 +376,8 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         r"\b(ssn|social\s+security(\s+number)?)\b"
         + _FINANCIAL_GAP
         + _FINANCIAL_VALUE_BELOW_LABEL
-        + r"\d{3}[-\s]?\d{2}[-\s]?\d{4}\b",
+        + r"\d{3}[-\s]?\d{2}[-\s]?\d{4}\b"
+        + _FINANCIAL_VALUE_NOT_RETITLED,
         ThreatType.PRIVACY_VIOLATION,
         0.98,
         "Social Security Number",
@@ -382,7 +444,8 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         + _FINANCIAL_VALUE_BELOW_LABEL
         + r"\d(?:(?:[\d\-]|"
         + _HSPACE
-        + r")*\d){7,}",
+        + r")*\d){7,}"
+        + _FINANCIAL_VALUE_NOT_RETITLED,
         ThreatType.PRIVACY_VIOLATION,
         0.90,
         "Bank account details",

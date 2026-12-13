@@ -1091,6 +1091,114 @@ class TestBankAccountDetails:
         result = guard.check(text, surface="group-chat")
         assert result.is_safe, f"Dated log line read as an account number: {text!r}"
 
+    # An exclusion is evidence about the text it was written to describe, and nothing
+    # else. Written as a bare lookahead at the gap's start, each one scanned the whole
+    # remaining LINE -- so a sentence about a numbered case, or any price, ANYWHERE
+    # later on the line suppressed the match and sent the number. The axis here is the
+    # DISTANCE from the value to the disqualifying word: every fixture above had put it
+    # inside the gap, where it belongs, so the unbounded scan was invisible.
+    @pytest.mark.parametrize(
+        "tail",
+        [
+            ", see case 4471 for details.",
+            " and the $500 fee is waived.",
+            ". Invoice 88123 is settled.",
+            " -- ticket 90210 tracks the move.",
+            "; order 5512 ships tomorrow.",
+            ". The transfer cost $25.",
+        ],
+    )
+    def test_a_later_clause_cannot_excuse_the_number_it_follows(self, guard, tail):
+        text = f"Bank account 1234 5678 9012{tail}"
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"A later clause suppressed a real disclosure: {text!r}"
+
+    # ...and the redaction must take the number WITHOUT the clause that mentions the
+    # unrelated case. The span is detector and removal both, so a fix that merely
+    # restores the match can still delete the sender's sentence.
+    def test_redaction_keeps_the_clause_that_follows_the_number(self, guard):
+        text = "Bank account 1234 5678 9012, see case 4471 for details."
+        recovered = guard.recover(text, surface="group-chat")
+        assert "1234 5678 9012" not in recovered.text
+        assert "see case 4471 for details." in recovered.text
+
+    # A reclassifier that can label the PROTECTED value is not evidence the value is
+    # something else. `ID` and `reference` retitle digits elsewhere, but they are also
+    # how an account number itself is labelled, so excluding them in the gap sent the
+    # full number.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Bank account ID: 1234 5678 9012",
+            "Bank account reference 1234 5678 9012",
+            "Account number, ID: 1234 5678 9012",
+            "Routing number reference: 123456789",
+        ],
+    )
+    def test_a_label_that_is_also_a_reclassifier_still_blocks(self, guard, text):
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"An account label read as a reclassifier: {text!r}"
+
+    # The noun may follow the value, and no second number need follow the noun. Folded
+    # into the gap's leading lookahead, this direction required another DIGIT after the
+    # noun, so it never fired when the amount was the last number on the line.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Bank account received 12000000 in deposits.",
+            "Bank account shows 45000000 in payments",
+            "The routing number lookup returned 50310022 as error",
+            "Bank account holds 98765432 transactions",
+        ],
+    )
+    def test_a_noun_after_the_value_retitles_it(self, guard, text):
+        result = guard.check(text, surface="group-chat")
+        assert result.is_safe, f"Claimed digits a following noun had retitled: {text!r}"
+
+    # An ISO date is not an account number in EITHER layout. The exclusion lived inside
+    # the branch that consumes a line break, so it never ran for a date on the
+    # trigger's own line and the sender's update was redacted away.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Bank account closed on 2026-12-13.",
+            "Account number retired 2026-01-02",
+            "Routing number changed on 2026-06-30.",
+        ],
+    )
+    def test_an_inline_date_is_not_an_account_number(self, guard, text):
+        result = guard.check(text, surface="group-chat")
+        assert result.is_safe, f"Inline ISO date read as an account number: {text!r}"
+
+    # ...but a value that merely BEGINS like a date is a real account number. The date
+    # exclusion ended on `\b`, which a hyphen satisfies, so it fired on the whole value
+    # and the number went out. The axis is what FOLLOWS the date shape.
+    @pytest.mark.parametrize(
+        "value",
+        ["2026-12-13-1234-5678", "2026-12-13-9012", "2026-12-131234567", "2026-12-13-00-4471"],
+    )
+    @pytest.mark.parametrize("layout", ["Account number:\n{}", "Bank account: {}"])
+    def test_a_date_prefix_does_not_hide_the_rest_of_the_number(self, guard, value, layout):
+        text = layout.format(value)
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"A date-shaped prefix hid an account number: {text!r}"
+
+    # Label width is not what holds this rule together, and a bound tight enough to
+    # refuse a real label costs a disclosure. Every refused phrasing was measured, not
+    # felt: these run 58, 44 and 41 characters between trigger and value.
+    @pytest.mark.parametrize(
+        ("trigger", "gap"),
+        [
+            ("Routing number", " on file for the wire transfer is as follows: "),
+            ("Bank account", " that we set up for the payroll run: "),
+            ("Account number", " you asked me to dig out last week: "),
+        ],
+    )
+    def test_a_long_but_ordinary_label_still_blocks(self, guard, trigger, gap):
+        text = f"{trigger}{gap}1234 5678 9012"
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"A {len(gap)}-char label leaked the number: {text!r}"
+
     def test_linebreak_chars_match_str_splitlines(self):
         """`_LINEBREAK_CHARS` is spelled out for speed; `str` stays the authority.
 
