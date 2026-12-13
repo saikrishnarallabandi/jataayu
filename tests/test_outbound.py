@@ -938,6 +938,47 @@ class TestBankAccountDetails:
             for group in ("1234", "5678", "9012"):
                 assert group not in rec.text, rec.text
 
+    # The slot no fixture above varies: the words BETWEEN trigger and digits. Every
+    # case in this class put the digits immediately after the delimiter, so the
+    # delimiter's own width was never under test. It was a fixed alternation
+    # (`\s*(?::|=|is|was|are)?\s*`), so one intervening noun defeated the whole row --
+    # including the noun in the rule's own description. Digits held constant; only
+    # the gap varies.
+    @pytest.mark.parametrize(
+        "gap",
+        [
+            "details:",  # the phrase in this rule's own description
+            "number:",
+            "info:",
+            "no:",
+            "#:",
+            "--",
+            "for the wire:",
+            "on file is",
+            ", which is",
+        ],
+    )
+    def test_words_between_trigger_and_digits_do_not_defeat_the_row(self, guard, gap):
+        text = f"Bank account {gap} 1234 5678 9012"
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"Gap {gap!r} defeated the account rule: {text!r}"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # The gap is bounded, digit-free and terminator-free, so none of these
+            # may let a trigger reach a number it has no claim to.
+            "We reviewed the bank account.\n\n2026 revenue was 12345678",
+            "The bank account was closed. Invoice 98765432 is paid.",
+            "bank account is 0 right now",
+            "routing number is required - 9 digits long",
+            "The routing number question came up; 12345678 tickets were filed",
+        ],
+    )
+    def test_the_gap_cannot_bridge_to_an_unrelated_number(self, guard, text):
+        result = guard.check(text, surface="group-chat")
+        assert result.is_safe, f"Gap over-reached into unrelated prose: {text!r}"
+
     def test_hspace_matches_the_unicode_space_separators(self):
         """`_HSPACE` is spelled out for import speed; Unicode stays the authority.
 

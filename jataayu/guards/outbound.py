@@ -242,8 +242,25 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # with it. The span is both the detector and the removal, so an over-wide
         # match deletes unrelated prose. `_HSPACE` also reaches the non-breaking
         # spaces a number pasted from a bank's web page actually contains.
+        #
+        # The trigger-to-digits delimiter is a bounded GAP, not a fixed alternation.
+        # `\s*(?::|=|is|was|are)?\s*` demanded the digits adjoin the trigger, so any
+        # word in between defeated the whole row -- including the noun in this rule's
+        # own description: `Bank account details: 1234 5678 9012` scored 0.000/CLEAN
+        # and went out whole, while `Account number:` on the identical digits scored
+        # 1.000/BLOCKED. Seven of thirteen natural phrasings leaked that way
+        # (`Bank account info:`, `Routing number for the wire:`, `Account no:`,
+        # `Account #:`, `Account number -- `). Every fixture had put the digits
+        # immediately after the delimiter, so the slot the regex pins was never varied.
+        #
+        # The gap carries the SSN row's contract (see above), for the same reasons:
+        # bounded width, no digit (an unrelated number must not bridge it), and no
+        # sentence/clause terminator or line break (a trigger in one sentence must not
+        # claim a number in the next). Those three exclusions are what keep
+        # `We reviewed the bank account.\n\n2026 revenue was 12345678` clean.
         r"\b(bank\s+account|routing\s+number|account\s+number)"
-        r"\s*(?::|=|is|was|are)?\s*\d(?:(?:[\d\-]|" + _HSPACE + r")*\d){7,}",
+        r"[^\d.!?;\n]{0,20}?"
+        r"\d(?:(?:[\d\-]|" + _HSPACE + r")*\d){7,}",
         ThreatType.PRIVACY_VIOLATION,
         0.90,
         "Bank account details",
