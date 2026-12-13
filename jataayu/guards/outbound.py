@@ -171,16 +171,25 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # The delimiter must reach the punctuated and copula forms, not just a
         # bare space: `salary: $120,000` and `my salary is $120,000` are the
         # common shapes. A sigil-bearing value ($) needs no width floor (D52).
+        # The amount must consume its cents, or the redaction leaves them behind:
+        # `$120,000.50` matched only through the comma group, so the outgoing text
+        # read `My [REDACTED].50.` -- a marker that still discloses the precision.
         r"\b(salary|income|net\s+worth|annual\s+pay|earns?|makes?)"
-        r"\s*(?:[:=]|\s(?:is|was|of|at|around|about)\b)?\s*\$[\d,]+",
+        r"\s*(?:[:=]|\s(?:is|was|of|at|around|about)\b)?\s*\$[\d,]+(?:\.\d{2})?",
         ThreatType.PRIVACY_VIOLATION,
         0.75,
         "Salary / personal income disclosure",
         ["financial"],
     ),
     (
+        # The width floor must count digits across the separators people type them
+        # with. `(?:\d[\d\-]*){8,}` admitted hyphens but not spaces, so a labelled
+        # number written in groups -- `account number: 1234 5678 9012`, the shape
+        # printed on a statement -- matched nothing at all and went out whole. The
+        # run is anchored on a digit at BOTH ends, so a permitted space cannot
+        # reach past the value into the prose that follows it.
         r"\b(bank\s+account|routing\s+number|account\s+number)"
-        r"\s*(?::|=|is|was|are)?\s*(?:\d[\d\-]*){8,}",
+        r"\s*(?::|=|is|was|are)?\s*\d(?:[\d\-\s]*\d){7,}",
         ThreatType.PRIVACY_VIOLATION,
         0.90,
         "Bank account details",
@@ -192,12 +201,19 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # currency sigil, so it needs no floor; the gap is on the trigger side -- the word
         # list lacked inflections ("owes", "loans") and the delimiter could not span the
         # words people put between the two ("$30,000 in student loans").
+        # The trigger-first arm must say that the amount IS the liability. A gap of
+        # three arbitrary words let any sentence mentioning a debt claim any later
+        # price: "The technical debt cleanup costs $500" and "Paying down technical
+        # debt saved $12,000" both redacted as personal disclosures. Restricting the
+        # gap to disclosure connectives keeps "my mortgage balance is $240,000" and
+        # drops the cost estimates. Both arms consume cents (see the salary row).
         r"(?:"
-        r"\$([\d,]+)(?:\s+(?:in|of|on|worth\s+of))?(?:\s+\w+){0,2}\s*"
-        r"(debts?|loans?|mortgages?|owe[sd]?|balances?)"
+        r"\$([\d,]+(?:\.\d{2})?)\s*(?:(?:in|of|on|worth\s+of)\s+)?(?:\w+\s+){0,2}"
+        r"\b(debts?|loans?|mortgages?|owe[sd]?|balances?)\b"
         r"|"
-        r"(?:owes?d?|debt|loan|mortgage|balance)s?\b(?:\s+\w+){0,3}\s*(?:is|of|:|=)?\s*"
-        r"\$([\d,]+)"
+        r"\b(?:owes?d?|debts?|loans?|mortgages?|balances?)\b"
+        r"(?:\s+(?:is|was|of|on|at|about|around|totals?|totalling|totaling))?"
+        r"(?:\s*[:=])?\s*\$([\d,]+(?:\.\d{2})?)"
         r")",
         ThreatType.PRIVACY_VIOLATION,
         0.70,

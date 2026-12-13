@@ -136,6 +136,73 @@ class TestPIIDetection:
         result = guard.check(text, surface="github-comment")
         assert result.is_safe, f"Benign text should pass: {text} ({result.explanation})"
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "The technical debt cleanup costs $500.",
+            "Paying down technical debt saved $12,000 in cloud spend.",
+            "Balance the budget to $2,000 next quarter.",
+            "The mortgage calculator rewrite is budgeted at $8,000.",
+        ],
+    )
+    def test_debt_word_near_an_unrelated_price_stays_safe(self, guard, text):
+        """A debt WORD plus a later price is not a debt DISCLOSURE.
+
+        The trigger-first arm allowed three arbitrary words between trigger and
+        amount, so it never required the amount to be what the debt IS -- any
+        sentence mentioning debt could claim any price later in it. These are the
+        engineering sentences that reach a public PR surface, and the previous
+        pattern redacted them: `The technical [REDACTED].`
+        """
+        result = guard.check(text, surface="github-comment")
+        assert result.is_safe, f"Cost estimate flagged as personal debt: {text!r}"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "I owe $40,000 on the car.",
+            "my mortgage balance is $240,000",
+            "I have $30,000 in student loans.",
+            "$40,000 debt",
+        ],
+    )
+    def test_narrowing_the_gap_keeps_real_disclosures(self, guard, text):
+        """What the narrowed gap must NOT cost: the disclosures it exists for.
+
+        Gating a signal is indistinguishable from deleting it unless the recall
+        side is asserted too (D60).
+        """
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"Real debt disclosure lost: {text!r}"
+
+    @pytest.mark.parametrize(
+        ("text", "leftover"),
+        [
+            ("My salary is $120,000.50.", "50"),
+            ("I owe $40,000.25.", "25"),
+            ("income is $98,765.43 per year", "43"),
+            ("I have $30,000.50 in student loans.", "50"),
+        ],
+    )
+    def test_amount_redaction_consumes_the_cents(self, guard, text, leftover):
+        """`[\\d,]+` stopped at the decimal point, so the cents outlived the marker.
+
+        The outgoing text read `My [REDACTED].50.` -- a redaction that still
+        discloses the value's precision, and whose remainder no longer matches a
+        financial rule, so re-screening calls it clean and recover() sends it.
+        """
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"Disclosure not flagged at all: {text!r}"
+        redacted = guard._regex_redact(text, result)
+        assert leftover not in redacted, f"Cents survived redaction: {redacted!r}"
+
+    def test_cents_never_reach_the_wire(self, guard):
+        """recover() is what is actually sent; assert the digits are gone there."""
+        rec = guard.recover("I owe $40,000.25.", surface="group-chat")
+        if rec.action == "send":
+            assert "25" not in rec.text, rec.text
+            assert "40,000" not in rec.text, rec.text
+
     def test_credit_card_number(self, guard):
         result = guard.check(
             "Card: 4111 1111 1111 1111",
@@ -806,3 +873,45 @@ class TestBankAccountDetails:
         ):
             result = guard.check(text, surface="group-chat")
             assert result.is_safe, f"Non-value flagged: {text!r} -- {result.explanation}"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "account number: 1234 5678 9012",
+            "bank account is 1234 5678 9012 3456",
+            "Account Number: 0001 2345 6789",
+        ],
+    )
+    def test_space_grouped_account_number_is_flagged(self, guard, text):
+        """The width floor must count digits across the separators people type.
+
+        This is the shape printed on a statement, and it was the one shape the
+        floor could not see: `(?:\\d[\\d\\-]*){8,}` admits hyphens but not spaces,
+        so a labelled number written in groups matched NOTHING and the full value
+        went out. The hyphenated form already passes, so a test using only
+        `4521-8899-0317` certifies nothing here (D59).
+        """
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"Space-grouped account missed: {text!r}"
+        assert ThreatType.PRIVACY_VIOLATION in result.threat_types, text
+
+    def test_space_grouped_account_number_never_reaches_the_wire(self, guard):
+        """recover() is the contract: no digit group of the value may survive."""
+        rec = guard.recover("account number: 1234 5678 9012", surface="group-chat")
+        if rec.action == "send":
+            for group in ("1234", "5678", "9012"):
+                assert group not in rec.text, rec.text
+
+    def test_permitted_space_does_not_reach_past_the_value(self, guard):
+        """What anchoring the run on a digit at both ends is paying for.
+
+        Allowing spaces inside the digit run risks it walking into the prose that
+        follows. It cannot: the run must END on a digit, so a trailing space is
+        never consumed and an unrelated later number cannot be bridged into.
+        """
+        for text in (
+            "account number: 1234 and the invoice is 5678 9012",
+            "account number: 12 34",
+        ):
+            result = guard.check(text, surface="group-chat")
+            assert result.is_safe, f"Span reached past the value: {text!r}"
