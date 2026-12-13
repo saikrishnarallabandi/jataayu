@@ -357,15 +357,25 @@ _FINANCIAL_CLOCK_FOLLOWS = r"(?:[" + _HSPACE_CHARS + r"]+|T)\d{1,2}:\d{2}"
 # (`09:30-17:00-1234-5678`) is still an account number and must stay matched, exactly as
 # a date-prefixed account number does.
 #
+# The clocks are joined by the SAME separators the value crosses, and that includes the
+# spaced colon the labelled branch admits -- `Bank account access: 09:30 : 17:00 weekdays`
+# is still a published range, and leaving the spaced colon out of the join made this
+# exclusion narrower than the value it guards, so the range was redacted away. Whenever
+# the value's separator class grows, this join has to grow with it.
+#
 # That tail has to ask whether any further DIGIT is reachable through the separators, not
 # merely whether the next character is one. Spelled `(?![\d:])` it read only the
 # character directly after the range, which for `09:30-17:00-1234-5678` is a HYPHEN -- so
 # the exemption fired and a real account number carrying a time prefix went clean. The
 # separator class in the lookahead must match the one the value itself crosses.
 _FINANCIAL_NOT_A_TIME_RANGE = (
-    r"(?!\d{1,2}:\d{2}(?:[-"
+    r"(?!\d{1,2}:\d{2}(?:(?:[-"
     + _HSPACE_CHARS
-    + r"]*\d{1,2}:\d{2})*(?![-:"
+    + r"]*|["
+    + _HSPACE_CHARS
+    + r"]*:["
+    + _HSPACE_CHARS
+    + r"]*)\d{1,2}:\d{2})*(?![-:"
     + _HSPACE_CHARS
     + r"]*\d))"
 )
@@ -426,7 +436,37 @@ _FINANCIAL_NOT_A_DATE = (
 # and the account number went out UNCHANGED -- a total leak created by the widening that
 # was meant to stop a partial one. So the colon is its own alternative, never a member
 # of the space class.
+#
+# That is the right rule for an UNLABELLED value, and the wrong one for a labelled one.
+# "Ends one clause and starts the next" is a statement about a value the sender never
+# introduced -- `wire to bank account 1234 5678 9012: 4500 for deposits` names an amount
+# after the account. Once a `:`/`=` label HAS introduced the digits, a colon inside them
+# is grouping, and a sender who writes `Account number: 1234 : 5678 : 9012` is disclosing
+# one account, not opening a clause. Forbidding the space on that branch too split the
+# field at the first spaced colon, and both halves of that split leak:
+#
+#   * Groups under eight digits -- `Account number: 1234 : 5678 : 9012` -- never reach the
+#     row's digit count at all, so NO row fires and the whole field goes out untouched.
+#   * A first group of eight or more -- `Account number: 12345678 : 9012 : 3456` -- matches
+#     only as far as the colon, and recovery emits `[REDACTED] : 9012 : 3456`: the marker
+#     asserts the number was removed while eight of its digits travel beside it. That is
+#     the same marker-lies failure this file refuses everywhere else, and it is worse than
+#     the plain miss above because the marker is what a reviewer trusts.
+#
+# So the separator is branch-dependent: TIGHT below an unlabelled value, space-tolerant
+# below a labelled one. The pair below is the labelled spelling, and like the tight pair
+# it must be widened in BOTH places at once -- the value's separator class and this
+# maximal-extent lookahead -- or rejecting the short match leaves no match at all.
 _FINANCIAL_VALUE_MAXIMAL = r"(?!(?:[\d\-" + _HSPACE_CHARS + r"]|(?<=\d):(?=\d))*\d)"
+_FINANCIAL_VALUE_MAXIMAL_LABELLED = (
+    r"(?!(?:[\d\-"
+    + _HSPACE_CHARS
+    + r"]|["
+    + _HSPACE_CHARS
+    + r"]*:["
+    + _HSPACE_CHARS
+    + r"]*(?=\d))*\d)"
+)
 _FINANCIAL_VALUE_NOT_RETITLED = (
     r"(?!["
     + _HSPACE_CHARS
@@ -442,7 +482,13 @@ _FINANCIAL_VALUE_NOT_RETITLED = (
 _FINANCIAL_LABEL_DELIM = r"[" + _HSPACE_CHARS + r"]*[:=][" + _HSPACE_CHARS + r"]*"
 
 
-def _financial_value(value: str, *, boundary: str = _FINANCIAL_VALUE_MAXIMAL) -> str:
+def _financial_value(
+    value: str,
+    *,
+    boundary: str = _FINANCIAL_VALUE_MAXIMAL,
+    labelled_value: str | None = None,
+    labelled_boundary: str | None = None,
+) -> str:
     """Compose a financial value with its label branch and its trailing-noun test.
 
     Two alternatives, in order:
@@ -459,13 +505,22 @@ def _financial_value(value: str, *, boundary: str = _FINANCIAL_VALUE_MAXIMAL) ->
     `Account number: 1234 5678 9012 for deposits` came to be redacted one digit short,
     emitting `[REDACTED]2 for deposits` and disclosing the last digit under a marker
     that claimed the whole number was gone.
+
+    `labelled_value` / `labelled_boundary` let the labelled branch use a WIDER value
+    than the unlabelled one. A separator can mean different things on the two branches:
+    a spaced colon groups the digits of a value the sender has already introduced, and
+    ends a clause after one they have not. The two must be supplied together with each
+    other and matched to each other -- a boundary laxer than the value it guards admits
+    a short match, and one stricter rejects the match entirely.
     """
+    if (labelled_value is None) != (labelled_boundary is None):
+        raise ValueError("labelled_value and labelled_boundary must be given together")
     return (
         r"(?:"
         + _FINANCIAL_LABEL_DELIM
         + _FINANCIAL_NOT_A_DATE
-        + value
-        + boundary
+        + (value if labelled_value is None else labelled_value)
+        + (boundary if labelled_boundary is None else labelled_boundary)
         + r"|"
         + _FINANCIAL_VALUE_BELOW_LABEL
         + value
@@ -659,10 +714,30 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # is not an account number at all. The second is a lookahead rather than a digit
         # count because the digits of `09:30-17:00` are indistinguishable from an
         # account's by count alone -- only their clock SHAPE tells them apart.
+        #
+        # "Tight" is correct for the UNLABELLED branch only. Below an explicit `:`/`=`
+        # label a spaced colon groups the digits instead of ending a clause, and keeping
+        # it tight there split the field at the first one: short groups
+        # (`Account number: 1234 : 5678 : 9012`) never reached eight digits so nothing
+        # fired and the field went out whole, while a long first group
+        # (`Account number: 12345678 : 9012 : 3456`) matched only up to the colon and
+        # recovery emitted `[REDACTED] : 9012 : 3456`. The labelled branch therefore
+        # carries its own value and its own matching maximal-extent lookahead, and the
+        # time-range exclusion guards it too -- a labelled value can be access hours
+        # (`Bank account access: 09:30-17:00`) just as an unlabelled one can.
         r"\b(bank\s+account|routing\s+number|account\s+number)"
         + _FINANCIAL_GAP
         + _financial_value(
-            _FINANCIAL_NOT_A_TIME_RANGE + r"\d(?:(?:[-" + _HSPACE_CHARS + r"]*|:)\d){7,}"
+            _FINANCIAL_NOT_A_TIME_RANGE + r"\d(?:(?:[-" + _HSPACE_CHARS + r"]*|:)\d){7,}",
+            labelled_value=_FINANCIAL_NOT_A_TIME_RANGE
+            + r"\d(?:(?:[-"
+            + _HSPACE_CHARS
+            + r"]*|["
+            + _HSPACE_CHARS
+            + r"]*:["
+            + _HSPACE_CHARS
+            + r"]*)\d){7,}",
+            labelled_boundary=_FINANCIAL_VALUE_MAXIMAL_LABELLED,
         ),
         ThreatType.PRIVACY_VIOLATION,
         0.90,

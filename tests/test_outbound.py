@@ -1341,6 +1341,61 @@ class TestBankAccountDetails:
         recovered = guard.recover(text).text
         assert "[REDACTED]" in recovered, f"No redaction marker: {text!r}"
 
+    # Requiring the colon to be TIGHT is right for an unlabelled value -- there a colon
+    # followed by a space ends a clause. Below an explicit label it is grouping, and
+    # demanding tightness there split the field at the first spaced colon. Both halves
+    # of that split leaked: groups under eight digits never reached the row's count so
+    # NOTHING fired and the field went out whole, and a long first group matched only as
+    # far as the colon, so recovery emitted `[REDACTED] : 9012 : 3456` -- the marker
+    # asserting the number was gone while eight of its digits travelled beside it.
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "1234 : 5678 : 9012",
+            "1234: 5678: 9012",
+            "1234 :5678 :9012",
+            "1234\t:\t5678\t:\t9012",
+            "12345678 : 9012 : 3456",
+            "12 : 34 : 56 : 78 : 90",
+            "09:30 : 17:00 : 1234 : 5678",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "label",
+        ["Account number", "Bank account", "Routing number"],
+    )
+    def test_a_spaced_colon_groups_a_labelled_account_number(self, guard, label, value):
+        text = f"{label}: {value}"
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"Spaced colons cleared the number: {text!r}"
+        recovered = guard.recover(text).text
+        assert "[REDACTED]" in recovered, f"No redaction marker: {text!r}"
+        for group in value.replace(":", " ").split():
+            assert group not in recovered, f"Account digits survived: {text!r} -> {recovered!r}"
+
+    # Growing the labelled value's separator class has to grow the time-range exclusion
+    # with it, or the exclusion becomes narrower than the value it guards and a published
+    # range written with spaced colons is redacted away instead.
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "09:30 : 17:00",
+            "09:30 :17:00",
+            "09:30: 17:00",
+            "09:30 : 12:00 : 17:00",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "layout",
+        ["Bank account access: {} weekdays.", "Bank account hours: {} daily."],
+    )
+    def test_a_spaced_colon_time_range_is_not_an_account_number(self, guard, layout, value):
+        text = layout.format(value)
+        recovered = guard.recover(text).text
+        assert recovered == text, (
+            f"Access hours were redacted as an account number: {text!r} -> {recovered!r}"
+        )
+
     # Label width is not what holds this rule together, and a bound tight enough to
     # refuse a real label costs a disclosure. Every refused phrasing was measured, not
     # felt: these run 58, 44 and 41 characters between trigger and value.
