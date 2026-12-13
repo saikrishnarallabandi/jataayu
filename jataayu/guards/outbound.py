@@ -173,34 +173,68 @@ _HSPACE = f"[{_HSPACE_CHARS}]"
 # directions.
 _LINEBREAK_CHARS = "\\n\\x0b\\x0c\\r\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029"
 
-# What may sit between a financial trigger and its digits. A bounded run of *label
-# vocabulary* -- the connectives, determiners and field names people actually write
-# between "account" and the number -- rather than arbitrary same-line text.
+# What may sit between a financial trigger and its digits.
 #
-# The free-form version (`[^\d.!?;\n]{0,20}?`) was the opposite failure to the closed
-# alternation it replaced: it admitted any prose, so `Bank account closed per ticket
-# 12345678.` and `The bank account received $12000000 in deposits.` both scored
-# 0.90/BLOCKED and were redacted to `[REDACTED].` -- the span is both detector and
-# removal here, so an over-wide gap deletes the sender's sentence. Naming the vocabulary
-# keeps `details:`/`on file is`/`for the wire:` matching while refusing the verbs and
-# nouns that reclassify the digits as a ticket, an invoice or a deposit.
+# This delimiter has now failed three times, each failure the mirror of the last, and
+# the third taught what the first two were really about:
 #
-# The list is derived from the rows' own passing fixtures, not from imagination -- a
-# first pass written from the account phrasings alone dropped `Her SSN, which she gave
-# me, is ...` and `send her ssn, it's ...`, because the SSN row's disclosures carry
-# pronouns and a handing-over verb that account disclosures do not. Guessing the
-# vocabulary is the same mistake as guessing a separator class; when adding a row to
-# this gap, run its fixtures first.
-_FINANCIAL_LABEL_WORDS = (
-    r"(?:no|num|nos|number|numbers|details|detail|info|information|id|ending|for|the"
-    r"|is|was|are|it|its|on|file|of|my|our|his|her|hers|their|theirs|she|he|they|me"
-    r"|us|him|them|you|your|a|an|and|to|in|at|wire|transfer|ref|reference|which|that"
-    r"|here|below|as|follows|gave|gives|given|sent|sends|shared|said|says|reads"
-    # The clitic in `it's`/`account's`, as its own token: the apostrophe is a
-    # separator in the class above, so the trailing `s` arrives alone.
-    r"|s)"
+#   1. A closed alternation, `\s*(?::|=|is|was|are)?\s*` -- required the digits to
+#      ADJOIN the trigger, so one intervening noun defeated the row. 7 of 13 natural
+#      phrasings leaked.
+#   2. Free-form prose, `[^\d.!?;\n]{0,20}?` -- admitted anything on the line, so
+#      `Bank account closed per ticket 12345678.` scored 0.90/BLOCKED and was redacted
+#      to `[REDACTED].`: the span is detector AND removal here, so an over-wide gap
+#      deletes the sender's sentence along with a number that was never an account.
+#   3. A closed vocabulary of label words -- refused the unlisted phrasing. `Routing
+#      number (ACH): 1234 5678 9012` and `SSN as requested: 123-45-6789` scored
+#      0.000/CLEAN and went out whole, `(ACH)` being the annotation a real wire
+#      instruction is most likely to carry.
+#
+# (1) and (3) are the same mistake twice: enumerating what MAY appear between a label
+# and its value, which is an open set -- English will always supply another phrasing,
+# and each miss sends a full account number. (2) enumerated nothing and over-reached.
+#
+# So the contract is inverted. The gap admits arbitrary prose, and the *exclusions*
+# carry the constraint -- because what the digits ARE is the closed set: a ticket, an
+# invoice, a case, an error code, a currency amount. Guessing on the allow side costs a
+# disclosure; guessing on the deny side costs a false positive that the next review
+# finds. Those are not symmetric, and the gap should fail toward the cheaper one.
+#
+# Exclusions, each with its reason:
+#   - a noun that retitles the digits (`_FINANCIAL_RECLASSIFIERS`), on either side of
+#     them: `received $12000000 in deposits` puts its noun AFTER the number
+#   - a currency sigil, which makes the digits an amount
+#   - a digit in the gap, so an unrelated number cannot bridge it
+#   - a sentence or clause terminator, so a trigger in one sentence cannot claim a
+#     number in the next
+#   - every line boundary (`_LINEBREAK_CHARS`); the pasted-field form below is the one
+#     deliberate exception
+_FINANCIAL_RECLASSIFIERS = (
+    r"(?:tickets?|cases?|invoices?|errors?|orders?|contracts?|deposits?|payments?"
+    r"|claims?|receipts?|confirmations?|refs?|reference|ids?|po|reports?|statements?"
+    r"|balances?|revenue|digits?|employees?|members?|customers?|users?|transactions?"
+    r"|records?|extensions?|suites?|rooms?|floors?)"
 )
-_FINANCIAL_GAP = r"(?:[" + _HSPACE_CHARS + r"]|[:=#\-,/()']|" + _FINANCIAL_LABEL_WORDS + r"){0,24}?"
+_FINANCIAL_GAP = (
+    # No noun that retitles the digits, looking ahead past them (the noun may follow).
+    r"(?![^"
+    + _LINEBREAK_CHARS
+    + r"]*?\b"
+    + _FINANCIAL_RECLASSIFIERS
+    + r"\b[^"
+    + _LINEBREAK_CHARS
+    + r"]*?\d)"
+    # No currency sigil: that makes the digits an amount, not an account.
+    r"(?![^" + _LINEBREAK_CHARS + r"]{0,40}?[$€£¥₹])"
+    # Otherwise any prose, bounded, digit-free, terminator-free, single-line.
+    #
+    # 40 characters, because the measured phrasings run longer than they look: `,
+    # assuming you still bank there: ` is 33 and ` -- as discussed on the call -- ` is
+    # 30, and both are disclosures. The width is no longer what holds the rule
+    # together -- the exclusions above do that, independently of length -- so a bound
+    # tight enough to refuse a real parenthetical buys nothing and costs a leak.
+    r"[^\d" + _LINEBREAK_CHARS + r".!?;]{0,40}?"
+)
 
 # A pasted account field puts its value BELOW the label, and that is the disclosure the
 # free-form gap missed outright: `Account number:\n  1234 5678 9012` scored
@@ -209,6 +243,13 @@ _FINANCIAL_GAP = r"(?:[" + _HSPACE_CHARS + r"]|[:=#\-,/()']|" + _FINANCIAL_LABEL
 # like, and only one: CRLF counts as the single boundary it is, while a blank line means
 # the digits belong to a new paragraph (`Account number:\n\n98765432 is the invoice`
 # stays clean).
+#
+# An ISO date is excluded because a colon-terminated heading above a dated line is a
+# LOG, not a pasted field: `Bank account:\n2026-12-13: Statement available.` has eight
+# digits and accepts the hyphens as group separators, so it matched and the redaction
+# took the heading and the date with it. The date is excluded by shape at the start of
+# the value rather than by adding `-` to an exclusion class, because a real account
+# number is hyphen-grouped too.
 _FINANCIAL_VALUE_BELOW_LABEL = (
     r"(?:["
     + _HSPACE_CHARS
@@ -218,7 +259,7 @@ _FINANCIAL_VALUE_BELOW_LABEL = (
     + _LINEBREAK_CHARS
     + r"])["
     + _HSPACE_CHARS
-    + r"]*)?"
+    + r"]*(?!\d{4}-\d{2}-\d{2}\b))?"
 )
 
 # Verbs that make a nearby amount a COST or a VALUATION rather than a liability:
@@ -269,7 +310,8 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # account row below copied it as a pre-reviewed sibling contract -- so when
         # review found that gap over-reaching into unrelated prose and under-reaching
         # past a line break, the defect was in both rows, not one. Both now carry the
-        # named label vocabulary and the pasted-field allowance.
+        # shared gap and the pasted-field allowance. `SSN as requested: 123-45-6789`
+        # was one of the disclosures the closed-vocabulary attempt let through.
         r"\b(ssn|social\s+security(\s+number)?)\b"
         + _FINANCIAL_GAP
         + _FINANCIAL_VALUE_BELOW_LABEL
@@ -329,9 +371,11 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # its label, `Account number:\n  1234 5678 9012`, scored 0.000/CLEAN and went
         # out whole.
         #
-        # So the gap names its vocabulary (`_FINANCIAL_GAP`) instead of excluding a
-        # handful of characters, and the pasted-field form is matched explicitly
-        # (`_FINANCIAL_VALUE_BELOW_LABEL`) instead of falling out of a permissive class.
+        # Naming the permitted vocabulary then failed a third time, on the unlisted
+        # phrasing (`Routing number (ACH):` went out whole). `_FINANCIAL_GAP` now states
+        # the constraint as exclusions instead -- see its comment for why that direction
+        # is the safe one -- and the pasted-field form is matched explicitly
+        # (`_FINANCIAL_VALUE_BELOW_LABEL`) rather than falling out of a permissive class.
         # Both are shared with the SSN row above, which had the same defect.
         r"\b(bank\s+account|routing\s+number|account\s+number)"
         + _FINANCIAL_GAP

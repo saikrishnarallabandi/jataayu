@@ -1017,6 +1017,26 @@ class TestBankAccountDetails:
         result = guard.check(text, surface="group-chat")
         assert result.is_safe, f"Gap claimed digits it has no title to: {text!r}"
 
+    # The mirror of the test above, and the reason the gap states its constraint as
+    # exclusions rather than as a permitted word list. A list of allowed label words
+    # refuses the first phrasing nobody thought of -- and `(ACH)` is the annotation a
+    # real wire instruction is most likely to carry. Every one of these scored
+    # 0.000/CLEAN and sent the full number.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Routing number (ACH): 1234 5678 9012",
+            "Account number (checking): 1234 5678 9012",
+            "Routing number [ACH]: 1234 5678 9012",
+            "Bank account, per your request: 1234 5678 9012",
+            "Bank account — as discussed on the call — 1234 5678 9012",
+            "Routing number, assuming you still bank there: 1234 5678 9012",
+        ],
+    )
+    def test_an_unlisted_label_phrasing_still_blocks(self, guard, text):
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"Unlisted label phrasing leaked the number: {text!r}"
+
     # Every boundary `str.splitlines()` honours, not just `\n`. The free-form gap
     # excluded one of ten, so nine of them silently joined two lines: the heading
     # matched, the next line's unrelated number was claimed, and the redaction
@@ -1054,6 +1074,22 @@ class TestBankAccountDetails:
         text = f"Account number:{sep}98765432 is the invoice"
         result = guard.check(text, surface="group-chat")
         assert result.is_safe, f"Claim crossed a blank line ({sep!r}): {text!r}"
+
+    # A colon-terminated heading above a dated line is a LOG, not a pasted field. An
+    # ISO date has eight digits and accepts the hyphens as group separators, so the
+    # below-label branch claimed it and the redaction took the heading and the date.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Bank account:\n2026-12-13: Statement available.",
+            "Bank account:\n2026-12-13 Statement available.",
+            "Account number:\n2026-01-02: balance confirmed",
+            "Routing number:\r\n2026-06-30: audit closed",
+        ],
+    )
+    def test_a_dated_entry_below_a_heading_is_not_an_account(self, guard, text):
+        result = guard.check(text, surface="group-chat")
+        assert result.is_safe, f"Dated log line read as an account number: {text!r}"
 
     def test_linebreak_chars_match_str_splitlines(self):
         """`_LINEBREAK_CHARS` is spelled out for speed; `str` stays the authority.
