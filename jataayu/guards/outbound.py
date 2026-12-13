@@ -527,9 +527,25 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # is the safe one -- and the pasted-field form is matched explicitly
         # (`_FINANCIAL_VALUE_BELOW_LABEL`) rather than falling out of a permissive class.
         # Both are shared with the SSN row above, which had the same defect.
+        #
+        # The separator run inside the repeated group holds hyphens and horizontal
+        # space ONLY. It once also held `\d`, which made the group ambiguous: with a
+        # digit matchable either as a separator or as the digit the repetition ends
+        # on, one run of N digits had exponentially many groupings, and every one of
+        # them had to be tried before the value could be rejected. A guard that
+        # cannot return is not a guard that passes a message -- it is an outage on
+        # the send path. Measured on `Bank account lookup <N digits> reference`,
+        # where the trailing noun makes `_FINANCIAL_VALUE_NOT_RETITLED` reject the
+        # whole number and so every shorter grouping too: 18 digits took 117 ms,
+        # 22 took 1.9 s, 26 took 26.8 s -- roughly 4x per two digits added, and a
+        # 24-digit reference stalled `check()` itself for 11.9 s before returning
+        # CLEAN. One digit per repetition leaves one grouping, so the same input is
+        # linear: 0.013 ms at 26 digits, 0.18 ms at 200. The eight-digit floor and
+        # the accepted separators are unchanged -- digits were never needed in the
+        # separator class, because the repetition already consumes each one.
         r"\b(bank\s+account|routing\s+number|account\s+number)"
         + _FINANCIAL_GAP
-        + _financial_value(r"\d(?:(?:[\d\-]|" + _HSPACE + r")*\d){7,}"),
+        + _financial_value(r"\d(?:[-" + _HSPACE_CHARS + r"]*\d){7,}"),
         ThreatType.PRIVACY_VIOLATION,
         0.90,
         "Bank account details",

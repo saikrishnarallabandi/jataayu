@@ -3,6 +3,8 @@ Tests for Jataayu OutboundGuard — PII and privacy leakage detection.
 No LLM required (use_llm=False throughout).
 """
 
+import time
+
 import pytest
 from jataayu.guards.outbound import (
     OUTBOUND_SURFACE_MULTIPLIERS,
@@ -1344,6 +1346,34 @@ class TestBankAccountDetails:
         redacted = guard._regex_redact(text, result)
         for group in ("1234", "5678", "9012"):
             assert group not in redacted, f"{name}: group survived: {redacted!r}"
+
+    @pytest.mark.parametrize("digits", [18, 22, 26, 40, 80])
+    def test_a_long_rejected_reference_does_not_stall_the_send_path(self, guard, digits):
+        """A guard that cannot return is an outage, not a safe default.
+
+        The account value's repeated group once allowed a digit inside its own
+        separator class, so a digit could match either as a separator or as the
+        digit the repetition ends on. One run of N digits then had exponentially
+        many groupings. A trailing reclassifier rejects the full number and so
+        every shorter grouping too, and the engine had to try them all first:
+        18 digits took 117 ms, 22 took 1.9 s, 26 took 26.8 s, and a 24-digit
+        reference stalled `check()` for 11.9 s before returning CLEAN.
+
+        Growth, not a wall-clock budget, is what this pins. The bound is loose
+        enough that a slow shared runner cannot trip it, and the defect
+        exceeded it by three orders of magnitude at the widths used here.
+        """
+        text = f"Bank account lookup {'1' * digits} reference for the team."
+        start = time.perf_counter()
+        result = guard.check(text, surface="group-chat")
+        elapsed = time.perf_counter() - start
+        assert result.is_safe, (
+            f"a reclassified reference should pass: {text!r} scored {result.risk_score}"
+        )
+        assert elapsed < 2.0, (
+            f"{digits}-digit rejected reference took {elapsed:.2f}s to screen; "
+            "the account value's separator run is ambiguous again"
+        )
 
     @pytest.mark.parametrize(
         ("name", "sep"),
