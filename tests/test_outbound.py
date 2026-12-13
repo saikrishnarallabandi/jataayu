@@ -164,6 +164,18 @@ class TestPIIDetection:
             "my mortgage balance is $240,000",
             "I have $30,000 in student loans.",
             "$40,000 debt",
+            # The six a connective allowlist dropped. People put CREDITORS and
+            # ADVERBS between the trigger and the amount, not just connectives,
+            # so narrowing the gap by enumerating connectives cost real recall --
+            # which the first version of this test did not catch, because every
+            # case it listed happened to survive. Pick the cases a narrowing would
+            # plausibly break, not the ones that are easy to keep (D60).
+            "I owe the hospital $12,000.",
+            "I owe my brother $5,000.",
+            "my debt is roughly $40,000",
+            "my loan is currently $18,000",
+            "balance is about $5,200",
+            "my debt is now $40,000",
         ],
     )
     def test_narrowing_the_gap_keeps_real_disclosures(self, guard, text):
@@ -174,6 +186,30 @@ class TestPIIDetection:
         """
         result = guard.check(text, surface="group-chat")
         assert not result.is_safe, f"Real debt disclosure lost: {text!r}"
+
+    def test_overlapping_debt_disclosures_are_both_redacted(self, guard):
+        """Two disclosures sharing a trigger must not leave one of them behind.
+
+        `sub()` resumes after the span it replaced, so when the amount-first arm
+        CONSUMED the shared trigger, the text became `[REDACTED] is $45,000` --
+        matching no financial rule, so re-screening called it clean and the
+        second amount was sent. The arm now matches its trigger by lookahead.
+        """
+        text = "$30,000 loan balance is $45,000"
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, result.explanation
+        redacted = guard._regex_redact(text, result)
+        for amount in ("30,000", "45,000"):
+            assert amount not in redacted, f"Amount survived: {redacted!r}"
+        # ...and the reason it is clean is that both amounts are gone, not that
+        # the text stopped matching.
+        assert guard.check(redacted, surface="group-chat").is_safe, redacted
+
+    def test_overlapping_debt_never_reaches_the_wire(self, guard):
+        rec = guard.recover("$30,000 loan balance is $45,000", surface="group-chat")
+        if rec.action == "send":
+            for amount in ("30,000", "45,000"):
+                assert amount not in rec.text, rec.text
 
     @pytest.mark.parametrize(
         ("text", "leftover"),
@@ -901,6 +937,21 @@ class TestBankAccountDetails:
         if rec.action == "send":
             for group in ("1234", "5678", "9012"):
                 assert group not in rec.text, rec.text
+
+    def test_digit_run_does_not_cross_a_line_break(self, guard):
+        """A permitted space must not be a permitted NEWLINE.
+
+        `\\s` includes line breaks, so a following line that starts with digits --
+        a year, a version, a count -- was claimed as account digits, and since the
+        span is both the detector and the removal, the redaction ate that line
+        with it. Anchoring on a digit does not help: the newline is interior.
+        """
+        text = "Account number: 12345678\n2026 report is available."
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, "Account number itself must still be flagged"
+        redacted = guard._regex_redact(text, result)
+        assert "2026 report is available." in redacted, redacted
+        assert "12345678" not in redacted, redacted
 
     def test_permitted_space_does_not_reach_past_the_value(self, guard):
         """What anchoring the run on a digit at both ends is paying for.

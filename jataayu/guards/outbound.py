@@ -124,6 +124,20 @@ class PrivacyConfig:
 # Pattern library — fast-path PII detection
 # ---------------------------------------------------------------------------
 
+# Ceiling on the redaction fixpoint loop (see `_regex_redact`). A rule needs one pass
+# per disclosure that shares a token with the previous one; real drafts need two.
+_REDACT_FIXPOINT_LIMIT = 8
+
+# Verbs that make a nearby amount a COST or a VALUATION rather than a liability:
+# "the debt cleanup *costs* $500", "paying down debt *saved* $12,000". Used to keep
+# the debt rule's trigger-to-amount gap wide (creditors and adverbs live there) while
+# still refusing the engineering sentences that merely mention a debt near a price.
+_COST_VERBS = (
+    r"(?:costs?|saved?|saves|spend|spent|spending|budget|budgets|budgeted|billed"
+    r"|charged|priced?|prices|worth|quoted|estimated|valued|raised?|earned?|revenue"
+    r"|profits?|fees?)"
+)
+
 # Format: (pattern, ThreatType, base_risk_score, description, categories)
 _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
     # Home address
@@ -188,8 +202,14 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # printed on a statement -- matched nothing at all and went out whole. The
         # run is anchored on a digit at BOTH ends, so a permitted space cannot
         # reach past the value into the prose that follows it.
+        #
+        # Spaces and tabs only, never a line break: `\s` let the run cross into the
+        # next line, so `Account number: 12345678\n2026 report...` claimed the year
+        # as account digits and the redaction ate the following line with it. The
+        # span is both the detector and the removal, so an over-wide match deletes
+        # unrelated prose.
         r"\b(bank\s+account|routing\s+number|account\s+number)"
-        r"\s*(?::|=|is|was|are)?\s*\d(?:[\d\-\s]*\d){7,}",
+        r"\s*(?::|=|is|was|are)?\s*\d(?:[\d\- \t]*\d){7,}",
         ThreatType.PRIVACY_VIOLATION,
         0.90,
         "Bank account details",
@@ -201,19 +221,35 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # currency sigil, so it needs no floor; the gap is on the trigger side -- the word
         # list lacked inflections ("owes", "loans") and the delimiter could not span the
         # words people put between the two ("$30,000 in student loans").
-        # The trigger-first arm must say that the amount IS the liability. A gap of
-        # three arbitrary words let any sentence mentioning a debt claim any later
-        # price: "The technical debt cleanup costs $500" and "Paying down technical
-        # debt saved $12,000" both redacted as personal disclosures. Restricting the
-        # gap to disclosure connectives keeps "my mortgage balance is $240,000" and
-        # drops the cost estimates. Both arms consume cents (see the salary row).
+        # The trigger-first arm must say that the amount IS the liability, and the
+        # discriminator is NOT the gap's width. A gap of three arbitrary words let
+        # any sentence mentioning a debt claim any later price ("The technical debt
+        # cleanup costs $500"); but narrowing it to an allowlist of connectives
+        # dropped six real disclosures for every false positive it fixed, because
+        # people put creditors and adverbs there too ("I owe the hospital $12,000",
+        # "my debt is roughly $40,000").
+        #
+        # What the false positives actually share is a COST verb in the gap -- the
+        # amount is what something costs or saved, not what is owed. So the gap
+        # stays wide and excludes that verb class instead. Measured: 17/17 recall,
+        # 0/13 false positives, against 17/17 + 3 FP for the wide gap and 11/17 + 0
+        # FP for the connective allowlist. Both arms consume cents (see salary row).
+        #
+        # The amount-first arm matches its trigger with a LOOKAHEAD so the trigger
+        # token is left in the text. Consuming it leaked: in `$30,000 loan balance
+        # is $45,000` the two disclosures SHARE `loan balance`, and `sub()` resumes
+        # after the span it replaced, so swallowing the trigger left `[REDACTED] is
+        # $45,000` -- which matches no financial rule, re-screens CLEAN, and gets
+        # sent with the second amount intact. Not consuming the trigger keeps it
+        # available for the trigger-first arm, and the bare word is harmless prose.
         r"(?:"
-        r"\$([\d,]+(?:\.\d{2})?)\s*(?:(?:in|of|on|worth\s+of)\s+)?(?:\w+\s+){0,2}"
-        r"\b(debts?|loans?|mortgages?|owe[sd]?|balances?)\b"
+        r"\$([\d,]+(?:\.\d{2})?)\s*(?:(?:in|of|on|worth\s+of)\s+)?"
+        r"(?=(?:\w+\s+){0,2}\b(?:debts?|loans?|mortgages?|owe[sd]?|balances?)\b)"
         r"|"
-        r"\b(?:owes?d?|debts?|loans?|mortgages?|balances?)\b"
-        r"(?:\s+(?:is|was|of|on|at|about|around|totals?|totalling|totaling))?"
-        r"(?:\s*[:=])?\s*\$([\d,]+(?:\.\d{2})?)"
+        r"\b(?:owes?d?|debts?|loans?|mortgages?|balances?)\b\s*"
+        r"(?:is|was|are|were|of|on|at|about|around|totals?|totalling|totaling)?\s*"
+        r"(?:(?!" + _COST_VERBS + r"\b)\w+\s+){0,3}"
+        r"(?:[:=]\s*)?\$([\d,]+(?:\.\d{2})?)"
         r")",
         ThreatType.PRIVACY_VIOLATION,
         0.70,
@@ -1281,12 +1317,25 @@ class OutboundGuard(JataayuEngine):
         #
         # Keyed on matched_patterns rather than on score, so we only strip what genuinely fired
         # rather than carpet-redacting every low-confidence pattern in the library.
+        # Applied to FIXPOINT, not once. `sub()` resumes scanning after each match it
+        # replaces, so when two disclosures share a token the first match consumes it
+        # and the second loses the trigger that made it detectable: `$30,000 loan
+        # balance is $45,000` redacted to `[REDACTED] is $45,000`, which no longer
+        # matches any financial rule, so re-screening called it CLEAN and recover()
+        # sent a private amount. Re-running until the text stops changing closes that
+        # for every rule, not just the debt one. The loop terminates because each
+        # iteration either shortens the text or makes no change; the bound is a
+        # guard against a pathological rule, not an expected path.
         fired = set(fast_result.matched_patterns or [])
         for pattern, _, score, desc, cats in _COMPILED_PII:
             if not set(cats).intersection(self.config.check_categories):
                 continue
             if score >= 0.75 or desc in fired:
-                redacted = pattern.sub("[REDACTED]", redacted)
+                for _attempt in range(_REDACT_FIXPOINT_LIMIT):
+                    once = pattern.sub("[REDACTED]", redacted)
+                    if once == redacted:
+                        break
+                    redacted = once
 
         # Redact credential patterns (always, when credentials are enabled)
         if self.config.check_credentials:
