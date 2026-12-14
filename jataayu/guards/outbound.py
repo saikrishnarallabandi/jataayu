@@ -368,14 +368,27 @@ _FINANCIAL_CLOCK_FOLLOWS = r"(?:[" + _HSPACE_CHARS + r"]+|T)\d{1,2}:\d{2}"
 # character directly after the range, which for `09:30-17:00-1234-5678` is a HYPHEN -- so
 # the exemption fired and a real account number carrying a time prefix went clean. The
 # separator class in the lookahead must match the one the value itself crosses.
+#
+# A clock may carry SECONDS, and the exclusion recognised only hours and minutes, so
+# `Bank account access: 09:30:00 : 17:00:00 weekdays.` was redacted to
+# `[REDACTED] weekdays.` while the identical range without seconds scored CLEAN. The
+# seconds colon is TIGHT -- `\d{2}` with no surrounding space -- and that tightness is
+# what keeps the field from swallowing a spaced-colon account group: in
+# `09:30 : 17:00 : 1234 : 5678` the groups are reachable only through the SPACED colon
+# the join already spells, so they stay an account number.
+_FINANCIAL_CLOCK = r"\d{1,2}:\d{2}(?::\d{2})?"
 _FINANCIAL_NOT_A_TIME_RANGE = (
-    r"(?!\d{1,2}:\d{2}(?:(?:[-"
+    r"(?!"
+    + _FINANCIAL_CLOCK
+    + r"(?:(?:[-"
     + _HSPACE_CHARS
     + r"]*|["
     + _HSPACE_CHARS
     + r"]*:["
     + _HSPACE_CHARS
-    + r"]*)\d{1,2}:\d{2})*(?![-:"
+    + r"]*)"
+    + _FINANCIAL_CLOCK
+    + r")*(?![-:"
     + _HSPACE_CHARS
     + r"]*\d))"
 )
@@ -457,6 +470,19 @@ _FINANCIAL_NOT_A_DATE = (
 # below a labelled one. The pair below is the labelled spelling, and like the tight pair
 # it must be widened in BOTH places at once -- the value's separator class and this
 # maximal-extent lookahead -- or rejecting the short match leaves no match at all.
+#
+# A label says where an account number STARTS; it does not promise that every later colon
+# introduces another group of it. A colon that introduces a DECIMAL AMOUNT ends the field
+# instead -- `Account number: 12345678: 4500.50 for deposits.` is an account and a sum,
+# and letting the value cross that colon ran it into the amount and stopped it at the
+# decimal point, so recovery emitted `[REDACTED].50 for deposits.`: the marker asserting
+# the number was removed while the payment instruction went out holding an orphan
+# fraction instead of what was owed. The fraction is the discriminator -- an account
+# group is a bare digit run, never `4500.50` -- so the grouping colon refuses a following
+# amount whose digits run into a `.`, and refuses it in the value and in the
+# maximal-extent lookahead alike, for the reason named above: widen or narrow one without
+# the other and rejecting the short match leaves no match at all.
+_FINANCIAL_GROUP_NOT_AN_AMOUNT = r"(?!\d+\.\d)"
 _FINANCIAL_VALUE_MAXIMAL = r"(?!(?:[\d\-" + _HSPACE_CHARS + r"]|(?<=\d):(?=\d))*\d)"
 _FINANCIAL_VALUE_MAXIMAL_LABELLED = (
     r"(?!(?:[\d\-"
@@ -465,7 +491,9 @@ _FINANCIAL_VALUE_MAXIMAL_LABELLED = (
     + _HSPACE_CHARS
     + r"]*:["
     + _HSPACE_CHARS
-    + r"]*(?=\d))*\d)"
+    + r"]*"
+    + _FINANCIAL_GROUP_NOT_AN_AMOUNT
+    + r"(?=\d))*\d)"
 )
 _FINANCIAL_VALUE_NOT_RETITLED = (
     r"(?!["
@@ -724,7 +752,10 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # recovery emitted `[REDACTED] : 9012 : 3456`. The labelled branch therefore
         # carries its own value and its own matching maximal-extent lookahead, and the
         # time-range exclusion guards it too -- a labelled value can be access hours
-        # (`Bank account access: 09:30-17:00`) just as an unlabelled one can.
+        # (`Bank account access: 09:30-17:00`, with or without seconds) just as an
+        # unlabelled one can. The grouping colon stops short of a decimal amount
+        # (`Account number: 12345678: 4500.50`), which ends the field rather than
+        # continuing it.
         r"\b(bank\s+account|routing\s+number|account\s+number)"
         + _FINANCIAL_GAP
         + _financial_value(
@@ -736,7 +767,9 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
             + _HSPACE_CHARS
             + r"]*:["
             + _HSPACE_CHARS
-            + r"]*)\d){7,}",
+            + r"]*"
+            + _FINANCIAL_GROUP_NOT_AN_AMOUNT
+            + r")\d){7,}",
             labelled_boundary=_FINANCIAL_VALUE_MAXIMAL_LABELLED,
         ),
         ThreatType.PRIVACY_VIOLATION,

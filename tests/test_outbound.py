@@ -1396,6 +1396,73 @@ class TestBankAccountDetails:
             f"Access hours were redacted as an account number: {text!r} -> {recovered!r}"
         )
 
+    # A clock may carry SECONDS. The exclusion recognised hours and minutes only, so a
+    # second-precision schedule was redacted away while the identical range without
+    # seconds scored CLEAN -- the same false positive as above, one field deeper.
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "09:30:00 : 17:00:00",
+            "09:30:00-17:00:00",
+            "09:30:00 - 17:00:00",
+            "09:30:00",
+            "09:30:00 : 12:00:00 : 17:00:00",
+            "9:30:00 : 17:00:00",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "layout",
+        ["Bank account access: {} weekdays.", "Bank account hours: {} daily."],
+    )
+    def test_a_second_precision_time_range_is_not_an_account_number(self, guard, layout, value):
+        text = layout.format(value)
+        recovered = guard.recover(text).text
+        assert recovered == text, (
+            f"Access hours were redacted as an account number: {text!r} -> {recovered!r}"
+        )
+
+    # ...and the seconds field stays TIGHT, so it cannot excuse a longer account number
+    # that merely begins with a second-precision clock. This is what keeps the widened
+    # exclusion as narrow as the hours-and-minutes one it replaced.
+    @pytest.mark.parametrize(
+        "value",
+        ["09:30:00-1234-5678-9012", "09:30:00 : 1234 : 5678 : 9012", "12:34:56-7890-1234"],
+    )
+    def test_a_seconds_prefix_does_not_excuse_a_longer_account_number(self, guard, value):
+        text = f"Bank account: {value}"
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"A seconds prefix excused an account number: {text!r}"
+        recovered = guard.recover(text).text
+        assert "[REDACTED]" in recovered, f"No redaction marker: {text!r}"
+
+    # A label says where an account number STARTS; it does not promise that every later
+    # colon introduces another group of it. A colon introducing a DECIMAL AMOUNT ends the
+    # field, and letting the value cross it ran the match into the amount and stopped it
+    # at the decimal point: recovery emitted `[REDACTED].50 for deposits.` -- the marker
+    # asserting the number was gone while the payment instruction carried an orphan
+    # fraction instead of the sum. The amount must survive BESIDE the marker.
+    @pytest.mark.parametrize(
+        "amount",
+        ["4500.50", "4500.5", "12.75"],
+    )
+    @pytest.mark.parametrize("sep", [": ", " : ", ":"])
+    @pytest.mark.parametrize(
+        "label",
+        ["Account number", "Bank account", "Routing number"],
+    )
+    def test_a_colon_before_an_amount_ends_a_labelled_account_number(
+        self, guard, label, sep, amount
+    ):
+        text = f"{label}: 12345678{sep}{amount} for deposits."
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"Amount clause cleared the number: {text!r}"
+        recovered = guard.recover(text).text
+        assert "[REDACTED]" in recovered, f"No redaction marker: {text!r}"
+        assert "12345678" not in recovered, f"Account digits survived: {text!r} -> {recovered!r}"
+        assert amount in recovered, (
+            f"The amount was absorbed into the redaction: {text!r} -> {recovered!r}"
+        )
+
     # Label width is not what holds this rule together, and a bound tight enough to
     # refuse a real label costs a disclosure. Every refused phrasing was measured, not
     # felt: these run 58, 44 and 41 characters between trigger and value.
