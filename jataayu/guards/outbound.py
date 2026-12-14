@@ -439,8 +439,24 @@ _FINANCIAL_NOT_A_TIME_RANGE = (
 # clock -- the labelled account went out whole on an out-of-range time the space-joined
 # spelling correctly redacts. A separator one clause can cross is a separator the other
 # must see.
+#
+# A date shape alone is not a date, for the same reason a clock shape is not a clock.
+# Spelled `\d{4}-\d{2}-\d{2}` the month and day were unbounded, so ANY four-two-two
+# hyphenation was exempted as a calendar date and the labelled account went out
+# COMPLETELY UNREDACTED: `Account number: 9999-99-99 balance confirmed.` scored 0.0 and
+# `recover()` returned the draft whole. The control is what makes it unambiguous -- the
+# same digits without the hyphens, `Account number: 20269999 balance confirmed.`, score
+# 1.00/BLOCKED. Punctuation was deciding the verdict, so an account number only had to
+# wear two hyphens in the right places to leave. The month is `0[1-9]|1[0-2]` and the day
+# is `0[1-9]|[12]\d|3[01]`, and an out-of-range group is read as what it is -- digits.
+_FINANCIAL_MONTH = r"(?:0[1-9]|1[0-2])"
+_FINANCIAL_DAY = r"(?:0[1-9]|[12]\d|3[01])"
 _FINANCIAL_NOT_A_DATE = (
-    r"(?!\d{4}-\d{2}-\d{2}(?:(?![\d\-T"
+    r"(?!\d{4}-"
+    + _FINANCIAL_MONTH
+    + r"-"
+    + _FINANCIAL_DAY
+    + r"(?:(?![\d\-T"
     + _HSPACE_CHARS
     + r"]*\d)|(?="
     + _FINANCIAL_CLOCK_FOLLOWS

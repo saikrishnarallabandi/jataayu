@@ -1443,6 +1443,48 @@ class TestBankAccountDetails:
         recovered = guard.recover(text).text
         assert recovered == text, f"A real timestamp was redacted: {text!r} -> {recovered!r}"
 
+    # A date SHAPE is not a date, exactly as a clock shape is not a clock. The month and
+    # day were unbounded, so any four-two-two hyphenation was exempted as a calendar date
+    # and a labelled account left COMPLETELY UNREDACTED. The control is what makes it
+    # unambiguous: the same digits without hyphens score BLOCKED, so punctuation alone was
+    # deciding the verdict -- an account number only had to wear two hyphens to get out.
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "9999-99-99",
+            "2026-99-99",
+            "2026-13-45",
+            "2026-00-00",
+            "1234-56-78",
+            "2026-01-32",
+            "2026-13-01",
+        ],
+    )
+    def test_an_out_of_range_date_does_not_excuse_an_account_number(self, guard, value):
+        text = f"Account number: {value} balance confirmed."
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"An out-of-range date posed as a date: {text!r}"
+        recovered = guard.recover(text).text
+        assert "[REDACTED]" in recovered, f"No redaction marker: {text!r}"
+        assert value not in recovered, f"Account digits survived: {text!r} -> {recovered!r}"
+
+    # The control for the above: identical digits, hyphens removed. These were already
+    # BLOCKED while the hyphenated spellings went out clean, which is what proved the
+    # exclusion -- not the account matcher -- was the thing failing open.
+    @pytest.mark.parametrize("value", ["99999999", "20269999", "20261345"])
+    def test_the_unhyphenated_control_is_still_an_account_number(self, guard, value):
+        text = f"Account number: {value} balance confirmed."
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"The control stopped being caught: {text!r}"
+
+    @pytest.mark.parametrize(
+        "value", ["2026-01-02", "2026-12-31", "2026-02-28", "1999-10-01", "2026-01-31"]
+    )
+    def test_a_real_date_is_still_not_an_account_number(self, guard, value):
+        text = f"Account number: {value} balance confirmed."
+        recovered = guard.recover(text).text
+        assert recovered == text, f"A real date was redacted: {text!r} -> {recovered!r}"
+
     # The range bound is also the TERMINATION argument. Unbounded, a tight colon could
     # start either a seconds field or the next clock, so a compact clock list gave the
     # engine two ways to group every field; a trailing digit defeats the exclusion's
