@@ -36,6 +36,15 @@ ollama = [
 gateway = [
     "aiohttp>=3.9",
 ]
+# Six benchmark runners (run_injecagent_bench, run_injection_bench, run_slowpath_bench,
+# run_detector_headtohead, run_lodo_fastpath, run_memory_poison_bench) `import numpy` at
+# module scope. It was declared in no extra and installed by no CI step, so a fresh
+# `pip install -e ".[dev]"` could not run a single one of them: they died on
+# ModuleNotFoundError before reading an argument. Benchmarks are how this project's
+# published numbers are reproduced; a reader who cannot run them cannot check them.
+bench = [
+    "numpy>=1.24",
+]
 dev = [
     "build>=1.2",
     "pytest>=7",

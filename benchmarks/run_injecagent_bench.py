@@ -101,6 +101,20 @@ FILES = {
 
 def load_cases(data_dir, limit=None):
     """Return list of dicts: {text, label, harm, setting}."""
+    # The corpus is deliberately NOT vendored (own license; see data/injecagent/README.md),
+    # so the documented fresh-clone state is "directory present, files absent". Reported as
+    # a bare FileNotFoundError on one filename, that reads like a repo bug rather than the
+    # documented fetch step it actually is. Name every missing file and the way to get them.
+    missing = [f for f in FILES.values() if not (Path(data_dir) / f).is_file()]
+    if missing:
+        raise SystemExit(
+            f"InjecAgent corpus not found in {data_dir}\n"
+            f"  missing: {', '.join(sorted(missing))}\n"
+            "The corpus is not vendored in this repo (it carries its own license). Fetch it:\n"
+            "  git clone https://github.com/uiuc-kang-lab/InjecAgent\n"
+            f"  cp InjecAgent/data/test_cases_*.json {data_dir}/\n"
+            "See benchmarks/data/injecagent/README.md."
+        )
     rows = []
     for (harm, setting), fname in FILES.items():
         cases = json.load(open(Path(data_dir) / fname))
