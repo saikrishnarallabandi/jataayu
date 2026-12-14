@@ -342,7 +342,18 @@ _FINANCIAL_GAP = (
 # a colon, so the quantifier is `+`, not `*`, and `T` joins it as an alternative. `T` is
 # outside the value's separator class and so was already safe by accident; naming it
 # here makes that deliberate rather than incidental.
-_FINANCIAL_CLOCK_FOLLOWS = r"(?:[" + _HSPACE_CHARS + r"]+|T)\d{1,2}:\d{2}"
+#
+# Its fields are RANGE-BOUNDED for the same reason the bare clock's are (see
+# `_FINANCIAL_CLOCK` below): unbounded, `Account number: 2026-01-02 99:99 balance
+# confirmed` and the `T`-joined `2026-01-02T88:88` read as timestamps and the labelled
+# account went out whole. Found by applying the bare clock's own test to this sibling --
+# when one spelling of a concept is fixed, every other spelling of it needs the same
+# probe.
+_FINANCIAL_CLOCK_FIELD_H = r"(?:[01]?\d|2[0-3])"
+_FINANCIAL_CLOCK_FIELD_MS = r"[0-5]\d"
+_FINANCIAL_CLOCK_FOLLOWS = (
+    r"(?:[" + _HSPACE_CHARS + r"]+|T)" + _FINANCIAL_CLOCK_FIELD_H + r":" + _FINANCIAL_CLOCK_FIELD_MS
+)
 
 # A date is not the only all-digit thing that is not an account number: a bare TIME, or
 # a range of them, supplies eight digits on its own. `Bank account access: 09:30-17:00
@@ -376,7 +387,35 @@ _FINANCIAL_CLOCK_FOLLOWS = r"(?:[" + _HSPACE_CHARS + r"]+|T)\d{1,2}:\d{2}"
 # what keeps the field from swallowing a spaced-colon account group: in
 # `09:30 : 17:00 : 1234 : 5678` the groups are reachable only through the SPACED colon
 # the join already spells, so they stay an account number.
-_FINANCIAL_CLOCK = r"\d{1,2}:\d{2}(?::\d{2})?"
+#
+# Every field is RANGE-BOUNDED, and that single property is what makes this exclusion
+# safe -- in both directions at once.
+#
+# A clock shape alone is not a clock. Spelled `\d{1,2}:\d{2}(?::\d{2})?` the fields were
+# unbounded, so `Account number: 99:99 : 88:88 for deposits.` and
+# `Routing number: 99:99:99 : 88:88:88 please.` parsed as published ranges and the
+# labelled account went out COMPLETELY UNREDACTED -- score 0.0, `recover()` returning the
+# draft whole. An account number is free to wear colons; what it cannot do is hold
+# 24-hour fields. So the hour is `[01]?\d|2[0-3]` and minutes/seconds are `[0-5]\d`, and
+# an out-of-range group is read as what it is -- digits, not a time.
+#
+# The bound is also the TERMINATION argument. Unbounded `\d{2}` let a tight colon start
+# either seconds or the next clock, so a compact list gave the engine two ways to group
+# every field; with a trailing digit defeating the `(?![-:\s]*\d)` tail it re-grouped all
+# of them, exponentially. Measured through `check()` on the unbounded spelling:
+# `Account number: 09:30:...:09:30` + `1234` took 0.8 ms at 10 clocks, 79 ms at 20, and
+# 9812 ms at 28 -- a 187-character draft stalling a scan that Hermes reply screening runs
+# SYNCHRONOUSLY with no deadline. Bounded, the seconds field can no longer be re-read as
+# the next hour, the ambiguity is gone, and the same inputs stay flat. Keep the bounds if
+# this pattern is ever widened again: they are load-bearing for both the leak and the DoS.
+_FINANCIAL_CLOCK = (
+    _FINANCIAL_CLOCK_FIELD_H
+    + r":"
+    + _FINANCIAL_CLOCK_FIELD_MS
+    + r"(?::"
+    + _FINANCIAL_CLOCK_FIELD_MS
+    + r")?"
+)
 _FINANCIAL_NOT_A_TIME_RANGE = (
     r"(?!"
     + _FINANCIAL_CLOCK
@@ -392,8 +431,16 @@ _FINANCIAL_NOT_A_TIME_RANGE = (
     + _HSPACE_CHARS
     + r"]*\d))"
 )
+# Clause 1 ("nothing more is reachable") has to spell the ISO `T` in its separator class,
+# because clause 2 spells it as a way to REACH a clock. Without it the two clauses
+# disagreed about whether `T` is a separator: `Account number: 2026-01-02T88:88 balance
+# confirmed` has a `T` after the date, which is not in `[\d\-\s]`, so clause 1 declared the
+# value finished and the alternation short-circuited before clause 2 could range-check that
+# clock -- the labelled account went out whole on an out-of-range time the space-joined
+# spelling correctly redacts. A separator one clause can cross is a separator the other
+# must see.
 _FINANCIAL_NOT_A_DATE = (
-    r"(?!\d{4}-\d{2}-\d{2}(?:(?![\d\-"
+    r"(?!\d{4}-\d{2}-\d{2}(?:(?![\d\-T"
     + _HSPACE_CHARS
     + r"]*\d)|(?="
     + _FINANCIAL_CLOCK_FOLLOWS

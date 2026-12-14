@@ -1373,6 +1373,97 @@ class TestBankAccountDetails:
         for group in value.replace(":", " ").split():
             assert group not in recovered, f"Account digits survived: {text!r} -> {recovered!r}"
 
+    # A clock SHAPE is not a clock. While the clock's fields were unbounded, any digits
+    # wearing colons satisfied the time-range exclusion, so a labelled account number went
+    # out COMPLETELY UNREDACTED -- score 0.0, recovery returning the draft whole. The fields
+    # are range-bounded now, and these are the inputs that bound has to keep refusing.
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "99:99 : 88:88",
+            "45:67 : 89:01",
+            "99:99:99 : 88:88:88",
+            "24:00 : 25:00",
+            "12:60 : 13:60",
+            "09:30:60 : 17:00:60",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "label",
+        ["Account number", "Bank account", "Routing number"],
+    )
+    def test_an_out_of_range_clock_does_not_excuse_an_account_number(self, guard, label, value):
+        text = f"{label}: {value} for deposits."
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, (
+            f"A clock-shaped value with out-of-range fields cleared the number: {text!r}"
+        )
+        recovered = guard.recover(text).text
+        assert "[REDACTED]" in recovered, f"No redaction marker: {text!r}"
+
+    # ...and the control that keeps the bound honest: a REAL published range, including one
+    # carrying seconds, is still not an account number. Every field here is in range, which
+    # is the only difference from the case above.
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "09:30 : 17:00",
+            "09:30:00 : 17:00:00",
+            "00:00 : 23:59",
+            "9:05 : 17:45",
+            "23:59:59 : 00:00:00",
+        ],
+    )
+    def test_an_in_range_clock_is_still_not_an_account_number(self, guard, value):
+        text = f"Bank account access: {value} weekdays."
+        recovered = guard.recover(text).text
+        assert recovered == text, f"A real access range was redacted: {text!r} -> {recovered!r}"
+
+    # The same shape-is-not-a-clock bug in the DATE exclusion's clock clause, reached by
+    # both separators a real timestamp may use. The ISO `T` needed naming in the sibling
+    # "nothing further is reachable" clause too: `T` is not in `[\d\-\s]`, so that clause
+    # declared the value finished and the alternation short-circuited before the clock
+    # could be range-checked at all.
+    @pytest.mark.parametrize("sep", [" ", "T"])
+    @pytest.mark.parametrize("clock", ["99:99", "45:67", "24:00", "12:60"])
+    def test_an_out_of_range_clock_after_a_date_does_not_excuse_an_account_number(
+        self, guard, sep, clock
+    ):
+        text = f"Account number: 2026-01-02{sep}{clock} balance confirmed"
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"An out-of-range clock posed as a timestamp: {text!r}"
+        recovered = guard.recover(text).text
+        assert "[REDACTED]" in recovered, f"No redaction marker: {text!r}"
+        assert "2026-01-02" not in recovered, f"Account digits survived: {text!r} -> {recovered!r}"
+
+    @pytest.mark.parametrize("sep", [" ", "T"])
+    @pytest.mark.parametrize("clock", ["12:34", "23:59", "00:00"])
+    def test_a_real_timestamp_is_still_not_an_account_number(self, guard, sep, clock):
+        text = f"Account number: 2026-01-02{sep}{clock} balance confirmed"
+        recovered = guard.recover(text).text
+        assert recovered == text, f"A real timestamp was redacted: {text!r} -> {recovered!r}"
+
+    # The range bound is also the TERMINATION argument. Unbounded, a tight colon could
+    # start either a seconds field or the next clock, so a compact clock list gave the
+    # engine two ways to group every field; a trailing digit defeats the exclusion's
+    # "nothing further is reachable" tail and it re-grouped all of them, exponentially.
+    # Measured through check() on the unbounded spelling, this exact shape took 0.8 ms at
+    # 10 clocks, 79 ms at 20 and 9812 ms at 28 -- a 187-character draft stalling a scan
+    # that Hermes reply screening runs synchronously with no deadline. A bounded seconds
+    # field cannot be re-read as the next hour, so the ambiguity -- and the growth -- is
+    # gone. The budget is deliberately loose: it is three orders of magnitude under the
+    # blow-up and still far above the ~1 ms these inputs actually cost.
+    @pytest.mark.parametrize("clocks", [10, 20, 28])
+    def test_a_compact_clock_list_does_not_stall_the_scan(self, guard, clocks):
+        text = "Account number: " + ":".join(["09:30"] * clocks) + "1234"
+        start = time.perf_counter()
+        guard.check(text, surface="group-chat")
+        elapsed = time.perf_counter() - start
+        assert elapsed < 1.0, (
+            f"Scan of a {len(text)}-char draft with {clocks} clocks took {elapsed:.3f}s "
+            f"-- the clock exclusion is backtracking again"
+        )
+
     # Growing the labelled value's separator class has to grow the time-range exclusion
     # with it, or the exclusion becomes narrower than the value it guards and a published
     # range written with spaced colons is redacted away instead.
