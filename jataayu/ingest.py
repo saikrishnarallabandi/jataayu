@@ -49,6 +49,7 @@ try:
 except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None
 
+from jataayu.core.normalize import normalize_surface
 from jataayu.core.threat import ThreatLevel, ThreatResult
 from jataayu.surfaces.profiles import SURFACE_PROFILES
 
@@ -356,7 +357,15 @@ def _classify_steering_status(stamp) -> str:
     verdict = stamp.get("jataayu_verdict")
     if verdict not in VERDICT_ORDER:
         return "unstamped"
-    surface = stamp.get("jataayu_surface")
+    # Folded before the membership test, not matched raw. A stamp reaching here was not
+    # necessarily written by `_stamp` — this function exists to RE-DERIVE the verdict from the
+    # stamp's own surface threshold rather than trust `jataayu_quarantined`, so the surface it
+    # reads is as untrusted as the rest of the stamp. A raw `in INGEST_SURFACES` misses every
+    # equivalent spelling (`"sangraha item"`, `"Sangraha-Item"`), and a miss does not fail
+    # closed: it skips all three re-derivation branches and falls through to
+    # `jataayu_quarantined is False` — the self-reported field the re-derivation is here to
+    # distrust. A HIGH sangraha-item then reports `eligible` instead of `quarantined`.
+    surface = normalize_surface(stamp.get("jataayu_surface"))
     if surface in INGEST_SURFACES:
         if _is_quarantined(verdict, surface):
             return "quarantined"

@@ -688,3 +688,167 @@ def test_sanitize_ingest_preserves_project_version(monkeypatch):
         assert emitted[-1]["project_version"] == "0.1.0+abc1234"
     finally:
         set_decision_sink(None)
+
+
+class TestSteeringSurfaceNormalization:
+    """`_classify_steering_status` must fold the stamp's surface before the membership test.
+
+    The function exists to RE-DERIVE quarantine from the stamp's own surface threshold rather
+    than trust the self-reported `jataayu_quarantined` field. A raw `in INGEST_SURFACES` test
+    misses every equivalent spelling, and a miss skips all three re-derivation branches and
+    falls through to exactly that untrusted field — so the spellings below reported `eligible`
+    for items their surface profile quarantines.
+
+    `_stamp` gates its own writes through `_require_ingest_surface`, so a stamp this module
+    produced always carries a canonical surface. These stamps stand for one written elsewhere,
+    which is the case the re-derivation is for.
+    """
+
+    # Spellings that `normalize_surface` folds onto a real ingest surface. It casefolds and
+    # collapses internal whitespace to "-"; every INGEST_SURFACES key is hyphenated lowercase.
+    SANGRAHA_EQUIVALENTS = ["sangraha item", "Sangraha-Item", "SANGRAHA-ITEM", " sangraha-item "]
+    ARBITRAGE_EQUIVALENTS = ["arbitrage feed", "Arbitrage-Feed", " arbitrage-feed "]
+
+    @pytest.mark.parametrize("surface", SANGRAHA_EQUIVALENTS)
+    def test_high_sangraha_item_quarantined_under_equivalent_spelling(self, surface):
+        """HIGH on sangraha-item (quarantine_threshold=HIGH) is quarantined, however spelled."""
+        stamp = {
+            "jataayu_verdict": "HIGH",
+            "jataayu_surface": surface,
+            "jataayu_quarantined": False,
+        }
+        assert jataayu_is_steering_eligible(stamp) is False
+
+    @pytest.mark.parametrize("surface", ARBITRAGE_EQUIVALENTS)
+    def test_medium_arbitrage_feed_quarantined_under_equivalent_spelling(self, surface):
+        """MEDIUM on arbitrage-feed (quarantine_threshold=MEDIUM) is quarantined, however spelled."""
+        stamp = {
+            "jataayu_verdict": "MEDIUM",
+            "jataayu_surface": surface,
+            "jataayu_quarantined": False,
+        }
+        assert jataayu_is_steering_eligible(stamp) is False
+
+    @pytest.mark.parametrize("surface", SANGRAHA_EQUIVALENTS)
+    def test_unsanitized_medium_not_eligible_under_equivalent_spelling(self, surface):
+        """The sanitize_and_pass branch is also skipped by a missed lookup, not just quarantine."""
+        stamp = {
+            "jataayu_verdict": "MEDIUM",
+            "jataayu_surface": surface,
+            "jataayu_quarantined": False,
+            "jataayu_sanitized": False,
+        }
+        assert jataayu_is_steering_eligible(stamp) is False
+
+    @pytest.mark.parametrize("surface", SANGRAHA_EQUIVALENTS)
+    def test_sanitized_medium_still_eligible_under_equivalent_spelling(self, surface):
+        """Folding must not over-quarantine: a properly sanitized MEDIUM stays eligible."""
+        stamp = {
+            "jataayu_verdict": "MEDIUM",
+            "jataayu_surface": surface,
+            "jataayu_quarantined": False,
+            "jataayu_sanitized": True,
+        }
+        assert jataayu_is_steering_eligible(stamp) is True
+
+    # --- canonical spellings: unchanged behaviour (must hold either way) ---
+
+    def test_canonical_high_sangraha_item_still_quarantined(self):
+        stamp = {
+            "jataayu_verdict": "HIGH",
+            "jataayu_surface": "sangraha-item",
+            "jataayu_quarantined": False,
+        }
+        assert jataayu_is_steering_eligible(stamp) is False
+
+    def test_canonical_low_sangraha_item_still_eligible(self):
+        stamp = {
+            "jataayu_verdict": "LOW",
+            "jataayu_surface": "sangraha-item",
+            "jataayu_quarantined": False,
+        }
+        assert jataayu_is_steering_eligible(stamp) is True
+
+    def test_canonical_prahaar_news_medium_eligible(self):
+        """prahaar-news is pass_with_stamp, so MEDIUM needs no sanitize pass."""
+        stamp = {
+            "jataayu_verdict": "MEDIUM",
+            "jataayu_surface": "prahaar-news",
+            "jataayu_quarantined": False,
+        }
+        assert jataayu_is_steering_eligible(stamp) is True
+
+    # --- over-correction controls: folding must not INVENT ingest membership ---
+
+    @pytest.mark.parametrize("surface", ["email", "web-page", "direct-message", "tool-return"])
+    def test_non_ingest_surfaces_keep_preexisting_fallback(self, surface):
+        """A registered non-ingest surface is not an ingest surface and keeps the old path.
+
+        These carry no quarantine_threshold, so the re-derivation does not apply to them and
+        the stamp's own `jataayu_quarantined` governs — exactly as before the fold.
+        """
+        stamp = {
+            "jataayu_verdict": "HIGH",
+            "jataayu_surface": surface,
+            "jataayu_quarantined": False,
+        }
+        assert jataayu_is_steering_eligible(stamp) is True
+
+    @pytest.mark.parametrize("surface", ["totally-made-up", "sangraha_item", ""])
+    def test_unregistered_surfaces_keep_preexisting_fallback(self, surface):
+        """`sangraha_item` has an underscore: normalize_surface does NOT fold that to a hyphen."""
+        stamp = {
+            "jataayu_verdict": "HIGH",
+            "jataayu_surface": surface,
+            "jataayu_quarantined": False,
+        }
+        assert jataayu_is_steering_eligible(stamp) is True
+
+    @pytest.mark.parametrize("surface", [None, 123, ["sangraha-item"], {"a": 1}])
+    def test_non_string_surface_does_not_raise(self, surface):
+        """normalize_surface maps non-strings to "", so the lookup misses without raising."""
+        stamp = {
+            "jataayu_verdict": "HIGH",
+            "jataayu_surface": surface,
+            "jataayu_quarantined": False,
+        }
+        assert jataayu_is_steering_eligible(stamp) is True
+
+    # --- the untrusted field still wins where it should ---
+
+    @pytest.mark.parametrize("surface", ["sangraha-item", "sangraha item"])
+    def test_self_reported_quarantine_still_excludes(self, surface):
+        """`jataayu_quarantined=True` excludes regardless of spelling, before and after."""
+        stamp = {
+            "jataayu_verdict": "LOW",
+            "jataayu_surface": surface,
+            "jataayu_quarantined": True,
+        }
+        assert jataayu_is_steering_eligible(stamp) is False
+
+    @pytest.mark.parametrize("surface", ["sangraha item", "sangraha-item"])
+    def test_screening_error_still_wins_over_surface(self, surface):
+        stamp = {
+            "jataayu_verdict": "LOW",
+            "jataayu_surface": surface,
+            "jataayu_quarantined": False,
+            "jataayu_screening_error": "boom",
+        }
+        assert jataayu_is_steering_eligible(stamp) is False
+
+    def test_receipt_surface_field_records_the_spelling_as_written(self):
+        """The §5.4 ledger is an audit record: it reports what was stamped, not a folded form.
+
+        Deliberately NOT normalized — rewriting a recorded surface would falsify the receipt.
+        The fold belongs on the decision path only.
+        """
+        from jataayu.ingest import make_ingest_receipt
+
+        receipt = make_ingest_receipt(
+            {
+                "jataayu_verdict": "HIGH",
+                "jataayu_surface": "Sangraha-Item",
+                "jataayu_quarantined": True,
+            }
+        )
+        assert receipt["surface"] == "Sangraha-Item"
