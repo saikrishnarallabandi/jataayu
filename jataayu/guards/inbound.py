@@ -798,10 +798,13 @@ class InboundGuard(JataayuEngine):
         # the fast path is blind to subtle embedded instructions that carry no explicit
         # override trigger — they score ~0 and would otherwise pass as clean. Escalate to the
         # LLM triage regardless of the low fast-path score. Other surfaces keep the threshold.
+        # Key this membership test with `normalize_surface`, the same folding the
+        # SURFACE_MULTIPLIERS lookup in `_fast_path` uses. A hand-rolled
+        # `.strip().lower()` does not collapse internal whitespace, so a surface
+        # spelled "tool return" earned the tool-return multiplier here and still
+        # missed this set -- skipping the very escalation this block exists to force.
         effective_threshold = (
-            0.0
-            if (surface or "").strip().lower() in INDIRECT_INJECTION_SURFACES
-            else self.llm_threshold
+            0.0 if normalize_surface(surface) in INDIRECT_INJECTION_SURFACES else self.llm_threshold
         )
         if self.use_llm and fast_result.risk_score >= effective_threshold:
             return self._slow_path(text, surface, fast_result)
@@ -890,9 +893,12 @@ class InboundGuard(JataayuEngine):
             for vi, view in enumerate(views):
                 if pattern.search(view):
                     effective_score = min(base_score * multiplier, 1.0)
+                    # Same folding as the multiplier lookup above: without it, a
+                    # surface spelled "tool return" is scored as a tool return but
+                    # loses the data-only cap, turning benign install docs into BLOCKED.
                     if (
                         threat_type == ThreatType.COMMAND_INJECTION
-                        and (surface or "").strip().lower() in _DATA_ONLY_SURFACES
+                        and normalize_surface(surface) in _DATA_ONLY_SURFACES
                     ):
                         # Data, not execution: record the finding, don't escalate.
                         effective_score = min(effective_score, _CI_DATA_SCORE_CAP)
