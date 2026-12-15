@@ -36,6 +36,15 @@ import urllib.parse
 # Curated map of the most common Latin-confusable codepoints (Cyrillic, Greek, and a few
 # symbol lookalikes) -> ASCII. NFKC already folds fullwidth/compatibility forms, so this map
 # only needs to cover same-glyph-different-script confusables that NFKC leaves alone.
+#
+# MUST BE CASE-COMPLETE. Every lookup that turns a name into a security decision lowercases
+# *after* folding (`normalize_tool_name` = fold, then `.strip().lower()`), so an uppercase
+# confusable that is absent here never reaches its lowercase entry: it survives the fold as a
+# non-ASCII codepoint, `.lower()` maps it to the *Cyrillic/Greek* lowercase letter, and the
+# exact-set lookup misses. `Ѕ` (U+0405) + `UBPROCESS` classified READ while `ѕubprocess` — the
+# same glyph one case down — correctly classified SHELL. When adding an entry, add BOTH cases
+# unless the script genuinely has only one (see the case-completeness test in
+# `tests/test_normalize.py`).
 _CONFUSABLES: dict[str, str] = {
     # Cyrillic -> Latin
     "а": "a",
@@ -68,6 +77,10 @@ _CONFUSABLES: dict[str, str] = {
     "В": "B",
     "І": "I",
     "Ј": "J",
+    # Uppercase twins of the lowercase Cyrillic entries above. Both render as their Latin
+    # letter; without them the uppercase spoof outlives the fold (see the header note).
+    "Ѕ": "S",
+    "Ԁ": "D",
     # Greek -> Latin
     "ο": "o",
     "α": "a",

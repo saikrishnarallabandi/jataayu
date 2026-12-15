@@ -269,3 +269,105 @@ class TestDecodeCoversEveryView:
         blob = base64.b64encode(self.PAYLOAD).decode()
         views = normalized_views(f"please decode: {blob}")
         assert any(self.PAYLOAD.decode() in v for v in views)
+
+
+class TestConfusablesCaseCompleteness:
+    """A confusable present in one case only is unreachable in the other.
+
+    Every lookup that turns a name into a security decision folds first and lowercases second
+    (`normalize_tool_name` = `fold_tool_name(...).strip().lower()`). So an uppercase confusable
+    missing from `_CONFUSABLES` is never rescued by the later `.lower()`: it survives the fold
+    as a non-ASCII codepoint, `.lower()` maps it to the *Cyrillic* lowercase letter rather than
+    the Latin one, and the exact-set lookup misses. The lowercase spoof of the very same glyph
+    is caught, so the gap presents as "homoglyphs are handled" while one shift key defeats it.
+
+    `Ѕ` (U+0405, renders as Latin S) is the demonstration: on the unfixed table
+    `classify("ЅUBPROCESS")` returned READ where `classify("ѕubprocess")` returned SHELL.
+    """
+
+    # Both render as their Latin letter; both were absent while their lowercase twin was present.
+    CYRILLIC_UPPER_GAPS = [("Ѕ", "S"), ("Ԁ", "D")]
+
+    @pytest.mark.parametrize("glyph,latin", CYRILLIC_UPPER_GAPS)
+    def test_uppercase_confusable_folds_to_latin(self, glyph, latin):
+        assert fold_confusables(glyph) == latin
+
+    @pytest.mark.parametrize("glyph,latin", CYRILLIC_UPPER_GAPS)
+    def test_uppercase_spoof_normalizes_like_the_real_name(self, glyph, latin):
+        """The security-decision key, not just the string helper."""
+        from jataayu.core.normalize import normalize_tool_name
+
+        spoofed = glyph + "UBPROCESS" if latin == "S" else glyph + "EPLOY"
+        honest = latin + ("UBPROCESS" if latin == "S" else "EPLOY")
+        assert normalize_tool_name(spoofed) == normalize_tool_name(honest)
+
+    def test_uppercase_spoof_classifies_as_shell(self):
+        """End-to-end through the public guard: the fail-open this fix closes."""
+        from jataayu.guards.effect_boundary import EffectBoundary, EffectClass
+
+        guard = EffectBoundary()
+        assert guard.classify("subprocess") is EffectClass.SHELL
+        assert guard.classify("ЅUBPROCESS") is EffectClass.SHELL
+
+    # Case twins deliberately NOT mapped, because the glyph does not render as the Latin
+    # letter in that case. Greek uppercase Β/Ε/Ζ/Η/Μ are Latin lookalikes; their lowercase
+    # forms β/ε/ζ/η/μ are visually distinct letters, so folding them would reclassify
+    # legitimate text. Each entry is an assertion about *rendering*, not an exception granted
+    # for convenience — see `test_greek_lowercase_lookalikes_are_not_folded`.
+    EXEMPT_TWINS = {"β", "ε", "ζ", "η", "μ"}
+
+    def test_table_is_case_complete(self):
+        """The invariant itself: no entry may exist in one case without its twin.
+
+        This is the regression guard — it fails on any future single-case addition, which is
+        how these gaps accumulated unnoticed in the first place. A new single-case entry must
+        either gain its twin or be justified in `EXEMPT_TWINS` by glyph shape.
+        """
+        from jataayu.core.normalize import _CONFUSABLES
+
+        keys = set(_CONFUSABLES)
+        missing = []
+        for key in keys:
+            for twin in (key.upper(), key.lower()):
+                if len(twin) != 1 or twin == key or twin in keys:
+                    continue
+                if twin in self.EXEMPT_TWINS:
+                    continue
+                missing.append((key, twin))
+        assert not missing, (
+            "confusables present in one case only (add the twin, or document why the glyph "
+            f"does not render as its Latin letter in the other case): {sorted(missing)}"
+        )
+
+    def test_exempt_twins_are_genuinely_absent(self):
+        """Keep the exemption list honest: an entry that got mapped must leave the list.
+
+        Without this, `EXEMPT_TWINS` silently becomes a place where a real gap can hide.
+        """
+        from jataayu.core.normalize import _CONFUSABLES
+
+        mapped = sorted(g for g in self.EXEMPT_TWINS if g in _CONFUSABLES)
+        assert not mapped, f"exempt glyphs are now mapped; drop them from EXEMPT_TWINS: {mapped}"
+
+    # --- over-folding controls: these must hold either way -------------------------------
+
+    @pytest.mark.parametrize("glyph", ["β", "ε", "ζ", "η", "μ"])
+    def test_greek_lowercase_lookalikes_are_not_folded(self, glyph):
+        """β/ε/ζ/η/μ do NOT render as b/e/z/h/m — folding them would be over-correction.
+
+        Their uppercase forms (Β/Ε/Ζ/Η/Μ) are genuine Latin lookalikes and are mapped; the
+        lowercase forms are visually distinct letters. The case-completeness test above is
+        satisfied because `Β`.lower() is `β`, so these are the documented exception: the
+        invariant is about *reachability*, and a glyph that is not confusable needs no entry.
+        """
+        assert fold_confusables(glyph) == glyph
+
+    def test_ascii_is_untouched(self):
+        assert (
+            fold_confusables("SUBPROCESS deploy_prod S3_LIST") == "SUBPROCESS deploy_prod S3_LIST"
+        )
+
+    def test_lowercase_twins_still_fold(self):
+        """The pre-existing entries this fix did not touch."""
+        assert fold_confusables("ѕ") == "s"
+        assert fold_confusables("ԁ") == "d"
