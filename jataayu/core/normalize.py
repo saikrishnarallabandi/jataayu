@@ -36,6 +36,13 @@ import urllib.parse
 # Curated map of the most common Latin-confusable codepoints (Cyrillic, Greek, and a few
 # symbol lookalikes) -> ASCII. NFKC already folds fullwidth/compatibility forms, so this map
 # only needs to cover same-glyph-different-script confusables that NFKC leaves alone.
+#
+# The target is the letter the glyph LOOKS LIKE, never the letter it transliterates to. These
+# two answers differ for exactly the case this table exists to stop: an attacker picks a
+# codepoint by how it RENDERS, so folding CYRILLIC SMALL U (U+0443) to its romanization `y`
+# left every Latin `u` spoofable while looking like the entry was covered. Greek UPSILON
+# (U+03C5), the same glyph in the other script, was already mapped to `u` three lines below --
+# one question with two answers. Transliteration tables are not confusable tables.
 _CONFUSABLES: dict[str, str] = {
     # Cyrillic -> Latin
     "а": "a",
@@ -43,11 +50,12 @@ _CONFUSABLES: dict[str, str] = {
     "о": "o",
     "р": "p",
     "с": "c",
-    "у": "y",
+    "у": "u",
     "х": "x",
     "к": "k",
     "м": "m",
     "н": "h",
+    "һ": "h",
     "т": "t",
     "в": "b",
     "і": "i",
@@ -59,11 +67,12 @@ _CONFUSABLES: dict[str, str] = {
     "О": "O",
     "Р": "P",
     "С": "C",
-    "У": "Y",
+    "У": "U",
     "Х": "X",
     "К": "K",
     "М": "M",
     "Н": "H",
+    "Һ": "H",
     "Т": "T",
     "В": "B",
     "І": "I",
