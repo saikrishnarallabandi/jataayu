@@ -6,9 +6,12 @@ isolation, and effect-boundary settings. Surface profiles are NOT loaded from
 here — they are a fixed table in jataayu/surfaces/profiles.py (SURFACE_PROFILES).
 
 This file documents EVERY key the format accepts, and the format accepts nothing else
-that a guard does not read. A key that no guard consumes is rejected at load with a
-message naming the real source of truth — see _DEAD_KEYS. The failure mode being
-designed out: writing `block_threshold: 0.3`, loading clean, and changing nothing.
+that a guard does not read. The accepted set is _RECOGNIZED_AGENT_KEYS and anything
+outside it is rejected at load: a key with a known replacement gets a message naming the
+real source of truth (_DEAD_KEYS), and any other unknown key — a typo, typically — is
+refused with the nearest accepted key named. The failure mode being designed out:
+writing `block_threshold: 0.3` or `forbidden_capabilties: [shell]`, loading clean, and
+changing nothing.
 
 Policy File Format (jataayu-policy.yml):
 -----------------------------------------
@@ -92,6 +95,7 @@ API without loading anything yourself:
 
 from __future__ import annotations
 
+import difflib
 import logging
 import os
 from dataclasses import dataclass, field
@@ -126,7 +130,11 @@ class AgentPolicy:
             tool inventory; overrides the built-in name classifier.
         strict_unknown_tools: Require approval for untrusted calls to tool names the
             classifier does not recognize. Default False.
-        extra: Additional custom config fields.
+
+    There is deliberately no `extra` bag. It was a producer with no consumer — written
+    at parse time, read by no guard and no test — and its only effect was to make an
+    unrecognized key look handled. The loader now refuses such a key; see
+    _RECOGNIZED_AGENT_KEYS.
     """
 
     name: str
@@ -141,7 +149,6 @@ class AgentPolicy:
     mode: str = "enforce"
     tool_effects: dict[str, str] = field(default_factory=dict)
     strict_unknown_tools: bool = False
-    extra: dict[str, Any] = field(default_factory=dict)
 
     def is_capability_allowed(self, capability: str) -> bool:
         """
@@ -275,11 +282,63 @@ _DEAD_KEY_SUFFIX = (
 )
 
 
+# Every key an agent block (and, by inheritance, a `defaults:` block) accepts. This is
+# the complement of _DEAD_KEYS and the thing that makes the module docstring's "the
+# format accepts nothing else that a guard does not read" true for ALL keys rather than
+# for the five hand-listed ones.
+#
+# _DEAD_KEYS covers keys that USED to parse and are now refused with a specific pointer
+# at their real source of truth. It cannot cover a key nobody thought of — a typo. A
+# near-miss of a security key is the dangerous case: `forbidden_capabilties: [shell]`,
+# one dropped `i`, used to load clean and leave forbidden_capabilities == [], so an
+# operator who had written a shell prohibition got no prohibition, no exception, no
+# warning and no audit trace (policy_fingerprint is built from parsed fields, so a key
+# that never parsed cannot appear in it). Three of the four measured typos failed OPEN.
+#
+# Kept as a module constant rather than inlined at the parse site so the completeness
+# test can pin it against the dataclass: a field added to AgentPolicy without a row here
+# would be rejected as unknown, which is the opposite failure and just as silent.
+_RECOGNIZED_AGENT_KEYS = frozenset(
+    {
+        "protected_names",
+        "internal_codenames",
+        "gtm_codenames",
+        "check_credentials",
+        "disabled_cred_rules",
+        "check_high_entropy",
+        "allowed_capabilities",
+        "forbidden_capabilities",
+        "mode",
+        "tool_effects",
+        "strict_unknown_tools",
+    }
+)
+
+
 def _reject_dead_keys(cfg: dict, where: str) -> None:
-    """Reject a key the loader would parse and no guard would read."""
+    """Reject any key no guard reads: the five with a known replacement, and the rest.
+
+    Two classes, one posture. A key in _DEAD_KEYS gets its specific message naming the
+    constructor argument or table that replaced it. Any other unrecognized key is a typo
+    or an invention, and is refused with the nearest recognized key named — the loader
+    already holds the recognized set, so it can say `forbidden_capabilties` →
+    `forbidden_capabilities` rather than only that something is wrong.
+
+    Accepting an unknown key silently is strictly worse than refusing it: the refusal is
+    at least visible, and the operator who typo'd a denylist key believes a prohibition
+    is in force that was never parsed.
+    """
     for key in cfg:
         if key in _DEAD_KEYS:
             raise ValueError(f"{where}: {key}: {_DEAD_KEYS[key]}. {_DEAD_KEY_SUFFIX}")
+        if key not in _RECOGNIZED_AGENT_KEYS:
+            near = difflib.get_close_matches(str(key), sorted(_RECOGNIZED_AGENT_KEYS), n=1)
+            hint = f" Did you mean {near[0]!r}?" if near else ""
+            raise ValueError(
+                f"{where}: {key!r}: no guard reads this key, so the loader refuses it "
+                f"rather than parse a value nothing would enforce.{hint} "
+                f"Accepted keys: {', '.join(sorted(_RECOGNIZED_AGENT_KEYS))}."
+            )
 
 
 # The only `version:` this loader understands. An unknown version means the file was
@@ -776,24 +835,6 @@ class PolicyLoader:
             mode=mode,
             tool_effects=tool_effects,
             strict_unknown_tools=inherited_bool("strict_unknown_tools", False),
-            extra={
-                k: v
-                for k, v in cfg.items()
-                if k
-                not in (
-                    "protected_names",
-                    "internal_codenames",
-                    "gtm_codenames",
-                    "check_credentials",
-                    "disabled_cred_rules",
-                    "check_high_entropy",
-                    "allowed_capabilities",
-                    "forbidden_capabilities",
-                    "mode",
-                    "tool_effects",
-                    "strict_unknown_tools",
-                )
-            },
         )
 
     @staticmethod
