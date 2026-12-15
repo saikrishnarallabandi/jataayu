@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from jataayu.core.engine import JataayuEngine, LLMBackend
-from jataayu.core.normalize import normalize_surface
+from jataayu.core.normalize import fold_confusables, normalize_surface, normalized_views
 from jataayu.core.threat import ThreatLevel, ThreatResult, ThreatType
 
 
@@ -842,8 +842,12 @@ class OutboundGuard(JataayuEngine):
 
         # Mandatory policy findings cannot be dismissed by a model. Recovery may
         # rewrite them, but the final candidate must pass these same rules again.
+        # Folded views here too: this is the gate that makes a protected-name hit UNDISMISSABLE, so
+        # if it reads raw text while `_fast_path` reads folded views, a homoglyph name still scores
+        # 0.89 but stops being mandatory — the model could then talk the finding away.
+        _mandatory_views = normalized_views(text, include_deleet=False)
         mandatory = ThreatType.CREDENTIAL_LEAK in fast_result.threat_types or any(
-            pattern.search(text) for pattern in self._compiled_names
+            pattern.search(view) for pattern in self._compiled_names for view in _mandatory_views
         )
         if fast_result.risk_score >= 0.9 or mandatory:
             # Auto-populate sanitized_text / redacted for convenience
@@ -1013,6 +1017,27 @@ class OutboundGuard(JataayuEngine):
         multiplier = OUTBOUND_SURFACE_MULTIPLIERS.get(normalize_surface(surface), 1.0)
         active_cats = set(self.config.check_categories)
 
+        # Name-shaped denylists are matched across confusable-folded views, not just the raw text.
+        #
+        # `protected_names`, `internal_codenames` and `gtm_codenames` are operator-supplied
+        # *literals* compiled to `\b<escaped>\b` with IGNORECASE and nothing else. IGNORECASE folds
+        # case and NOTHING folds script: one CYRILLIC SMALL IE (U+0435) for the Latin `e` renders
+        # identically and misses the pattern entirely. These are the only denylists whose entries
+        # the operator writes by hand, and the protected-name path is MANDATORY in `check()` — a
+        # miss there does not merely lower a score, it withdraws the block. So the fold has to
+        # happen here or the guard is defeated by one codepoint.
+        #
+        # `normalized_views` is the same additive-scan-surface idiom `InboundGuard._fast_path`
+        # already uses (`inbound.py`): scores are a max across views, so a view that hides the
+        # payload is re-exposed by another and no view can lower a verdict. De-leet is off — these
+        # are names, and `@`/`0`/`1`/`3` appear in legitimate ones.
+        #
+        # Deliberately NOT extended to `_COMPILED_PII`, `_COMPILED_CRED` or the egress scan in this
+        # change: those are built-in patterns with their own character classes (`\d` already
+        # matches fullwidth digits, verified), they were not reproduced as defective, and widening
+        # a credential scan across views changes redaction reach. One probed defect, one fix.
+        name_views = normalized_views(text, include_deleet=False)
+
         # Check PII patterns
         for pattern, threat_type, base_score, desc, cats in _COMPILED_PII:
             if not active_cats.intersection(cats):
@@ -1025,7 +1050,7 @@ class OutboundGuard(JataayuEngine):
 
         # Check protected names (score capped at HIGH, not BLOCKED — these can be sanitized)
         for name_pattern in self._compiled_names:
-            if name_pattern.search(text):
+            if any(name_pattern.search(view) for view in name_views):
                 matched.append(f"Protected name found: {name_pattern.pattern}")
                 threat_types.add(ThreatType.PRIVACY_VIOLATION)
                 max_score = max(max_score, min(0.72 * multiplier, 0.89))
@@ -1044,7 +1069,7 @@ class OutboundGuard(JataayuEngine):
         if not _is_gtm_surface(surface):
             internal_patterns += self._compiled_social_only
         for pattern, threat_type, base_score, desc in internal_patterns:
-            if pattern.search(text):
+            if any(pattern.search(view) for view in name_views):
                 matched.append(desc)
                 threat_types.add(threat_type)
                 max_score = max(max_score, base_score)
@@ -1230,13 +1255,36 @@ class OutboundGuard(JataayuEngine):
             return "[LLM_UNAVAILABLE]"
         return result.strip()
 
+    def _redact_folded(self, redacted: str, pattern: re.Pattern, replacement: str) -> str:
+        """
+        Apply `pattern` to `redacted`, falling back to the confusable-folded view when the raw form
+        does not match.
+
+        Detection scans folded views (`_fast_path`), so without this a homoglyph name is DETECTED
+        and NOT REMOVABLE — the exact failure the PII and internal-denylist comments below were
+        written for. Re-screening then fails on the still-present name and the message is withheld
+        with nothing salvageable.
+
+        Folding can change string length (zero-width strip, NFKC), so match offsets from the folded
+        view do not map back to the original. Rather than guess an alignment, the whole value is
+        replaced when only the folded view matches: a protected name that reached the output at all
+        is a leak, and over-redacting the sentence around it is the safe direction. The raw path is
+        tried first, so canonical spellings keep their exact, surgical substitution.
+        """
+        if pattern.search(redacted):
+            return pattern.sub(replacement, redacted)
+        folded = fold_confusables(redacted)
+        if folded != redacted and pattern.search(folded):
+            return pattern.sub(replacement, folded)
+        return redacted
+
     def _regex_redact(self, text: str, fast_result: ThreatResult) -> str:
         """Fallback: apply crude regex redactions when LLM is unavailable."""
         redacted = text
 
         # Redact protected names
         for name_pattern in self._compiled_names:
-            redacted = name_pattern.sub("[REDACTED]", redacted)
+            redacted = self._redact_folded(redacted, name_pattern, "[REDACTED]")
 
         # Redact PII patterns: the high-confidence ones unconditionally, PLUS anything that actually
         # fired on this text.
@@ -1276,7 +1324,7 @@ class OutboundGuard(JataayuEngine):
             internal_patterns += self._compiled_social_only
         for pattern, _tt, _score, desc in internal_patterns:
             replacement = _INTERNAL_REDACTORS.get(desc, _INTERNAL_DEFAULT_REDACTION)
-            redacted = pattern.sub(replacement, redacted)
+            redacted = self._redact_folded(redacted, pattern, replacement)
 
         # Neutralize exfiltration-channel URLs (keep text, drop the channel)
         if self._egress_guard is not None:

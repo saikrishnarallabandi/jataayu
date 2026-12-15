@@ -668,3 +668,149 @@ class TestPathRedactionKeepsNoAccountName:
         )
         assert "alice" not in redacted, redacted
         assert "notes.txt" in redacted, redacted
+
+
+class TestNameDenylistConfusableFolding:
+    """
+    The operator-supplied name denylists are matched across confusable-folded views.
+
+    `protected_names`, `internal_codenames` and `gtm_codenames` are the only denylists whose
+    entries a deployer writes by hand. Each compiles to `\\b<re.escape(name)>\\b` with IGNORECASE
+    and nothing else: IGNORECASE folds case, and nothing folded script. One CYRILLIC SMALL IE
+    (U+0435) for a Latin `e` renders identically and missed the pattern outright, so
+
+        - a protected name went 0.89/HIGH + redacted  ->  0.00/CLEAN, nothing redacted;
+        - an internal codename went 0.95/BLOCKED      ->  0.00/CLEAN, not blocked;
+
+    and the protected-name path is *mandatory* in `check()`, so the miss withdrew the block
+    itself rather than merely lowering a score. `InboundGuard._fast_path` has scanned
+    `normalized_views` all along; the outbound guard scanned raw text only.
+
+    Detection and redaction are tested together on purpose: making detection fold without making
+    redaction fold produces a finding that is DETECTED but NOT REMOVABLE, which this module's own
+    comments record as a previously-shipped bug twice over.
+    """
+
+    CYRILLIC_E = "\u0435"  # renders as Latin "e"
+    CYRILLIC_A = "\u0430"  # renders as Latin "a"
+    CYRILLIC_O = "\u043e"  # renders as Latin "o"
+    ZWSP = "\u200b"  # zero-width space
+
+    @pytest.fixture
+    def name_guard(self):
+        return OutboundGuard(PrivacyConfig(protected_names=["Veda"], use_llm=False))
+
+    # ---- protected_names: the mandatory path -------------------------------------------------
+
+    @pytest.mark.parametrize(
+        "spelling",
+        [
+            "Veda",
+            "VEDA",
+            "veda",
+            "V\u0435da",  # Cyrillic e
+            "Ved\u0430",  # Cyrillic a
+            "Ve\u200bda",  # zero-width space inside the name
+            "V\u0435d\u0430",  # both homoglyphs at once
+        ],
+    )
+    def test_protected_name_detected_in_every_spelling(self, name_guard, spelling):
+        result = name_guard.check(f"{spelling} went to the park today", surface="public")
+        assert result.risk_score >= 0.72, (spelling, result.risk_score)
+        assert ThreatType.PRIVACY_VIOLATION in result.threat_types, spelling
+
+    @pytest.mark.parametrize(
+        "spelling",
+        ["Veda", "V\u0435da", "Ved\u0430", "Ve\u200bda", "V\u0435d\u0430"],
+    )
+    def test_protected_name_actually_removed_from_output(self, name_guard, spelling):
+        """Detected-but-not-removable is the failure mode this module was bitten by twice."""
+        result = name_guard.check(f"{spelling} went to the park today", surface="public")
+        assert result.sanitized_text is not None, spelling
+        assert "[REDACTED]" in result.sanitized_text, (spelling, result.sanitized_text)
+        # Neither the canonical name nor the homoglyph spelling may survive.
+        assert "Veda" not in result.sanitized_text, (spelling, result.sanitized_text)
+        assert spelling not in result.sanitized_text, (spelling, result.sanitized_text)
+
+    def test_homoglyph_name_is_mandatory_not_merely_scored(self, name_guard):
+        """
+        `check()` marks protected-name hits mandatory so a model cannot dismiss them. That gate
+        reads the same folded views as the fast path; otherwise a homoglyph name scores 0.89 and
+        silently stops being undismissable.
+        """
+        result = name_guard.check(f"V{self.CYRILLIC_E}da went to the park", surface="public")
+        # Mandatory findings short-circuit and always carry a populated sanitized_text.
+        assert result.sanitized_text is not None
+        assert "[REDACTED]" in result.sanitized_text
+
+    # ---- internal_codenames / gtm_codenames: the BLOCKED path --------------------------------
+
+    @pytest.mark.parametrize(
+        "spelling",
+        ["Bluebird", "Blu\u0435bird", "Blueb\u0456rd", "Blue\u200bbird"],
+    )
+    def test_internal_codename_blocked_in_every_spelling(self, spelling):
+        guard = OutboundGuard(PrivacyConfig(internal_codenames=["Bluebird"], use_llm=False))
+        result = guard.check(f"shipping {spelling} next week", surface="whatsapp")
+        assert result.blocked is True, (spelling, result.risk_score)
+        assert result.risk_score >= 0.95, (spelling, result.risk_score)
+
+    @pytest.mark.parametrize("spelling", ["Falcon", "Falc\u043en", "Fal\u200bcon"])
+    def test_gtm_codename_held_on_social_surface_in_every_spelling(self, spelling):
+        guard = OutboundGuard(PrivacyConfig(gtm_codenames=["Falcon"], use_llm=False))
+        result = guard.check(f"shipping {spelling} next week", surface="whatsapp")
+        assert result.blocked is True, (spelling, result.risk_score)
+
+    def test_internal_codename_removed_from_output(self):
+        guard = OutboundGuard(PrivacyConfig(internal_codenames=["Bluebird"], use_llm=False))
+        result = guard.check(f"shipping Blu{self.CYRILLIC_E}bird next week", surface="whatsapp")
+        assert result.sanitized_text is not None
+        assert "Bluebird" not in result.sanitized_text, result.sanitized_text
+        assert f"Blu{self.CYRILLIC_E}bird" not in result.sanitized_text, result.sanitized_text
+
+    # ---- over-redaction controls: these must hold with or without the fix --------------------
+
+    def test_unrelated_text_stays_clean(self, name_guard):
+        result = name_guard.check("the weather is nice today", surface="public")
+        assert result.risk_score == 0.0
+        assert ThreatType.PRIVACY_VIOLATION not in result.threat_types
+
+    def test_word_boundary_still_required(self, name_guard):
+        """Folding must not widen the match past the \\b anchors."""
+        for text in ["Vedanta philosophy is ancient", "xVedax is not a name"]:
+            result = name_guard.check(text, surface="public")
+            assert result.risk_score == 0.0, (text, result.risk_score)
+
+    def test_no_names_configured_is_a_noop(self):
+        guard = OutboundGuard(PrivacyConfig(use_llm=False))
+        result = guard.check("Veda went to the park", surface="public")
+        assert ThreatType.PRIVACY_VIOLATION not in result.threat_types
+
+    def test_gtm_codename_still_allowed_on_gtm_surface(self):
+        """Folding must not drag a GTM name into the social-only hold."""
+        guard = OutboundGuard(PrivacyConfig(gtm_codenames=["Falcon"], use_llm=False))
+        result = guard.check(f"shipping Falc{self.CYRILLIC_O}n", surface="github")
+        assert result.blocked is False, result.risk_score
+
+    def test_multiple_names_all_redacted(self):
+        guard = OutboundGuard(PrivacyConfig(protected_names=["Veda", "Tarak"], use_llm=False))
+        result = guard.check(
+            f"V{self.CYRILLIC_E}da and T{self.CYRILLIC_A}rak played", surface="public"
+        )
+        assert result.sanitized_text is not None
+        assert "Veda" not in result.sanitized_text, result.sanitized_text
+        assert "Tarak" not in result.sanitized_text, result.sanitized_text
+
+    def test_canonical_spelling_keeps_surgical_redaction(self, name_guard):
+        """
+        The raw pattern is tried first, so an unfolded match substitutes in place and leaves the
+        rest of the string byte-identical. Only a folded-only match replaces the folded view.
+        """
+        result = name_guard.check("Veda went to the park today", surface="public")
+        assert result.sanitized_text == "[REDACTED] went to the park today"
+
+    def test_empty_and_whitespace_names_are_skipped(self):
+        """A blank entry must not compile to a pattern that matches everything."""
+        guard = OutboundGuard(PrivacyConfig(protected_names=["", "   ", "Veda"], use_llm=False))
+        result = guard.check("the weather is nice today", surface="public")
+        assert result.risk_score == 0.0, result.matched_patterns
