@@ -889,10 +889,29 @@ class EffectBoundary:
         #
         # The cross-source collapse is NOT a collision: a kwarg overriding the policy file's
         # entry for the same tool is this map's documented precedence.
+        #
+        # A NON-STRING key is refused for the same reason, one step earlier. The collision check
+        # below only fires on a SECOND key that also collapses, so a single non-string key is the
+        # one silent discard it cannot see: `normalize_tool_name` maps every non-string to `""`,
+        # the entry becomes `"": <class>`, and the tool the operator named carries no declaration
+        # at all. It then falls back to the INFERRED class, which can be weaker than the one they
+        # wrote — a `deploy_prod: shell` prohibition reduced to the inferred NETWORK, with no
+        # exception, warning or audit event. YAML makes this reachable by typo rather than by
+        # exotic input: `null:`, `~:`, `on:`, `yes:` and a bare `2024:` all parse to non-string
+        # keys. Refused on the type, before the fold discards the evidence of what was written.
         def _normalized(raw: dict, where: str) -> dict[str, EffectClass]:
             out: dict[str, EffectClass] = {}
             origin: dict[str, object] = {}
             for k, v in raw.items():
+                if not isinstance(k, str):
+                    raise ValueError(
+                        f"{where}: tool_effects key {k!r} is a {type(k).__name__}, not a str. "
+                        f"Every non-str key normalizes to the empty string, so this declaration "
+                        f"would be filed under no tool name and the tool it was written for "
+                        f"would fall back to its inferred effect class — possibly a weaker one. "
+                        f"Quote the key (in YAML, 'null', 'on', 'yes' and bare numbers parse as "
+                        f"non-strings)."
+                    )
                 key = normalize_tool_name(k)
                 if key in out:
                     raise ValueError(

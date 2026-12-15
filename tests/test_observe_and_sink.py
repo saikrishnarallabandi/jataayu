@@ -577,6 +577,103 @@ class TestToolEffectsKeyCollision:
         assert EffectBoundary(tool_effects={}).tool_effects == {}
 
 
+class TestToolEffectsNonStringKey:
+    """A single non-string key is the silent discard the collision check cannot see.
+
+    `TestToolEffectsKeyCollision` above rejects TWO keys that normalize alike, because the
+    collapse discards one declaration. One non-string key collapses the same way and was
+    accepted: `normalize_tool_name` maps every non-string to `""`, so the entry is filed as
+    `"": <class>` and the tool the operator named carries no declaration at all. It falls back
+    to its INFERRED class, which can be weaker than the one they wrote — the `shell` case below
+    is inferred as NETWORK. Nothing raised, warned or audited, and `policy_fingerprint` is built
+    from parsed fields, so the mistake is invisible on every observable.
+
+    YAML reaches this by typo, not by exotic input: `null:`, `~:`, `on:`, `yes:` and a bare
+    `2024:` all parse to non-string keys.
+    """
+
+    def test_single_non_string_key_in_kwarg_raises(self):
+        with pytest.raises(ValueError, match="not a str"):
+            EffectBoundary(tool_effects={None: "shell"})
+
+    def test_single_non_string_key_in_policy_raises(self):
+        from jataayu.config.policy import AgentPolicy
+
+        with pytest.raises(ValueError, match="not a str"):
+            EffectBoundary(policy=AgentPolicy(name="a", tool_effects={None: "shell"}))
+
+    @pytest.mark.parametrize("key", [None, True, False, 2024, 3.5, (), b"bash"])
+    def test_every_non_string_key_type_is_refused(self, key):
+        """`""` is where they ALL land, so none of them may pass — not just `None`."""
+        with pytest.raises(ValueError, match="not a str"):
+            EffectBoundary(tool_effects={key: "shell"})
+
+    def test_error_names_the_source_and_the_type(self):
+        """The operator has to find the key in their own file; name what they wrote."""
+        with pytest.raises(ValueError) as exc:
+            EffectBoundary(tool_effects={2024: "shell"})
+        msg = exc.value.args[0]
+        assert "tool_effects=: " in msg and "2024" in msg and "int" in msg
+
+    def test_policy_source_is_named_too(self):
+        from jataayu.config.policy import AgentPolicy
+
+        with pytest.raises(ValueError, match=r"policy: "):
+            EffectBoundary(policy=AgentPolicy(name="a", tool_effects={None: "read"}))
+
+    def test_the_declaration_was_being_silently_discarded(self):
+        """The bug this fixes, stated as the operator's outcome: before the fix the entry
+        landed on `""`, `deploy_prod` kept no declaration, and the `shell` prohibition the
+        operator wrote became the inferred (weaker) class."""
+        intended = EffectBoundary(tool_effects={"deploy_prod": "shell"})
+        assert intended.classify("deploy_prod") is EffectClass.SHELL
+        # The same declaration with a YAML-null key must now refuse rather than quietly
+        # degrade `deploy_prod` to its inferred class.
+        with pytest.raises(ValueError, match="not a str"):
+            EffectBoundary(tool_effects={None: "shell"})
+
+    def test_yaml_null_key_raises_end_to_end(self, tmp_path):
+        """The real operator path: an unquoted `null` key through PolicyLoader."""
+        from jataayu.config.policy import PolicyLoader
+
+        p = tmp_path / "p.yml"
+        p.write_text("version: 1\nagents:\n  a:\n    tool_effects:\n      null: shell\n")
+        policy = PolicyLoader.from_file(p).get_agent_policy("a")
+        with pytest.raises(ValueError, match="not a str"):
+            EffectBoundary(policy=policy)
+
+    # -- over-rejection: real string keys must be untouched ------------------
+
+    def test_quoted_yaml_keys_still_load(self, tmp_path):
+        """Quoting is the fix the error message tells the operator to apply; it must work."""
+        from jataayu.config.policy import PolicyLoader
+
+        p = tmp_path / "p.yml"
+        p.write_text(
+            "version: 1\n"
+            "agents:\n"
+            "  a:\n"
+            "    tool_effects:\n"
+            '      "null": shell\n'
+            '      "2024": read\n'
+        )
+        policy = PolicyLoader.from_file(p).get_agent_policy("a")
+        b = EffectBoundary(policy=policy)
+        assert b.classify("null") is EffectClass.SHELL
+        assert b.classify("2024") is EffectClass.READ
+
+    def test_a_genuinely_empty_string_key_is_not_a_non_string(self):
+        """`""` as an actual string key is a different (pre-existing) question and must keep
+        whatever behaviour it had — this fix is about the TYPE, not the value."""
+        b = EffectBoundary(tool_effects={"": "shell"})
+        assert b.tool_effects == {"": EffectClass.SHELL}
+
+    def test_ordinary_tables_are_unaffected(self):
+        b = EffectBoundary(tool_effects={"bash": "shell", "  Jira.Create  ": "read"})
+        assert b.classify("bash") is EffectClass.SHELL
+        assert b.classify("jira.create") is EffectClass.READ
+
+
 class TestStrictUnknownTools:
     def test_strict_gates_an_unrecognized_untrusted_call(self):
         b = EffectBoundary(strict=True)
