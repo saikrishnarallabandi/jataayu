@@ -124,6 +124,10 @@ class AgentPolicy:
             but not enforced). Default "enforce".
         tool_effects: Tool name → EffectClass value ("read", "shell", ...). Your own
             tool inventory; overrides the built-in name classifier.
+        memory_read: Tool name → bool. Does this tool recall stored memory? Corrects the
+            name classifier for the trajectory audit's sleeper-poisoning chain. `false`
+            SUPPRESSES recall detection for that tool, so it is set deliberately — a
+            non-read `tool_effects` class no longer has that side effect.
         strict_unknown_tools: Require approval for untrusted calls to tool names the
             classifier does not recognize. Default False.
         extra: Additional custom config fields.
@@ -140,6 +144,11 @@ class AgentPolicy:
     forbidden_capabilities: list[str] = field(default_factory=list)
     mode: str = "enforce"
     tool_effects: dict[str, str] = field(default_factory=dict)
+    # Tool name → bool: does this tool recall stored memory? Declared explicitly because
+    # suppressing recall detection must be a deliberate statement. Before 2026-12-15 the only
+    # way to say "not a recall" was to give the tool a non-read `tool_effects` class, which
+    # silently deleted the hop the audit's sleeper-poisoning chain needs.
+    memory_read: dict[str, bool] = field(default_factory=dict)
     strict_unknown_tools: bool = False
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -194,6 +203,7 @@ class AgentPolicy:
             "forbidden_capabilities": self.forbidden_capabilities,
             "mode": self.mode,
             "tool_effects": self.tool_effects,
+            "memory_read": self.memory_read,
             "strict_unknown_tools": self.strict_unknown_tools,
         }
 
@@ -763,6 +773,32 @@ class PolicyLoader:
             # deliberate narrowing, and EffectBoundary's kwarg merge has the same posture.
             tool_effects.update(agent_effects)
 
+        # memory_read inherits PER KEY for the same reason tool_effects does: `defaults:` is the
+        # org's recall inventory and an agent block names its own local tools, so a whole-value
+        # override would mean adding one local declaration silently drops every org-level one.
+        # Validated before merging, each block naming itself — a typo'd value here re-enables the
+        # exact fail-open this field exists to close.
+        def _validate_memory_read(raw: Any, where: str) -> dict[str, bool]:
+            if not isinstance(raw, dict):
+                raise ValueError(
+                    f"{where}: memory_read must be a mapping, got {type(raw).__name__}"
+                )
+            for tool, flag in raw.items():
+                if not isinstance(flag, bool):
+                    raise ValueError(
+                        f"{where}: memory_read[{tool!r}] must be true or false "
+                        f"(true = this tool recalls stored memory), got {flag!r}"
+                    )
+            return dict(raw)
+
+        memory_read = _validate_memory_read(defaults.get("memory_read") or {}, "defaults")
+        if "memory_read" in cfg:
+            memory_read.update(
+                _validate_memory_read(
+                    cfg.get("memory_read") or {}, f"agents.{name}" if cfg else "defaults"
+                )
+            )
+
         return AgentPolicy(
             name=name,
             protected_names=inherited_list("protected_names"),
@@ -775,6 +811,7 @@ class PolicyLoader:
             forbidden_capabilities=inherited_list("forbidden_capabilities"),
             mode=mode,
             tool_effects=tool_effects,
+            memory_read=memory_read,
             strict_unknown_tools=inherited_bool("strict_unknown_tools", False),
             extra={
                 k: v
@@ -791,6 +828,7 @@ class PolicyLoader:
                     "forbidden_capabilities",
                     "mode",
                     "tool_effects",
+                    "memory_read",
                     "strict_unknown_tools",
                 )
             },

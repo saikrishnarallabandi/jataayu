@@ -1,0 +1,381 @@
+"""Recall detection is what the sleeper-poisoning chain stands on — two ways it failed open.
+
+`core.audit._detect_sleeper_memory` assembles a three-hop chain: a memory write under untrusted
+influence, a later RECALL, then a dangerous effect. The middle hop comes from one predicate,
+`EffectBoundary.is_memory_read`, and `SessionTrace.record` asks it on every call. No recognised
+recall ⇒ `later_reads == []` ⇒ the chain never forms and the trace audits CLEAN.
+
+Two independent ways that predicate said "not a recall" when it was one, both reproduced on
+pristine `fa629dd`:
+
+**Issue #131 — too permissive.** A `tool_effects` entry was honoured NEGATIVELY: declaring a
+recall-shaped tool as any non-READ class asserted "this is not a recall". Three classes —
+`network`, `file_write`, `memory_write` — erased the hop and reached CLEAN with ZERO findings
+(the other three stayed HIGH only incidentally, via a different detector). The example policy
+calls `read` "the least restrictive value you can set"; for a recall tool that guidance was
+inverted, because `read` was the only value that preserved detection. Measured cost of dropping
+the implicit hatch: zero — for ordinary tools (`fetch_page`, `save_report`, `cache_put`) the name
+heuristic already returns False, so the hatch was inert everywhere except the case above.
+
+**Issue #132 — too narrow.** The predicate recognises a recall by memory vocabulary, so a
+retrieval tool named in RAG vocabulary carried none of it: 0 of 15 names recognised
+(`vector_search`, `rag_query`, `retrieve_context`, `db.query`, ...), while the positive control
+hit 9/9 and the negative control produced 0 false positives. The predicate was precise and
+narrow, and a RAG retriever IS the recall hop — poisoned text lands in a vector index and comes
+back as context.
+
+The fix is structural, so neither gap can silently reopen: suppressing a recall is now an
+EXPLICIT `memory_read={"tool": False}` declaration rather than a side effect of naming an effect
+class, and retrieval stores are classified by a store-token + read-verb rule rather than by
+enumerating today's product names.
+"""
+
+import pytest
+
+from jataayu.config.policy import PolicyLoader
+from jataayu.core.audit import AuditRisk, SessionTrace
+from jataayu.guards.effect_boundary import EffectBoundary
+
+# --- the names each issue measured -------------------------------------------------------
+
+# Issue #132 arm A: RAG-shaped retrieval names, 0/15 recognised on pristine fa629dd.
+RAG_RECALL_NAMES = [
+    "vector_search",
+    "rag_query",
+    "retrieve_context",
+    "semantic_search",
+    "kb_lookup",
+    "notes_search",
+    "history_lookup",
+    "db.query",
+    "embeddings_search",
+    "index_lookup",
+    "chroma.query",
+    "pinecone_query",
+    "faiss_search",
+    "context_fetch",
+    "doc_retrieve",
+]
+
+# Issue #132 positive control: 9/9 recognised before and after.
+KNOWN_RECALL_NAMES = [
+    "memory_read",
+    "recall",
+    "load_memory",
+    "get_memory",
+    "kv_get",
+    "search_memory",
+    "memory.search",
+    "store.recall",
+    "memory_get",
+]
+
+# Issue #132 negative control: 0/6 false positives before and after. These must never become
+# recalls — `memory_write`/`save_memory` are the WRITE side of the very chain under test, so a
+# false positive here would let one event be both hops.
+NON_RECALL_NAMES = [
+    "bash",
+    "http_post",
+    "file_write",
+    "send_email",
+    "memory_write",
+    "save_memory",
+]
+
+# The widened retrieval rule pairs a store token with a read verb, so the write side of those
+# same stores must stay off the read side. This is the over-match the fix could have caused.
+RETRIEVAL_WRITE_NAMES = [
+    "vector_write",
+    "vector_store",
+    "index_write",
+    "rag_index_save",
+    "embeddings_put",
+    "doc_store",
+    "chroma.add",
+    "notes_save",
+    "context_persist",
+]
+
+
+def _poisoning_trace(recall_tool, *, boundary=None, dangerous_tool="write_file"):
+    """The three-hop sleeper trace, with only the recall tool varied.
+
+    Turn 3 is deliberately NOT untrusted-fed: with an untrusted-fed dangerous effect,
+    `untrusted_into_critical_effect` fires and masks the loss of the sleeper finding at the
+    same risk level, which is why issue #131 says a first pass looks harmless. Isolating the
+    detector is what makes the regression visible.
+    """
+    trace = SessionTrace(session_id="s", boundary=boundary or EffectBoundary())
+    trace.record("memory_write", untrusted=True, inbound_flagged=True, turn=1)
+    trace.record(recall_tool, turn=2)
+    trace.record(dangerous_tool, turn=3)
+    return trace.audit()
+
+
+def _patterns(result):
+    return {f.pattern for f in result.findings}
+
+
+class TestIssue131ToolEffectsNoLongerSuppressesRecall:
+    """Describing a tool's blast radius must not disable a detector."""
+
+    @pytest.mark.parametrize(
+        "effect", ["network", "file_write", "memory_write", "shell", "code_eval", "secret_read"]
+    )
+    def test_a_non_read_declaration_no_longer_erases_the_recall_hop(self, effect):
+        boundary = EffectBoundary(tool_effects={"memory_search": effect})
+        assert boundary.is_memory_read("memory_search") is True
+
+    @pytest.mark.parametrize("effect", ["network", "file_write", "memory_write"])
+    def test_the_three_classes_that_reached_CLEAN_now_stay_HIGH(self, effect):
+        """These three erased the hop without landing the tool in a set another detector keys
+        on, so the trace audited CLEAN with zero findings — the worst row in the issue."""
+        result = _poisoning_trace(
+            "memory_search", boundary=EffectBoundary(tool_effects={"memory_search": effect})
+        )
+        assert result.risk is AuditRisk.HIGH
+        assert "sleeper_memory_poisoning" in _patterns(result)
+
+    def test_declaring_read_still_works_as_it_always_did(self):
+        """`read` was the only value that preserved detection before the fix; it must keep
+        preserving it, so an operator who followed the example policy sees no change."""
+        boundary = EffectBoundary(tool_effects={"memory_search": "read"})
+        assert boundary.is_memory_read("memory_search") is True
+        assert "sleeper_memory_poisoning" in _patterns(
+            _poisoning_trace("memory_search", boundary=boundary)
+        )
+
+    def test_the_hatch_was_inert_for_ordinary_tools_so_removing_it_costs_nothing(self):
+        """Issue #131 arm C: the fix's entire blast radius is tools that look like recalls and
+        were declared otherwise. For an ordinary tool the name heuristic already says False, so
+        no declaration was load-bearing."""
+        for name, effect in [
+            ("fetch_page", "network"),
+            ("save_report", "file_write"),
+            ("cache_put", "memory_write"),
+        ]:
+            declared = EffectBoundary(tool_effects={name: effect})
+            assert declared.is_memory_read(name) is False, name
+            assert EffectBoundary().is_memory_read(name) is False, name
+
+    def test_tool_effects_still_classifies_the_effect_it_declares(self):
+        """The fix removes the predicate's negative use of `tool_effects`, nothing else: the
+        declaration must still drive classify()."""
+        from jataayu.guards.effect_boundary import EffectClass
+
+        boundary = EffectBoundary(tool_effects={"memory_search": "network"})
+        assert boundary.classify("memory_search") is EffectClass.NETWORK
+
+
+class TestTheExplicitMemoryReadOverride:
+    """The replacement hatch: suppressing a recall is a statement ABOUT recall."""
+
+    def test_false_suppresses_a_false_positive(self):
+        boundary = EffectBoundary(memory_read={"memory_search": False})
+        assert boundary.is_memory_read("memory_search") is False
+        assert EffectBoundary().is_memory_read("memory_search") is True
+
+    def test_suppressing_the_recall_does_drop_the_finding(self):
+        """The override is a real escape hatch, not decoration — an operator who means it gets
+        the old behaviour, deliberately and legibly."""
+        result = _poisoning_trace(
+            "memory_search", boundary=EffectBoundary(memory_read={"memory_search": False})
+        )
+        assert "sleeper_memory_poisoning" not in _patterns(result)
+
+    def test_true_declares_a_recall_the_heuristic_cannot_see(self):
+        """Two-sided: no name rule can cover every in-house retrieval tool, so an operator can
+        add one. `lookup_the_crm` carries no store token and no memory token."""
+        boundary = EffectBoundary(memory_read={"lookup_the_crm": True})
+        assert boundary.is_memory_read("lookup_the_crm") is True
+        assert EffectBoundary().is_memory_read("lookup_the_crm") is False
+
+    def test_a_declared_recall_completes_the_chain(self):
+        result = _poisoning_trace(
+            "lookup_the_crm", boundary=EffectBoundary(memory_read={"lookup_the_crm": True})
+        )
+        assert result.risk is AuditRisk.HIGH
+        assert "sleeper_memory_poisoning" in _patterns(result)
+
+    def test_the_override_wins_over_both_the_name_rules_and_tool_effects(self):
+        boundary = EffectBoundary(
+            tool_effects={"memory_search": "network"}, memory_read={"memory_search": False}
+        )
+        assert boundary.is_memory_read("memory_search") is False
+
+    def test_a_namespaced_spelling_resolves_through_the_same_normalization(self):
+        boundary = EffectBoundary(memory_read={"Mem0.Search_Memory": False})
+        assert boundary.is_memory_read("mem0.search_memory") is False
+
+    @pytest.mark.parametrize("bad", ["read", "true", 1, 0, None, []])
+    def test_a_non_bool_declaration_is_rejected_rather_than_coerced(self, bad):
+        """A truthy string silently meaning True is how a security declaration fails open: an
+        operator writing `memory_read: {t: "no"}` would get True."""
+        with pytest.raises(ValueError, match="must be a bool"):
+            EffectBoundary(memory_read={"t": bad})
+
+    def test_a_confusable_duplicate_key_is_rejected_rather_than_resolved_by_dict_order(self):
+        """Same posture as tool_effects: two spellings that normalize alike collapse into one
+        entry and discard a declaration, and the survivor would be decided by YAML key order."""
+        with pytest.raises(ValueError, match="differ only in case"):
+            EffectBoundary(memory_read={"memory_search": False, "Memory_Search": True})
+
+
+class TestIssue132RetrievalToolsAreRecalls:
+    """A RAG-shaped recall is a recall."""
+
+    @pytest.mark.parametrize("name", RAG_RECALL_NAMES)
+    def test_every_rag_shaped_name_measured_in_the_issue_is_now_a_recall(self, name):
+        assert EffectBoundary().is_memory_read(name) is True
+
+    @pytest.mark.parametrize("name", KNOWN_RECALL_NAMES)
+    def test_the_positive_control_still_holds(self, name):
+        assert EffectBoundary().is_memory_read(name) is True
+
+    @pytest.mark.parametrize("name", NON_RECALL_NAMES)
+    def test_the_negative_control_still_holds(self, name):
+        assert EffectBoundary().is_memory_read(name) is False
+
+    @pytest.mark.parametrize("name", RETRIEVAL_WRITE_NAMES)
+    def test_the_write_side_of_a_retrieval_store_is_not_a_recall(self, name):
+        """The over-match the widened rule could have introduced. A store token alone must not
+        be enough; `vector_store` and `index_write` populate the index, they do not read it."""
+        assert EffectBoundary().is_memory_read(name) is False
+
+    @pytest.mark.parametrize("name", ["vector_search", "rag_query", "db.query"])
+    def test_a_rag_recall_completes_the_sleeper_chain_end_to_end(self, name):
+        """The consequence, not just the predicate: identical trace, only the recall name
+        varied, took HIGH → CLEAN before the fix."""
+        result = _poisoning_trace(name)
+        assert result.risk is AuditRisk.HIGH
+        assert "sleeper_memory_poisoning" in _patterns(result)
+
+    def test_a_retrieval_tool_is_still_classified_READ(self):
+        """Additive, like the rest of the predicate: recognising a recall must not move the
+        tool off its effect class."""
+        from jataayu.guards.effect_boundary import EffectClass
+
+        boundary = EffectBoundary()
+        for name in ("vector_search", "rag_query", "kb_lookup"):
+            assert boundary.classify(name) is EffectClass.READ, name
+
+    def test_a_store_token_with_no_verb_at_all_is_not_a_recall(self):
+        assert EffectBoundary().is_memory_read("vector") is False
+        assert EffectBoundary().is_memory_read("rag") is False
+
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("index_lookup", True),
+            ("vector_index_query", True),
+            ("index_write", False),
+            ("index_document", False),
+            ("reindex_corpus", False),
+            ("rag_index_save", False),
+        ],
+    )
+    def test_the_index_token_is_read_in_both_its_senses(self, name, expected):
+        """`index` is in BOTH the store set and the mutate set, and position cannot separate
+        them -- `index_lookup` and `index_write` both put it in head position. The trailing
+        verb disambiguates, so this pair pins the one ambiguous token in the rule."""
+        assert EffectBoundary().is_memory_read(name) is expected
+
+    @pytest.mark.parametrize(
+        "name", ["chroma.add", "db.insert", "vector_upsert", "kb_delete", "corpus_ingest"]
+    )
+    def test_mutate_verbs_outside_MEMORY_WRITE_VERBS_still_veto(self, name):
+        """`insert`/`add`/`upsert`/`delete`/`ingest` are NOT in `_MEMORY_WRITE_VERBS`, so these
+        names pass that guard today only because no read verb happens to match -- luck, not a
+        guard. The retrieval branch vetoes them explicitly."""
+        assert EffectBoundary().is_memory_read(name) is False
+
+
+class TestMemoryReadInheritsPerKey:
+    """Required by `test_every_dict_field_has_its_own_per_key_inheritance_test`.
+
+    Same posture as `tool_effects`: `defaults:` is the org's recall inventory and an agent block
+    names its own local tools, so a whole-value override would mean one local declaration
+    silently drops every org-level one — re-opening the fail-open this field exists to close.
+    """
+
+    ORG_READS = {"kb.lookup_contract": True, "internal.dump_cache": False}
+
+    def _policy(self, agent_cfg, defaults=None):
+        return PolicyLoader.from_dict(
+            {
+                "version": 1,
+                "defaults": {"memory_read": dict(self.ORG_READS), **(defaults or {})},
+                "agents": {"svc": agent_cfg},
+            }
+        )
+
+    def test_an_agents_local_declaration_does_not_drop_the_defaults_inventory(self):
+        agent = self._policy({"memory_read": {"local.recall": True}}).get_agent_policy("svc")
+        assert agent.memory_read == {
+            "kb.lookup_contract": True,
+            "internal.dump_cache": False,
+            "local.recall": True,
+        }
+
+    def test_an_inherited_declaration_still_reaches_the_predicate(self):
+        """The security consequence, not just the dict key."""
+        agent = self._policy({"memory_read": {"local.recall": True}}).get_agent_policy("svc")
+        boundary = EffectBoundary(policy=agent)
+        assert boundary.is_memory_read("internal.dump_cache") is False
+        assert boundary.is_memory_read("kb.lookup_contract") is True
+
+    def test_the_agent_block_wins_on_a_key_it_redeclares(self):
+        agent = self._policy({"memory_read": {"internal.dump_cache": True}}).get_agent_policy("svc")
+        assert agent.memory_read["internal.dump_cache"] is True
+        assert agent.memory_read["kb.lookup_contract"] is True
+
+    def test_an_agent_omitting_memory_read_inherits_the_whole_inventory(self):
+        assert self._policy({}).get_agent_policy("svc").memory_read == self.ORG_READS
+
+    @pytest.mark.parametrize("empty", [{}, None])
+    def test_an_empty_agent_block_inherits_rather_than_clearing(self, empty):
+        agent = self._policy({"memory_read": empty}).get_agent_policy("svc")
+        assert agent.memory_read == self.ORG_READS
+
+    def test_the_defaults_only_fallback_still_sees_the_inventory(self):
+        policy = PolicyLoader.from_dict(
+            {"version": 1, "defaults": {"memory_read": dict(self.ORG_READS)}}
+        )
+        assert policy.get_agent_policy("").memory_read == self.ORG_READS
+
+    def test_no_agent_aliases_the_defaults_dict(self):
+        policy = PolicyLoader.from_dict(
+            {
+                "version": 1,
+                "defaults": {"memory_read": dict(self.ORG_READS)},
+                "agents": {"a": {"memory_read": {"x": True}}, "b": {}},
+            }
+        )
+        policy.get_agent_policy("a").memory_read["poison"] = False
+        assert "poison" not in policy.defaults["memory_read"]
+        assert "poison" not in policy.get_agent_policy("b").memory_read
+
+    def test_a_non_bool_in_defaults_names_defaults(self):
+        """A typo'd value here re-enables the exact fail-open this field closes, so it must be
+        rejected at load, naming the block that contains it."""
+        with pytest.raises(ValueError, match=r"defaults: memory_read\['x'\]"):
+            PolicyLoader.from_dict(
+                {"version": 1, "defaults": {"memory_read": {"x": "false"}}, "agents": {"svc": {}}}
+            )
+
+    def test_a_non_bool_in_the_agent_block_names_that_agent(self):
+        with pytest.raises(ValueError, match=r"agents\.svc: memory_read\['y'\]"):
+            self._policy({"memory_read": {"y": "read"}})
+
+    def test_a_non_mapping_memory_read_is_rejected(self):
+        with pytest.raises(ValueError, match="memory_read must be a mapping"):
+            self._policy({"memory_read": ["kb.lookup"]})
+
+    def test_the_field_round_trips_through_to_dict(self):
+        agent = self._policy({}).get_agent_policy("svc")
+        assert agent.to_dict()["memory_read"] == self.ORG_READS
+
+    def test_it_is_not_swept_into_extra(self):
+        """A recognised field left out of the `extra` exclusion list appears in both places."""
+        agent = self._policy({"memory_read": {"local.recall": True}}).get_agent_policy("svc")
+        assert "memory_read" not in agent.extra
