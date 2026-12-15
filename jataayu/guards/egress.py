@@ -392,7 +392,25 @@ class EgressChannelGuard:
     def __init__(self, config: Optional[EgressConfig] = None):
         self.config = config or EgressConfig()
         self._blob = re.compile(r"[A-Za-z0-9+/=_\-]{%d,}" % self.config.min_blob_len)
-        self._allowed = tuple(d.lower().lstrip(".") for d in self.config.allowed_domains)
+        # Fold the operator's entries with the SAME helper the URL side uses.
+        #
+        # ``_is_allowed`` compares a ``_normalize_host``-folded URL host against this
+        # tuple, so the two sides must be folded by one implementation or the comparison
+        # is between two different canonical forms. ``.lower().lstrip(".")`` covered case
+        # and a *leading* dot (the ``.example.com`` suffix spelling) but not the trailing
+        # root-label dot or surrounding whitespace -- the very spellings ``_normalize_host``
+        # exists to reconcile. An operator writing their own CDN as the FQDN
+        # ``mycdn.com.`` therefore had the entry silently voided: every benign image on
+        # their own host came back as a non-allowlisted external channel, with no error
+        # naming the unmatched entry. Fail-closed (over-blocking), not a bypass -- but it
+        # is the exact utility collapse the allowlist exists to prevent.
+        #
+        # ``lstrip(".")`` is kept and applied first: a leading dot is a documented suffix
+        # spelling, not a root label, and ``_normalize_host`` does not strip it.
+        self._allowed = tuple(
+            _normalize_host(d.strip().lstrip(".")) if isinstance(d, str) else ""
+            for d in self.config.allowed_domains
+        )
 
     # -- public -----------------------------------------------------------
 
@@ -608,7 +626,12 @@ class EgressChannelGuard:
     def _is_allowed(self, host: str) -> bool:
         if not host:
             return False
-        return any(host == d or host.endswith("." + d) for d in self._allowed)
+        # Skip entries that folded to "" (blank, dot-only or non-string). Without the
+        # guard, ``host.endswith("." + "")`` is ``host.endswith(".")`` -- false for a
+        # folded host, so this is defence in depth rather than a live hole, but an
+        # allowlist entry that matches by accident is the one failure this guard must
+        # never have.
+        return any(d and (host == d or host.endswith("." + d)) for d in self._allowed)
 
     @staticmethod
     def _is_public_code_forge_artifact(host: str, path: str) -> bool:

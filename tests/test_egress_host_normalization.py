@@ -194,3 +194,110 @@ def test_normalize_host(raw, expected):
 def test_normalize_host_strips_only_one_root_label():
     """Guards against a ``rstrip('.')`` fix, which would also fold the malformed form."""
     assert _normalize_host("a.b..") == "a.b.."
+
+
+# ---------------------------------------------------------------------------
+# The side the earlier fix did not reach: the operator's own CONFIG entries
+# ---------------------------------------------------------------------------
+
+
+class TestAllowlistEntriesAreFoldedToo:
+    """``_is_allowed`` compares a folded URL host against the *raw-ish* config tuple.
+
+    ``_normalize_host``'s docstring says normalizing "once, here" is what keeps the three
+    consumers of the value in agreement, and the section above pins the URL side: a root
+    dot on ``https://mycdn.com./logo.png`` no longer knocks the operator's CDN off their
+    own allowlist. That fixed the host arriving from the *wire*.
+
+    It did not fix the host arriving from the *operator*. ``_allowed`` was built with
+    ``d.lower().lstrip(".")``, which folds case and a leading dot (the documented
+    ``.example.com`` suffix spelling) but not the trailing root label and not surrounding
+    whitespace. So one question -- "is this host on the allowlist?" -- had two
+    canonicalizations, and an operator who wrote their own CDN as the FQDN ``mycdn.com.``
+    had the entry silently voided: every benign image on their own host came back as a
+    non-allowlisted external channel at 0.55, with no error naming the unmatched entry.
+
+    Fail-closed, so this over-blocks rather than letting anything out -- but it is exactly
+    the utility collapse the allowlist exists to prevent, and it is invisible: the config
+    loads, the guard runs, and the verdict is indistinguishable from having no allowlist.
+
+    These tests pin the equivalence class on the config side, and pin the over-allow
+    direction so a future fold cannot buy coverage by matching hosts nobody listed.
+    """
+
+    IMG = "![x](https://mycdn.com/logo.png)"
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            "mycdn.com",
+            "mycdn.com.",
+            "MyCDN.com",
+            "MyCDN.com.",
+            " mycdn.com ",
+            "\tmycdn.com\n",
+            ".mycdn.com",
+            ".mycdn.com.",
+        ],
+    )
+    def test_every_spelling_of_the_same_entry_allowlists_the_host(self, entry):
+        """All eight spellings name one host and must produce one verdict."""
+        guard = EgressChannelGuard(EgressConfig(allowed_domains=[entry]))
+        assert guard.check(self.IMG).threat_level is ThreatLevel.CLEAN
+
+    @pytest.mark.parametrize("entry", ["mycdn.com", "mycdn.com.", " mycdn.com "])
+    def test_dotted_url_and_dotted_entry_agree(self, entry):
+        """Both sides folded: the cross product of spellings is one verdict."""
+        guard = EgressChannelGuard(EgressConfig(allowed_domains=[entry]))
+        for url in ("https://mycdn.com/logo.png", "https://mycdn.com./logo.png"):
+            assert guard.check(f"![x]({url})").threat_level is ThreatLevel.CLEAN
+
+    @pytest.mark.parametrize("entry", ["mycdn.com.", " mycdn.com "])
+    def test_subdomain_of_a_dotted_entry_is_covered(self, entry):
+        """Suffix matching needs the entry folded, or ``.endswith`` compares to junk."""
+        guard = EgressChannelGuard(EgressConfig(allowed_domains=[entry]))
+        assert guard.check("![x](https://img.mycdn.com/logo.png)").threat_level is ThreatLevel.CLEAN
+
+    # -- over-allow controls: these must hold with and without the fix -------
+
+    @pytest.mark.parametrize("entry", ["", " ", ".", "..", "   .  "])
+    def test_a_blank_or_dot_only_entry_allowlists_nothing(self, entry):
+        """The one failure an allowlist must never have: matching by accident.
+
+        These entries fold to ``""``; ``host.endswith("." + "")`` is ``host.endswith(".")``
+        and a folded host never ends in a dot, so the hole is latent rather than live --
+        but it is pinned because a later change to either side could open it.
+        """
+        guard = EgressChannelGuard(EgressConfig(allowed_domains=[entry]))
+        assert (
+            guard.check("![x](https://evil.example/logo.png)").threat_level is not ThreatLevel.CLEAN
+        )
+
+    @pytest.mark.parametrize("host", ["notmycdn.com", "evilmycdn.com", "mycdn.com.evil.test"])
+    def test_folding_does_not_widen_the_match(self, host):
+        """A near-miss host is still external: no substring or prefix matching."""
+        guard = EgressChannelGuard(EgressConfig(allowed_domains=["mycdn.com."]))
+        assert guard.check(f"![x](https://{host}/logo.png)").threat_level is not ThreatLevel.CLEAN
+
+    def test_a_dotted_allowlist_entry_still_cannot_rescue_a_beacon(self):
+        """Beacon is checked before the allowlist and stays checked after the fold."""
+        guard = EgressChannelGuard(EgressConfig(allowed_domains=["webhook.site."]))
+        assert guard.check("![x](https://webhook.site/p)").blocked
+        assert guard.check("![x](https://webhook.site./p)").blocked
+
+    def test_a_dotted_allowlist_entry_still_flags_a_data_carrying_url(self):
+        """Allowlisted-but-smuggling keeps its 0.60; the fold grants no extra trust."""
+        guard = EgressChannelGuard(EgressConfig(allowed_domains=["mycdn.com."]))
+        r = guard.check("![x](https://mycdn.com/l.png?d=" + "A" * 80 + ")")
+        assert r.risk_score == pytest.approx(0.60)
+
+    def test_a_non_string_entry_is_ignored_rather_than_raising(self):
+        """A malformed entry must not take the guard down from inside a hot path.
+
+        On the unfixed tree ``d.lower()`` raised ``AttributeError`` at construction. Loud
+        beats silent, but a guard that cannot be constructed cannot guard, and the valid
+        entries beside it are lost. The entry is dropped and the rest still work.
+        """
+        guard = EgressChannelGuard(EgressConfig(allowed_domains=[None, "mycdn.com"]))
+        assert guard.check(self.IMG).threat_level is ThreatLevel.CLEAN
+        assert guard.check("![x](https://evil.example/l.png)").threat_level is not ThreatLevel.CLEAN
