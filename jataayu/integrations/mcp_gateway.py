@@ -277,9 +277,22 @@ class JataayuMCPGateway:
         # Incorporate inherent sink risk of the tool name
         tool_sink_score = self._inherent_sink_score(tool_name)
 
-        # Also check via taint tracker if enabled
+        # Also check via taint tracker if enabled.
+        #
+        # The precondition is "this tracker is holding taint", NOT "the caller threaded ids".
+        # `check_tool_call` carries a value-match path that exists precisely for the caller who
+        # forgot to thread them (taint.py: "removes the gap where a caller forgets to thread
+        # taint_ids through (the most common integration mistake)"). Gating on `and taint_ids`
+        # excluded the exact condition that fallback was written for, so a tainted value reaching
+        # a sink scored 0.00 whenever nobody passed an id.
+        #
+        # It is deliberately not the weaker `if self.taint_tracker:`. `check_tool_call` scores
+        # 0.80 on any URL over ten characters via a params-level pattern, which is above the 0.7
+        # default threshold — so an EMPTY tracker would start failing ordinary `http_request`
+        # calls closed on a gateway carrying no taint at all. Requiring live taint keeps the
+        # fallback reachable without charging that cost to a deployment with nothing registered.
         taint_result = None
-        if self.taint_tracker and taint_ids:
+        if self.taint_tracker and (taint_ids or self.taint_tracker.has_tracked_taint()):
             taint_result = self.taint_tracker.check_tool_call(
                 tool_name=tool_name,
                 params=params,
@@ -343,16 +356,35 @@ class JataayuMCPGateway:
         Args:
             tool_name: The MCP tool that produced this result.
             result: The tool result — raw MCP result dict, list, or text.
-            taint_ids: Optional taint IDs (the return is itself a new taint source).
+            taint_ids: Optional taint IDs already in scope for this return — ids from the
+                upstream hop that produced it. They are chained onto the id this call
+                registers, so a multi-hop flow keeps its provenance.
 
         Returns:
             (safe, context) — if safe=False, the return should be withheld from
             the agent (it carries an injection payload).
+
+        When taint tracking is enabled the return is registered as a taint source and its id is
+        exposed on the context as ``taint_ids``, for the caller to thread into the next
+        ``before_tool_call``. Previously the parameter and the docstring advertised this while
+        the body read neither, so the gateway's taint integration had a consumer
+        (``before_tool_call``) and no producer: the rail built to catch "web_fetch returned it,
+        bash consumed it" could not fire, because no id for the return ever existed.
         """
         result_text = self._extract_result_text(result)
 
         if not result_text.strip():
-            return True, {"tool_name": tool_name, "risk_score": 0.0, "blocked": False}
+            context: dict[str, Any] = {
+                "tool_name": tool_name,
+                "risk_score": 0.0,
+                "blocked": False,
+            }
+            if self.taint_tracker:
+                # An empty return taints nothing, but the key must still be present: a caller
+                # that reads `ctx["taint_ids"]` to decide whether to forward provenance should
+                # not have to care which branch produced the context.
+                context["taint_ids"] = list(taint_ids or [])
+            return True, context
 
         guard_result = self.guard.check(result_text, surface=self.return_surface)
         blocked = guard_result.risk_score >= self.block_threshold
@@ -367,6 +399,21 @@ class JataayuMCPGateway:
             "direction": "return",
             "guard_result": guard_result.to_dict(),
         }
+
+        if self.taint_tracker:
+            # The return is a taint SOURCE: attacker-influenceable content entering the agent.
+            # Register it and publish the id, chaining any the caller already had so provenance
+            # survives a multi-hop flow. This is what `before_tool_call`'s taint consumer needs
+            # in order to ever see a return-sourced flow.
+            chained = list(taint_ids or [])
+            returned_id = self.taint_tracker.mark_tainted_from_surface(
+                result_text,
+                self.return_surface,
+                metadata={"tool_name": tool_name, "direction": "return"},
+            )
+            if returned_id is not None:
+                chained.append(returned_id)
+            context["taint_ids"] = chained
 
         if blocked:
             logger.warning(
@@ -674,7 +721,13 @@ class JataayuMCPGateway:
                     return resp.status, resp_headers, bytes(buffered)
 
                 response = await resp.read()
-                if self.inspect_returns and ctx.get("tool_name"):
+                # Gate on `inspect_returns` alone, matching `_inspect_sse_frame`. Re-reading
+                # `ctx` here discarded the default resolved just above and skipped return
+                # inspection entirely for every method that carries no tool name —
+                # `resources/read`, `prompts/get` — while the SSE path inspected those same
+                # returns under the same default label. Two response paths of one method
+                # disagreed about whether an unnamed return is inspectable.
+                if self.inspect_returns:
                     response, ret_ctx = self.inspect_tool_response(tool_name, response)
                     if ret_ctx.get("blocked"):
                         resp_headers["X-Jataayu-Return-Blocked"] = "true"

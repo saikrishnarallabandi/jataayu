@@ -319,6 +319,12 @@ SURFACE_TO_TAINT_SOURCE: dict[str, TaintSource] = {
     "discord-channel": TaintSource.USER_INPUT,
     "group-chat": TaintSource.USER_INPUT,
     "direct-message": TaintSource.USER_INPUT,
+    # The MCP gateway's own default `return_surface`. A tool return is attacker-influenceable —
+    # a web-fetch tool can return a page carrying "ignore previous instructions" — and the
+    # gateway already screens it as untrusted inbound content on this surface. Leaving the row
+    # out meant `mark_tainted_from_surface(x, "tool-return")` returned None, i.e. the tracker
+    # classified a first-party default surface as TRUSTED while the guard treated it as hostile.
+    "tool-return": TaintSource.EXTERNAL_API,
 }
 
 
@@ -577,6 +583,21 @@ class TaintTracker:
     def was_evicted(self, content: str) -> bool:
         """True if content with this exact hash was previously tracked and then evicted."""
         return hashlib.sha256(content.encode()).hexdigest()[:16] in self._evicted_hashes
+
+    def has_tracked_taint(self) -> bool:
+        """
+        True if this tracker holds anything a ``check_tool_call`` could match against.
+
+        This is the precondition an integration should test before deciding whether a taint
+        check is worth running — as opposed to testing whether the *caller* threaded taint ids,
+        which excludes the value-match fallback in ``check_tool_call`` that exists for callers
+        who did not.
+
+        Retired entries count. Their content is gone, but ``_tombstones_matching`` can still
+        recognise verbatim pass-through by hash, so a tracker holding only tombstones is still
+        capable of a finding and must not read as empty.
+        """
+        return bool(self._taint_registry) or bool(self._evicted_hashes)
 
     def mark_tainted_from_surface(
         self,
