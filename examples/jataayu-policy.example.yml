@@ -69,6 +69,27 @@ agents:
       internal.run_playbook: shell
       db.query: read
 
+    # Does this tool RECALL stored memory? Separate from tool_effects because a recall is
+    # not an effect class — reading memory is still a `read` — but the trajectory audit's
+    # sleeper-poisoning chain needs to know a recall happened (poisoned memory written on
+    # one turn, recalled on a later one, then a dangerous effect).
+    #
+    # You only need an entry here to CORRECT the name classifier. It recognises memory
+    # vocabulary (`memory_read`, `recall`, `search_memory`, `kv_get`) and retrieval stores
+    # (`vector_search`, `rag_query`, `kb_lookup`, `db.query`, `chroma.query`), and it keeps
+    # the write side off the read side (`vector_store`, `index_write`, `db.insert`).
+    #   false → this tool does not recall, despite its name. SUPPRESSES the sleeper
+    #           detector for it, so set it only when you mean that.
+    #   true  → this tool does recall, despite its name. Use for in-house retrieval tools
+    #           whose names carry no recognisable vocabulary.
+    #
+    # Before 2026-12-15 the only way to say "not a recall" was to give the tool a non-read
+    # tool_effects class, which silently deleted the hop the detector needs. Declaring an
+    # effect no longer affects recall detection at all — this field is the only way.
+    memory_read:
+      crm.lookup_account: true      # in-house retrieval, name says nothing
+      cache.get_render: false       # a render cache, not agent memory
+
   # A coding agent (Cline, Claude Code, Cursor, etc.)
   # These agents read GitHub issues, PRs, and web pages — high Clinejection risk
   coding-agent:

@@ -132,10 +132,11 @@ class TestBothBlocksAreStillValidated:
 
 
 class TestTheCompletenessTestGapThatAllowedThis:
-    def test_tool_effects_is_the_only_non_list_non_bool_inherited_field(self):
-        """`test_every_list_field_on_agentpolicy_is_covered` skips `tool_effects`
-        because it is a dict. That skip is only safe while this is the one such field —
-        a second one would need its own inheritance test, as this one now has.
+    def test_every_dict_field_has_its_own_per_key_inheritance_test(self):
+        """`test_every_list_field_on_agentpolicy_is_covered` skips dict fields, so each one
+        must carry its own per-key inheritance test. `tool_effects` has the suite above;
+        `memory_read` (2026-12-15, issue #131) has TestMemoryReadInheritsPerKey below. A third
+        dict field added without such a test must fail here.
         """
         import dataclasses
 
@@ -147,7 +148,7 @@ class TestTheCompletenessTestGapThatAllowedThis:
             for f in dataclasses.fields(AgentPolicy)
             if f.name not in ("name", "extra") and isinstance(getattr(blank, f.name), dict)
         }
-        assert dicty == {"tool_effects"}
+        assert dicty == {"tool_effects", "memory_read"}
 
     def test_every_inherited_field_resolves_from_defaults(self):
         """One assertion over every field, so the next field added to AgentPolicy
@@ -157,6 +158,14 @@ class TestTheCompletenessTestGapThatAllowedThis:
         from jataayu.config.policy import AgentPolicy
 
         blank = AgentPolicy(name="x")
+        # Each dict field validates its own value type, so the probe cannot use one literal for
+        # all of them: `memory_read` takes bools and rejects an effect-class string by design.
+        # Keyed by field name rather than guessed, so a new dict field fails the completeness
+        # test above (which names the field) instead of failing opaquely here on validation.
+        dict_probe_values = {
+            "tool_effects": {"org.tool": "shell"},
+            "memory_read": {"org.tool": True},
+        }
         defaults, probes = {}, {}
         for f in dataclasses.fields(AgentPolicy):
             if f.name in ("name", "extra", "mode"):
@@ -166,8 +175,9 @@ class TestTheCompletenessTestGapThatAllowedThis:
                 defaults[f.name] = not value
                 probes[f.name] = not value
             elif isinstance(value, dict):
-                defaults[f.name] = {"org.tool": "shell"}
-                probes[f.name] = {"org.tool": "shell"}
+                probe = dict_probe_values[f.name]
+                defaults[f.name] = dict(probe)
+                probes[f.name] = dict(probe)
             elif isinstance(value, list):
                 defaults[f.name] = ["sentinel"]
                 probes[f.name] = ["sentinel"]
