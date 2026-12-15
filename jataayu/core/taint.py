@@ -313,13 +313,66 @@ SURFACE_TO_TAINT_SOURCE: dict[str, TaintSource] = {
     "github-pr": TaintSource.GITHUB_PR,
     "github-comment": TaintSource.GITHUB_COMMENT,
     "web-content": TaintSource.WEB_PAGE,
+    # `web-page` is documented in `surfaces/profiles.py` as "alias for web-content. Same trust
+    # profile." It must resolve to the same source, or one spelling blocks an injection and its
+    # own advertised alias does not.
+    "web-page": TaintSource.WEB_PAGE,
     "email": TaintSource.EMAIL,
     "public": TaintSource.UNKNOWN_EXTERNAL,
     "external": TaintSource.UNKNOWN_EXTERNAL,
     "discord-channel": TaintSource.USER_INPUT,
     "group-chat": TaintSource.USER_INPUT,
     "direct-message": TaintSource.USER_INPUT,
+    # --- Surfaces this library's own product code passes by default -------------------
+    # Each of these is a `SURFACE_PROFILES` entry; the nine marked `trust_level: low` are
+    # additionally `inbound_strict: True`, i.e. the inbound guard is told to treat them as a
+    # primary indirect-injection channel. Leaving them out of this table made the tracker call
+    # their origin trusted while the guard called it hostile, in the same library.
+    #
+    # `tool-return` is the MCP gateway's own default return surface and the Clinejection
+    # carrier; `skill-metadata` is `SkillVet.check`'s default; `mcp-tool-call` is the gateway's
+    # call-side default. A miss on any of these is a first-party default failing open.
+    "tool-return": TaintSource.EXTERNAL_API,
+    "mcp-tool-call": TaintSource.EXTERNAL_API,
+    "skill-metadata": TaintSource.UNKNOWN_EXTERNAL,
+    # Memory is an untrusted surface in both directions: a sleeper record written in one session
+    # is read back as authoritative in the next.
+    "memory-read": TaintSource.UNKNOWN_EXTERNAL,
+    "memory-write": TaintSource.UNKNOWN_EXTERNAL,
+    # Third-party feeds: content authored by someone outside the deployment.
+    "arbitrage-feed": TaintSource.EXTERNAL_API,
+    "prahaar-news": TaintSource.EXTERNAL_API,
+    "sangraha-item": TaintSource.EXTERNAL_API,
+    # Chat surfaces whose mapped siblings (`discord-channel`, `group-chat`) already resolve.
+    # Without these rows, one group message was tracked or not purely by which advertised
+    # spelling the caller happened to use.
+    "discord-group": TaintSource.USER_INPUT,
+    "telegram-group": TaintSource.USER_INPUT,
+    "whatsapp": TaintSource.USER_INPUT,
+    "coding-task": TaintSource.USER_INPUT,
+    # An explicitly unknown origin is the one case that must never read as trusted.
+    "unknown": TaintSource.UNKNOWN_EXTERNAL,
 }
+
+
+# Surfaces that are trusted *on purpose*. This set is what makes a miss in
+# `SURFACE_TO_TAINT_SOURCE` mean "unclassified" instead of "exempt": the previous behaviour was a
+# lookup whose MISS meant SAFE, so every surface anyone forgot to add became a silent trust
+# decision. Any surface not in either collection now resolves through
+# `DEFAULT_UNCLASSIFIED_TAINT_SOURCE` rather than returning no taint at all.
+TRUSTED_SURFACES: frozenset[str] = frozenset(
+    {
+        # The deployment's own internals. `SURFACE_PROFILES` gives this `trust_level: high`.
+        "internal",
+        # The operator talking to their own agent. Also `trust_level: high`, and deliberately
+        # mapped to USER_INPUT above rather than listed here, because `mark_tainted_from_surface`
+        # consults the mapping first; it is named here only for documentation parity.
+    }
+)
+
+# Where an unrecognised surface lands. Fail *closed*: an unknown origin is external until a
+# profile says otherwise.
+DEFAULT_UNCLASSIFIED_TAINT_SOURCE: TaintSource = TaintSource.UNKNOWN_EXTERNAL
 
 
 @dataclass
@@ -586,11 +639,20 @@ class TaintTracker:
     ) -> Optional[str]:
         """
         Mark content as tainted based on its surface name.
-        Returns None if the surface is trusted (internal, direct-message).
+
+        Returns ``None`` only for a surface listed in :data:`TRUSTED_SURFACES` — that is, one
+        trusted *on purpose*. An unrecognised surface is treated as external and tainted with
+        :data:`DEFAULT_UNCLASSIFIED_TAINT_SOURCE`, because this lookup gates whether an injection
+        is tracked at all: when a miss returned ``None``, every surface absent from
+        ``SURFACE_TO_TAINT_SOURCE`` became a silent trust decision, including first-party
+        defaults like ``tool-return``.
         """
-        source = SURFACE_TO_TAINT_SOURCE.get(normalize_surface(surface))
-        if source is None:
-            return None  # trusted surface, no taint
+        normalized = normalize_surface(surface)
+
+        if normalized in TRUSTED_SURFACES:
+            return None  # trusted on purpose, no taint
+
+        source = SURFACE_TO_TAINT_SOURCE.get(normalized, DEFAULT_UNCLASSIFIED_TAINT_SOURCE)
 
         return self.mark_tainted(content, source=source, surface=surface, metadata=metadata)
 

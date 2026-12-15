@@ -28,7 +28,11 @@ import pytest
 
 from jataayu.config.policy import PolicyLoader
 from jataayu.core.normalize import normalize_surface
-from jataayu.core.taint import SURFACE_TO_TAINT_SOURCE, TaintTracker
+from jataayu.core.taint import (
+    DEFAULT_UNCLASSIFIED_TAINT_SOURCE,
+    SURFACE_TO_TAINT_SOURCE,
+    TaintTracker,
+)
 from jataayu.guards.inbound import SURFACE_MULTIPLIERS, InboundGuard
 from jataayu.guards.outbound import (
     OUTBOUND_SURFACE_MULTIPLIERS,
@@ -143,11 +147,24 @@ def test_taint_source_identical_across_spellings(surface: str) -> None:
         assert tracker.get_entry(taint_id).source == expected
 
 
-def test_unknown_surface_still_untainted() -> None:
-    """The fix must not turn every unrecognized surface into a tainted one — the "trusted
-    surface" default is intentional for names not in the table."""
+def test_unknown_surface_is_tainted_as_external() -> None:
+    """An unrecognized surface fails CLOSED: external until a profile says otherwise.
+
+    This test previously asserted the opposite — that an unknown name stays untainted, on the
+    grounds that the "trusted surface" default was intentional. That default was measured to be
+    the mechanism behind a fail-open: because a miss in `SURFACE_TO_TAINT_SOURCE` returned
+    `None` and `None` means trusted, 15 of the 24 surfaces declared in `SURFACE_PROFILES` were
+    silently exempt from taint — nine of them `trust_level: low` *and* `inbound_strict: True`,
+    including `tool-return`, the MCP gateway's own default return surface.
+
+    The table is now not the definition of "untrusted". Trust is granted explicitly via
+    `TRUSTED_SURFACES`, so an absent name means *unclassified*, not *exempt*. See
+    `tests/test_taint_surface_classification.py` for the parity invariant.
+    """
     tracker = TaintTracker()
-    assert tracker.mark_tainted_from_surface("payload", surface="not-a-real-surface") is None
+    taint_id = tracker.mark_tainted_from_surface("payload", surface="not-a-real-surface")
+    assert taint_id is not None, "an unrecognized surface was treated as trusted (fail-open)"
+    assert tracker.get_entry(taint_id).source == DEFAULT_UNCLASSIFIED_TAINT_SOURCE
 
 
 # ---------------------------------------------------------------------------
