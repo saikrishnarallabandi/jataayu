@@ -13,6 +13,7 @@ from jataayu import (
     jataayu_recover_outbound,
     jataayu_vet_skill,
 )
+from jataayu.core.normalize import normalize_tool_name
 
 SCHEMA_VERSION = 1
 # Host aliases carry effects here, never independently in JavaScript/Python adapters.
@@ -75,8 +76,13 @@ def dispatch(request):
             tool_effects={**TOOL_EFFECTS, **tool_effects},
         )
         # Receipt metadata contains no action arguments, free-text findings or tokens.
-        configured = {str(k).strip().lower() for k in tool_effects}
-        name = request["tool_name"].strip().lower()
+        # Fold both sides the way EffectBoundary folds its table, for the same reason as the
+        # `classification_source` predicate in `jataayu_authorize_action`: `.strip().lower()` leaves
+        # confusables, zero-width characters and unicode dashes in place, so a tool the caller
+        # genuinely configured here was attributed to "builtin" instead of
+        # "configured_inventory" -- and `reason_code` below is derived from that same label.
+        configured = {normalize_tool_name(str(k)) for k in tool_effects}
+        name = normalize_tool_name(request["tool_name"])
         if name in configured:
             source = "configured_inventory"
         elif name in TOOL_EFFECTS:

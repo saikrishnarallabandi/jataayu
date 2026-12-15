@@ -38,6 +38,7 @@ from typing import Optional
 
 from jataayu.guards.inbound import InboundGuard
 from jataayu.guards.outbound import OutboundGuard, PrivacyConfig
+from jataayu.core.normalize import normalize_tool_name
 from jataayu.core.threat import ThreatLevel
 
 
@@ -417,9 +418,15 @@ def jataayu_authorize_action(
     result = boundary.preview(tool_name, params, values).to_dict()
     if include_metadata:
         _, recognized = boundary._classify(tool_name)
+        # Match the table the way EffectBoundary built it. `tool_effects` keys are folded with
+        # `normalize_tool_name` (confusables, zero-width, unicode dashes); `.strip().lower()`
+        # undoes none of those, so a name that genuinely resolved through the operator's
+        # inventory was reported as "builtin". Enforcement was always right -- `_classify`
+        # folds correctly -- but the receipt named the wrong authority for the verdict, which
+        # is the one thing the field exists to record.
         result["classification_source"] = (
             "inventory"
-            if tool_name.strip().lower() in boundary.tool_effects
+            if normalize_tool_name(tool_name) in boundary.tool_effects
             else "builtin"
             if recognized
             else "unknown"
