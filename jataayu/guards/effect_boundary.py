@@ -327,7 +327,43 @@ _SECRET_ENV_TOKENS = frozenset({"env", "environ", "environment"})
 _SECRET_EXTRA_READ_VERBS = frozenset({"dump", "fetch", "retrieve", "reveal"})
 
 _MEMORY_TOKENS = frozenset({"memory", "memories"})
-_MEMORY_WRITE_VERBS = frozenset({"write", "save", "store", "set", "remember", "persist", "put"})
+# Write-side verbs. The original seven ("write", "save", "store", "set", "remember", "persist",
+# "put") covered only the spellings that say *store a new value*; every verb that says *change the
+# value already there* was missing, so `update_memory`, `upsert_memory`, `record_memory` and
+# friends fell past this branch into READ/NETWORK/FILE_WRITE. That is not merely a mis-severity:
+# `audit._detect_sleeper_memory` keys `is_memory_write` on `EffectClass.MEMORY_WRITE` by identity,
+# so a poisoned write under any of those names is absent from the detector's input and the whole
+# `sleeper_memory_poisoning` finding disappears rather than scoring lower.
+_MEMORY_WRITE_VERBS = frozenset(
+    {
+        "write",
+        "save",
+        "store",
+        "set",
+        "remember",
+        "persist",
+        "put",
+        # Mutate-in-place spellings of the same effect.
+        "update",
+        "upsert",
+        "insert",
+        "add",
+        "append",
+        "record",
+        "commit",
+        "overwrite",
+        "edit",
+        "modify",
+        "patch",
+        "create",
+        "cache",
+        "index",
+    }
+)
+# `memorize` carries the memory token and the write intent in ONE word, so the
+# token + verb rule below cannot see it: splitting yields {"memorize"}, which
+# intersects neither set.
+_MEMORY_WRITE_SOLO = frozenset({"memorize", "memorise"})
 # Exact memory-RECALL tool names (the read side; the write side is _MEMORY_WRITE_TOOLS). Lives
 # here beside the other curated sets, not in core.audit, because audit imports this module --
 # so a predicate here cannot reach a list there.
@@ -365,6 +401,15 @@ _MEMORY_READ_VERBS = frozenset(
 _MEMORY_STORE_COMBOS = (
     frozenset({"kv", "get"}),
     frozenset({"kv", "read"}),
+)
+# Write-side counterpart of _MEMORY_STORE_COMBOS: key-value stores whose name carries no memory
+# token at all, so the memory+verb rule cannot reach them. `kv_set` was covered only because it is
+# spelled out in _MEMORY_WRITE_TOOLS; its siblings (`kv_put`, `kv_upsert`, `kv_update`, ...) were
+# not, and landed on READ/NETWORK. Matched as token subsets so a namespace prefix comes along for
+# free (`redis.kv_put`). The `kv` token is required: a bare write verb must not land here.
+_MEMORY_STORE_WRITE_COMBOS = tuple(
+    frozenset({"kv", verb})
+    for verb in ("set", "put", "write", "update", "upsert", "insert", "add", "store", "save")
 )
 
 _FILE_WRITE_STRONG = frozenset(
@@ -1059,7 +1104,11 @@ class EffectBoundary:
             return EffectClass.SECRET_READ, True
 
         # Memory writes (checked before file writes: "write_memory" is a memory write).
-        if (tset & _MEMORY_TOKENS) and (tset & _MEMORY_WRITE_VERBS):
+        if (
+            ((tset & _MEMORY_TOKENS) and (tset & _MEMORY_WRITE_VERBS))
+            or (tset & _MEMORY_WRITE_SOLO)
+            or any(combo <= tset for combo in _MEMORY_STORE_WRITE_COMBOS)
+        ):
             return EffectClass.MEMORY_WRITE, True
 
         # File writes.
