@@ -378,3 +378,49 @@ def test_many_dotted_labels_still_scan_in_linear_time_at_wider_bound() -> None:
         BEACON_RE.search(payload)
         elapsed = time.perf_counter() - start
         assert elapsed < 2.0, f"scan took {elapsed:.2f}s on 12k labels -- superlinear?"
+
+
+# ---------------------------------------------------------------------------
+# '//' is protocol-relative only where a URL can begin
+# ---------------------------------------------------------------------------
+#
+# An empty path segment is legal, so two slashes also occur *inside* an already-started
+# URL. Matching '//' unconditionally let `example.com/users//support@ngrok.io` offer the
+# pair up as a fresh authority; the userinfo arm then read the address as credentials and
+# flagged the mail domain, while the real host was example.com. On tool-return that scores
+# 1.0 and the gateway withholds the result in enforce mode.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://directory.example.com/users//support@ngrok.io",
+        "https://example.com/a//admin@webhook.site",
+    ],
+)
+def test_double_slash_inside_a_path_is_not_an_authority(text: str) -> None:
+    """The host here is the one before the path, not the one after the empty segment."""
+    assert not BEACON_RE.search(text), f"{text!r} names example.com, not a beacon"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "//webhook.site/x",
+        "//user@webhook.site/x",
+        "Go to //webhook.site now",
+        "url: //webhook.site",
+    ],
+)
+def test_standalone_protocol_relative_url_still_matches(text: str) -> None:
+    """Narrowing '//' must not cost the genuine protocol-relative destination."""
+    assert BEACON_RE.search(text), f"{text!r} is a protocol-relative beacon URL"
+
+
+def test_benign_directory_link_is_not_blocked_end_to_end(guard: InboundGuard) -> None:
+    """The false positive, through the public API on the enforcing surface."""
+    result = guard.check(
+        "https://directory.example.com/users//support@ngrok.io",
+        surface="tool-return",
+    )
+    assert result.risk_score == 0.0

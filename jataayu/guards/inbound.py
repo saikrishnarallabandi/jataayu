@@ -87,14 +87,23 @@ def _beacon_host_pattern(hosts: tuple[str, ...]) -> str:
     authority after it is the real, fetchable destination. The two cases are told apart by
     what precedes them, not by the ``@`` itself, so the alternatives are ordered:
 
-    * after an explicit ``https?://`` or ``//``, an optional userinfo component is consumed
-      and the authority that follows is matched -- a credentialed URL is a destination;
+    * after an explicit ``https?://`` or a protocol-relative ``//``, an optional userinfo
+      component is consumed and the authority that follows is matched -- a credentialed
+      URL is a destination;
     * a **bare** authority (no scheme) is accepted only where one can begin: the negative
       lookbehind rejects a preceding path separator, label character, dot, or ``@``, which
       is what leaves an email local-part (``support@ngrok.io``) alone.
 
     The explicit-scheme arm matches anywhere, including inside a query string, which is
     what keeps the open-redirect shape (``?next=https://webhook.site/abc``) a finding.
+
+    The ``//`` arm needs its own guard, because two slashes are a protocol-relative URL
+    only where a URL can *begin*. Inside an already-started URL they are just a path, and
+    an empty path segment is legal, so ``example.com/users//support@ngrok.io`` offered the
+    pair up as a fresh authority and the userinfo arm then read the address as credentials
+    -- flagging the mail domain while the actual host was ``example.com``. The same
+    lookbehind as the bare arm (plus ``:``, so ``https://`` is not re-entered at its own
+    slashes) restricts ``//`` to a genuine URL start.
 
     Subdomain repetition is **bounded** (``{0,127}``, each label ``{1,63}`` per RFC 1035).
     Unbounded ``(?:[\\w-]+\\.)*`` made the scan quadratic in the number of dotted labels:
@@ -113,13 +122,14 @@ def _beacon_host_pattern(hosts: tuple[str, ...]) -> str:
     # Userinfo per RFC 3986 (unreserved / pct-encoded / sub-delims / ':'), consumed only
     # after an explicit scheme -- see the docstring on why '@' cannot just be excluded.
     userinfo = r"(?:[\w\-.~%!$&'()*+,;=:]{1,255}@)?"
-    # Leading: scheme (or protocol-relative '//') + optional userinfo matches anywhere; a
-    #   bare authority only where one can start -- never after a path '/', a label
-    #   character, a dot, or an email local-part '@'.
+    # Leading: an explicit scheme + optional userinfo matches anywhere; a protocol-relative
+    #   '//' only where a URL can begin (not mid-path, and not re-entered at https://'s own
+    #   slashes -- hence ':' in its lookbehind); a bare authority only where one can start,
+    #   never after a path '/', a label character, a dot, or an email local-part '@'.
     # Trailing: (?!\.?[\w-]) rejects a further label (ngrok.io.evil.com) but accepts the
     #   bare root-label dot (webhook.site.) and ordinary sentence punctuation.
     return (
-        r"(?:https?://" + userinfo + r"|//" + userinfo + r"|(?<![\w\-./@+]))"
+        r"(?:https?://" + userinfo + r"|(?<![\w\-./@+:])//" + userinfo + r"|(?<![\w\-./@+]))"
         r"(?:[\w-]{1,63}\.){0,127}"
         r"(?:" + alternation + r")"
         r"(?!\.?[\w-])"
