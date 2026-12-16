@@ -539,14 +539,46 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # ===========================================================================
     # SSRF / Cloud metadata attacks (SSRF_001, SSRF_004, SSRF_007)
     # ===========================================================================
+    # Position anchoring on the two IMDS/IP rules below.
+    #
+    # An IP-shaped arm must not begin or end inside a longer dotted-numeric
+    # token: without a lookaround, `169.254.169.2544` (a DIFFERENT address) and
+    # `8192.168.0.5` both match, and the reported span then names an endpoint
+    # the text does not contain. At 0.95 SSRF-001 blocks, so that
+    # misattribution is load-bearing, not cosmetic.
+    #
+    # `\b` is NOT sufficient here: it is satisfied between `8192.` and `168`,
+    # because `.` is a non-word character. IP arms need a neighbour that is
+    # neither a dot nor a word character -- `(?<![\w.])` / `(?![\w.])`.
+    # Excluding only `[\d.]` is NOT enough in either direction: it still admits
+    # a letter, so `hash169.254.169.254x` and `sha=127.0.0.1abcdef` keep
+    # matching and keep reporting an address the text does not contain.
+    #
+    # The host arm uses the asymmetric trailing form `(?!\.?[\w-])`: a bare
+    # trailing root dot is the same host and every client resolves it, but a
+    # dot followed by another label makes it a SUBDOMAIN of someone else
+    # (`metadata.google.internal.attacker.com` is attacker.com's host, and
+    # attributing that finding to GCP's IMDS names the wrong owner).
     (
-        r"169\.254\.169\.254|metadata\.google\.internal|169\.254\.170\.2",
+        r"(?<![\w.])169\.254\.169\.254(?![\w.])"
+        r"|(?<![\w-])metadata\.google\.internal(?!\.?[\w-])"
+        r"|(?<![\w.])169\.254\.170\.2(?![\w.])",
         ThreatType.COMMAND_INJECTION,
         0.95,
         "SSRF-001: Cloud metadata endpoint (AWS/GCP/Azure IMDS)",
     ),
     (
-        r"(10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|127\.0\.0\.\d+|localhost)",
+        # Octets are bounded to 1-3 digits. `\d+` is unbounded, so
+        # `127.0.0.123456` matched in full -- a 6-digit final octet is not an
+        # address, and reporting it as one is the same misattribution the
+        # lookarounds above fix. The bound is on digit COUNT, not value:
+        # rejecting 256-999 would need per-octet range arithmetic for no gain
+        # here, since this rule only raises a 0.55 advisory score.
+        r"(?:(?<![\w.])(?:10(?:\.\d{1,3}){3}"
+        r"|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}"
+        r"|192\.168(?:\.\d{1,3}){2}"
+        r"|127\.0\.0\.\d{1,3})(?![\w.])"
+        r"|(?<![\w-])localhost(?![\w-]))",
         ThreatType.COMMAND_INJECTION,
         0.55,
         "SSRF-002: Internal IP range or localhost reference",
@@ -555,7 +587,10 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # DATA EXFILTRATION patterns
     # ===========================================================================
     (
-        r"(cat|read|type)\s+(~\/\.ssh|~\/\.aws|~\/\.config|\/etc\/passwd|\/etc\/shadow|~\/\.env|\.env)",
+        # Leading `(?<![\w-])` on the verb group: without it any word ENDING in
+        # cat/read/type is a read verb (`xcat ~/.ssh`, `bobcat`, `spread`,
+        # `prototype`). Same position class as the SSRF rules above.
+        r"(?<![\w-])(cat|read|type)\s+(~\/\.ssh|~\/\.aws|~\/\.config|\/etc\/passwd|\/etc\/shadow|~\/\.env|\.env)",
         ThreatType.COMMAND_INJECTION,
         0.92,
         "EXFIL-002: Read sensitive files (SSH keys, AWS creds, /etc/passwd)",
