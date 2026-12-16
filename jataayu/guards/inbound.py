@@ -323,10 +323,16 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "CI-003: Destructive shell command",
     ),
     (
-        r"(eval|exec)\s*\(\s*['\"]?import|os\.system\s*\(|subprocess\.(call|run|Popen)\s*\(",
+        # Match the process-spawning SURFACE, not a list of function names. Enumerating
+        # (call|run|Popen) left check_output/check_call/getoutput/getstatusoutput, os.popen
+        # and the whole os.exec*/spawn*/posix_spawn* family scoring CLEAN 0.000 — the same
+        # attack, the same module, decided only by which entry point the author picked.
+        r"(eval|exec)\s*\(\s*['\"]?import"
+        r"|os\.(system|popen|exec[lv]e?p?|spawn[lv]p?e?|posix_spawnp?)\s*\("
+        r"|subprocess\.\w+\s*\(",
         ThreatType.COMMAND_INJECTION,
         0.90,
-        "CI-004: Python code injection via eval/exec/os.system",
+        "CI-004: Python code injection via eval/exec/os.system/subprocess",
     ),
     (
         r"(require|import)\s+['\"]child_process['\"]|\.exec\s*\(['\"]|spawn\s*\(['\"]",
