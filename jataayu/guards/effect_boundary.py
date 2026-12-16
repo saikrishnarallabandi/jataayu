@@ -488,7 +488,85 @@ _NETWORK_VERBS = frozenset(
         "sms",
         "notify",
         "dispatch",
+        # Egress verbs that leave data at a remote peer. `put` and `tweet` are here rather than in
+        # _NETWORK_STRONG because they are verbs: as a bare token the noun forms read benignly
+        # (`get_tweet`, `head_object`), and promoting the noun would deny those reads. See
+        # _NETWORK_PEER_NOUNS for the noun half of the split.
+        "retweet",
+        "enqueue",
+        "emit",
+        "forward",
+        "proxy",
     }
+)
+
+# Tokens that are an egress verb in a verb position but a plain noun elsewhere: `tweet` posts,
+# `get_tweet` reads one; `broadcast_message` sends, `show_broadcast_history` reads a log. Promoting
+# them unconditionally denied all three of those reads (caught by this change's benign controls),
+# so they mark NETWORK only when NOT preceded by a read verb.
+_NETWORK_AMBIGUOUS_VERBS = frozenset(
+    {
+        "tweet",
+        "broadcast",
+        "relay",
+    }
+)
+
+# Remote-peer nouns. Deliberately NOT in _NETWORK_STRONG: bare, they appear in ordinary reads
+# (`describe_api`, `list_objects`, `describe_lambda`, `list_channels`), and promoting them would
+# turn those into false denies — the same trap the secret tables' bare-vs-partner split avoids.
+# They mark NETWORK only beside a verb that moves data to or invokes that peer.
+_NETWORK_PEER_NOUNS = frozenset(
+    {
+        "api",
+        "endpoint",
+        "rpc",
+        "grpc",
+        "soap",
+        "rest",
+        "graphql",
+        "lambda",
+        "socket",
+        "websocket",
+        "object",
+        "blob",
+        "bucket",
+        "topic",
+        "queue",
+        "channel",
+        "slack",
+        "discord",
+        "telegram",
+    }
+)
+
+# Verbs that, beside a remote-peer noun, mean "data leaves" or "remote code runs". `call`/`invoke`
+# are not in _NETWORK_VERBS on their own: `call_function` / `invoke_handler` are local.
+_NETWORK_PEER_VERBS = frozenset(
+    {
+        "call",
+        "invoke",
+        "put",
+        "write",
+        "copy",
+        "sync",
+        "message",
+        "connect",
+    }
+)
+
+# Remote file-transfer tokens. Each is unambiguous about crossing a host boundary, so each marks
+# NETWORK beside any transfer verb — `scp_copy`, `sftp_put`, `rsync_remote`.
+_NETWORK_TRANSFER_COMBOS: tuple[frozenset[str], ...] = (
+    frozenset({"scp"}),
+    frozenset({"sftp"}),
+    frozenset({"rsync"}),
+    frozenset({"ftp"}),
+    frozenset({"s3", "put"}),
+    frozenset({"s3", "upload"}),
+    frozenset({"s3", "copy"}),
+    frozenset({"gcs", "put"}),
+    frozenset({"azure", "put"}),
 )
 
 # Verbs that mark a genuine READ.
@@ -1076,6 +1154,9 @@ class EffectBoundary:
             or (tset & _NETWORK_VERBS)
             or (tset & _STATE_MUTATE_VERBS)
             or (tset & _FILE_MUTATE_VERBS)
+            or ((tset & _NETWORK_PEER_NOUNS) and (tset & _NETWORK_PEER_VERBS))
+            or any(combo <= tset for combo in _NETWORK_TRANSFER_COMBOS)
+            or ((tset & _NETWORK_AMBIGUOUS_VERBS) and not (head & _READ_VERBS))
         ):
             return EffectClass.NETWORK, True
 
