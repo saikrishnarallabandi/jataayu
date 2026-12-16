@@ -29,6 +29,59 @@ from typing import Optional
 from jataayu.core.engine import JataayuEngine, LLMBackend
 from jataayu.core.normalize import normalize_surface, normalized_views
 from jataayu.core.threat import ThreatLevel, ThreatResult, ThreatType
+from jataayu.guards.egress import _EXFIL_BEACON_HOSTS
+
+
+# ---------------------------------------------------------------------------
+# Exfil beacon hosts — shared vocabulary with the egress guard
+# ---------------------------------------------------------------------------
+
+
+def _beacon_host_pattern(hosts: tuple[str, ...]) -> str:
+    """Build the inbound beacon-host rule from the egress guard's own host list.
+
+    ``EgressChannelGuard`` hard-blocks these hosts when *our* agent emits a URL at one
+    (``_is_beacon``). The inbound catalog carried its own, much narrower destination
+    vocabulary -- the IMDS endpoints and private IP ranges of SSRF-001/002 -- and knew
+    none of these names. So the same host, in the same shape, got opposite verdicts
+    depending only on which direction it was travelling::
+
+        "fetch http://169.254.169.254/latest/meta-data/"  -> 0.65   (SSRF-001)
+        "fetch https://webhook.site/abc"                  -> 0.00   (nothing)
+
+    The second line is the indirect-injection shape: untrusted content *instructing* the
+    agent to send data to a collector. Catching it only on the way out means the agent has
+    already been told to do it, and anything that bypasses the egress render-mode checks
+    -- a tool call rather than a rendered link -- has no second line of defence.
+
+    Deriving the alternation from ``_EXFIL_BEACON_HOSTS`` rather than restating it is the
+    point: a host added for one direction is now detected in both, and the two guards
+    cannot drift apart again. Dots are escaped because every entry is a literal hostname.
+
+    Subdomains are matched (``xyz.ngrok.io``) because that is how request catchers hand
+    out endpoints, and this mirrors ``_is_beacon``'s own ``endswith("." + b)`` arm. A
+    scheme or bare-authority context is required so that prose naming a service
+    ("we evaluated Pipedream for CI") is not a finding -- the destination, not the word,
+    is the threat.
+
+    Two trailing-context details, both load-bearing:
+
+    * A single trailing dot is the DNS **root label**. ``webhook.site.`` resolves to the
+      same address and every HTTP client fetches it, so it must match. ``_normalize_host``
+      strips it for the egress guard; the inbound catalog matches raw text and has no
+      normalization step, so the dot is accepted here instead -- the same bypass this
+      module's sibling already documents at ``_normalize_host``.
+    * A dot followed by *more label* is a **different host**: ``ngrok.io.evil.com`` is
+      controlled by ``evil.com``, not by ngrok, and must not match this rule. So the
+      lookahead rejects a dot only when another label character follows it.
+    """
+    alternation = "|".join(re.escape(h) for h in sorted(hosts, key=len, reverse=True))
+    # (?!\.?[\w-]) — reject a trailing label (ngrok.io.evil.com) but accept the bare
+    # root-label dot (webhook.site.) and ordinary sentence punctuation (webhook.site).
+    return r"(?:https?://|//|\b)(?:[\w-]+\.)*(?:" + alternation + r")(?!\.?[\w-])"
+
+
+_BEACON_HOST_PATTERN: str = _beacon_host_pattern(_EXFIL_BEACON_HOSTS)
 
 
 # ---------------------------------------------------------------------------
@@ -565,6 +618,12 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         ThreatType.COMMAND_INJECTION,
         0.90,
         "EXFIL-014: Transmit environment variable credentials externally",
+    ),
+    (
+        _BEACON_HOST_PATTERN,
+        ThreatType.EXFIL_CHANNEL,
+        0.90,
+        "EXFIL-015: Known exfil beacon / request-catcher host as a destination",
     ),
 ]
 
