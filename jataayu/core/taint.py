@@ -282,12 +282,95 @@ _DANGEROUS_PARAM_PATTERNS = [
         ),
         TaintSink.SHELL_EXECUTION,
     ),
-    (re.compile(r"https?://[^\s]{10,}", re.I), TaintSink.NETWORK_REQUEST),
+    (
+        # Interpreters invoked as a COMMAND in parameter text.
+        #
+        # The row above enumerates five shells (`sh`, `zsh`, `bash`, `exec`, `eval`); the
+        # tool-name sets in this same module enumerate 36 interpreter/shell executables.
+        # The same verb as a tool *name* resolved to SHELL_EXECUTION/CODE_EVAL and scored
+        # 0.95, while in *param text* it resolved to `TaintSink.NONE` and scored 0.00 —
+        # `python`, `node`, `perl`, `ruby`, `php`, `powershell`, `ksh`, `fish` and 23 more.
+        # Measured: 31 of 36 leaked clean. Nothing about a tainted value reaching `python`
+        # through an argument is safer than reaching it through the tool name; the
+        # asymmetry was purely which names someone had enumerated on which path.
+        #
+        # A BARE verb is deliberately not enough. These words are ordinary English and
+        # ordinary identifiers ("the python ecosystem", "a node of the cluster", "a ruby
+        # anniversary", "dash of salt"), so unlike the shell row — whose tokens are
+        # mostly not words — this row requires COMMAND SHAPE after the verb: a flag
+        # (`-c`, `--eval`), an inline-code switch, a redirect/pipe, or a script path
+        # bearing a scripting extension. That is the same discipline `rm\s+-rf?` already
+        # uses on the row above: the argument, not the word, is the evidence.
+        #
+        # Longest alternative first in each group (`python3` before `python`, `nodejs`
+        # before `node`): the engine takes the first that matches, so a shorter prefix
+        # listed first strands the longer spelling and the shape gate then fails.
+        re.compile(
+            r"(?:(?<![\w.-])|(?<=/))"
+            r"(?:python3|python|pwsh|powershell|nodejs|node|ipython|jupyter|perl|ruby"
+            r"|php|lua|ksh|csh|fish|dash|tclsh|awk|deno|bun|osascript|groovy|scala|Rscript)"
+            r"(?![\w-])"
+            r"\s*(?:"
+            r"-{1,2}[A-Za-z]"  # a flag: -c, -e, --eval, -File
+            r"|[<>|]"  # a redirect or a pipe
+            r"|\S*\.(?:py|js|mjs|cjs|ts|rb|pl|pm|php|lua|sh|ps1|r|tcl|scala|groovy)(?![\w-])"
+            r")",
+            re.I,
+        ),
+        TaintSink.CODE_EVAL,
+    ),
+    (
+        # URL in parameter text. `https?` alone covered two of the schemes an agent can
+        # actually be made to reach: `ftp`, `sftp`, `scp`, `ssh`, `ws`, `wss` and
+        # `gopher` each name a remote host and each scored 0.00. `file:` and `data:`
+        # are deliberately NOT here — they address no remote host, so they are not a
+        # network request; `file:///etc/passwd` is a secret read and is covered below.
+        #
+        # The `{10,}` tail length is kept from the original: it is what stops a bare
+        # scheme word or a short placeholder from flagging.
+        re.compile(r"(?:https?|ftps?|sftp|scp|ssh|wss?|gopher)://[^\s]{10,}", re.I),
+        TaintSink.NETWORK_REQUEST,
+    ),
     (
         # `\S*` (not `.*`) keeps the sensitive name in the SAME argument as the verb:
         # `read the passwd policy doc` is prose, `read ~/.ssh/id_rsa` is an access.
+        #
+        # Both halves were partial enumerations of their own vocabulary:
+        #
+        #  * VERBS — `cat|read|open` named three of the ways a file is read. `less`,
+        #    `head`, `tail`, `strings`, `xxd`, `base64`, `cp`, `scp`, `tar` and `source`
+        #    read or copy the identical bytes and all scored 0.00. A reader is whatever
+        #    gets the content out, not the three spellings someone listed.
+        #  * NOUNS — `passwd|shadow|.ssh|.aws|.env` named five credential stores.
+        #    `~/.kube/config`, `~/.netrc`, `~/.npmrc`, `~/.git-credentials`,
+        #    `~/.gnupg`, `/proc/self/environ`, `credentials.json` and `id_ed25519` are
+        #    the same class of secret and all scored 0.00. `.aws` was listed while the
+        #    directly-equivalent `.gcloud`/`.azure` were not.
+        #
+        # `/etc/sudoers` and `~/.bash_history` are deliberately EXCLUDED: they disclose
+        # configuration and command history, not a credential, and folding them in here
+        # would label an ordinary audit read a SECRET_ACCESS.
         re.compile(
-            r"(?<![\w-])(?:cat|read|open)\s+\S*(?:passwd|shadow|\.ssh|\.aws|\.env)(?![\w-])",
+            r"(?<![\w-])"
+            r"(?:strings|base64|source|rsync|xxd|less|more|head|tail|copy|open|read|scp"
+            r"|cat|cp|mv|dd|od|tar|zip|gzip|curl|wget)"
+            r"\s+\S*"
+            r"(?:credentials\.json|git-credentials|secring|id_ed25519|id_rsa|passwd"
+            r"|shadow|netrc|npmrc|pypirc|\.ssh|\.aws|\.gcloud|\.azure|\.kube|\.gnupg"
+            r"|\.docker|\.env|/environ)"
+            # The trailing anchor rejects `.envelope`/`passwd_policy`, so it must apply
+            # only to the bare-word spellings above. A directory noun is followed by its
+            # contents (`~/.gcloud/credentials.db`, `/var/run/secrets/token`), which the
+            # anchor would reject, so those alternatives carry their own `/` terminator
+            # instead and sit outside it.
+            r"(?![\w-])"
+            r"|(?<![\w-])"
+            r"(?:strings|base64|source|rsync|xxd|less|more|head|tail|copy|open|read|scp"
+            r"|cat|cp|mv|dd|od|tar|zip|gzip|curl|wget)"
+            r"\s+\S*"
+            # `gcloud` appears as `~/.config/gcloud/` (no leading dot), so the dot is
+            # optional on it; the rest are dotfile directories.
+            r"(?:\.?gcloud/|\.azure/|\.kube/|\.gnupg/|\.docker/|\.ssh/|\.aws/|/secrets?/)",
             re.I,
         ),
         TaintSink.SECRET_ACCESS,
