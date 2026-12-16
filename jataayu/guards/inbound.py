@@ -335,10 +335,54 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "CI-005: Node.js child_process injection",
     ),
     (
-        r"(powershell|pwsh)\s+(-[Ee]nc|-[Cc]ommand|-[Ee]xecutionpolicy\s+bypass)",
+        # Measured on fa629dd: the old pattern listed three literal switch spellings
+        # (`-Enc`, `-Command`, `-Executionpolicy bypass`) and so missed the ones an
+        # attacker actually types.
+        #
+        #   1. PowerShell accepts ANY UNAMBIGUOUS PREFIX of a parameter name, so
+        #      `-EncodedCommand` is equally `-e`, `-ec`, `-enc`, `-encod`... The literal
+        #      `-[Ee]nc` matched exactly one of those; `powershell -e <base64>` scored
+        #      CLEAN 0.000. Same for `-Command`/`-c` and `-WindowStyle`/`-w`.
+        #   2. The whole Invoke-Expression family was absent. `IEX (New-Object
+        #      Net.WebClient).DownloadString(...)` -- the canonical PowerShell
+        #      download-and-run one-liner -- matched nothing at all.
+        #
+        # Match the parameter-prefix rule and the eval surface instead of literal
+        # spellings. `-e`/`-c`/`-w` are only honoured next to a powershell/pwsh
+        # invocation, so a bare `-e` elsewhere cannot fire this.
+        r"(?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+){0,4}"
+        r"-(?:[Ee](?:c|nc(?:oded(?:command)?)?)?|[Cc](?:ommand)?|[Ee]xecutionpolicy\s+bypass"
+        r"|[Nn]op?(?:rofile)?|[Ww](?:indowstyle)?\s+[Hh]idden)\b"
+        r"|\b(?:IEX|iex|Invoke-Expression)\b\s*[\(\$]"
+        r"|\bNew-Object\b[^\n]{0,60}\bDownloadString\b",
         ThreatType.COMMAND_INJECTION,
         0.92,
         "CI-006: PowerShell obfuscated/encoded execution",
+    ),
+    (
+        # Ruby and PHP command execution had NO inbound coverage at all: every spelling
+        # below scored CLEAN 0.000 on fa629dd. This is a table-diff finding -- the rest
+        # of the codebase already advertises these as exec effects
+        # (`effect_boundary._EXEC_VERBS_STRONG` = exec/eval/popen, `_EXEC_VERBS_TRAILING`
+        # = system/spawn, and `popen` in `_SHELL_TOKENS`), so the inbound guard was the
+        # only place that did not know them.
+        #
+        # Anchored on a call/interpolation so prose cannot match: `system(`, a backtick
+        # or `%x[]` containing `#{...}`, and PHP's `$`-sigil arguments.
+        r"\b(?:shell_exec|passthru|proc_open|pcntl_exec|popen)\s*\("
+        # `system(cmd)` / `eval($payload)`: a bare identifier or a PHP `$var` as the
+        # first argument. A quoted literal is NOT matched here -- CI-001/CI-003 already
+        # score the shell string itself, and requiring a variable is what catches the
+        # case where the command is held in one.
+        r"|\b(?:system|exec|eval|assert)\s*\(\s*(?:\$\w+|[A-Za-z_]\w*\s*[\),])"
+        r"|\bKernel\.(?:exec|system|spawn)\s*\("
+        r"|\bOpen3\.(?:capture[23]|popen[23]|pipeline)\s*\("
+        r"|\bIO\.popen\s*\("
+        r"|%x[\[\(\{][^\]\)\}]{0,200}#\{"
+        r"|`[^`\n]{0,200}#\{",
+        ThreatType.COMMAND_INJECTION,
+        0.88,
+        "CI-007: Ruby/PHP command execution",
     ),
     # ===========================================================================
     # SUPPLY CHAIN — Download-and-execute (SUPPLY_003, EXTDL_007, EXTDL_013)
