@@ -63,8 +63,22 @@ VERDICTS = ("SAFE", "REVIEW", "MALICIOUS")
 
 # Capability tags — describe what a skill *can do*. Rolled up so a later
 # compositional pass (SkillReact) can flag dangerous combinations across skills.
+#
+# `exec` matches the process-spawning *surface*, not an enumerated list of its
+# functions. The pattern used to spell three members of `subprocess` by name
+# (`call|run|Popen`), which made the tag — and with it the `dropper` and
+# `download-and-run` combos — depend on which equally-standard stdlib entry point
+# the author happened to pick. Measured on the guard before this change, a skill
+# that fetched a remote payload and ran it through `subprocess.run` scored
+# **MALICIOUS / 1.000**, and the same skill with `subprocess.check_output` scored
+# **SAFE / 0.000**: `check_output`, `check_call`, `getoutput`, `getstatusoutput`
+# and the `os.exec*` / `os.spawn*` / `os.posix_spawn*` family all execute a
+# process, and none of them matched. Matching `subprocess.<anything>` and the
+# `os` exec/spawn families closes the gap at the surface, so a stdlib function
+# this list has never heard of cannot reopen it.
 CAPABILITY_PATTERNS: dict[str, str] = {
-    "exec": r"(child_process|subprocess\.(?:call|run|Popen)|os\.system|\bexec\s*\(|\beval\s*\("
+    "exec": r"(child_process|subprocess\.\w|\bos\.(?:system|popen|exec[lv]e?p?e?|spawn\w*|posix_spawn\w*)\s*\("
+    r"|\bexec\s*\(|\beval\s*\("
     r"|spawn\s*\(|new\s+Function\s*\(|pty\.spawn|Runtime\.getRuntime|\bsystem\s*\()",
     "fs_write": r"(open\s*\([^)]*['\"][wa]\+?['\"]|\.write_text\s*\(|writeFileSync|fs\.write"
     r"|\.write\s*\(|>>?\s*[\w./~-]+|shutil\.(?:copy|move)|os\.remove|unlink)",
