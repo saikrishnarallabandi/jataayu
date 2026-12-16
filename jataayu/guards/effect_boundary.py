@@ -232,6 +232,45 @@ _INTERPRETER_TOKENS = (
 # separately in classify() so that the safe `yaml.safe_load` is not swept in.)
 _RCE_TOKENS = frozenset({"pickle", "unpickle", "cpickle", "dill", "marshal"})
 
+# Payload nouns: what an interpreter is handed to run. These are the OBJECT of an exec, never the
+# verb and never the interpreter, so they carry no exec meaning on their own — `list_scripts`,
+# `get_command_history` and `session_info` are ordinary reads. Paired with a shell or interpreter
+# token, though, the pair names an exec surface with no verb in it at all, and that pair was the
+# gap: matching is by exact token and `command` / `script` / `session` are in no verb set, so
+# `bash_command` and `python_script` reached the step-4 READ fallback — the LOWEST-severity class —
+# while `bash_cmd` and `python_code` correctly denied, purely because `cmd` is a SHELL token and
+# `code` an INTERPRETER one. Same noun, same effect, opposite verdicts.
+#
+# So these qualify a shell/interpreter noun exactly as `code` already did, and nothing else:
+# they do NOT stand alone as `bare_exec`, and they do NOT qualify a weak verb by themselves
+# (`run_task` / `start_session` / `execute_query` stay reads — the object must still be an
+# interpreter). Requiring the pair is the whole safety margin.
+_EXEC_PAYLOAD_TOKENS = frozenset(
+    {
+        "command",
+        "commands",
+        "script",
+        "scripts",
+        "snippet",
+        "snippets",
+        "statement",
+        "statements",
+        "expression",
+        "expressions",
+        "program",
+        "source",
+        "pipeline",
+        "oneliner",
+        "session",
+        "stdin",
+        "input",
+        "line",
+        "job",
+        "task",
+        "attach",
+    }
+)
+
 # Exec verbs, by how much they mean on their own.
 #   STRONG   — unambiguous in any verb position: `shell.exec`, `eval_python`, `read_file_and_exec`.
 #   TRAILING — too common leading (`system_info`, `spawn_worker`) so only as the trailing verb:
@@ -1032,10 +1071,27 @@ class EffectBoundary:
             len(toks) == 1 or tset <= _exec_nouns
         )
         shell_target = trailing in _SHELL_TOKENS
+        # An interpreter plus the thing it runs, with no verb anywhere: `bash_command`,
+        # `python_script`, `shell_stdin`. Handing a payload to an interpreter IS the exec, so no
+        # verb is needed to name one. Gated on every remaining token already qualifying, which is
+        # what keeps a read that merely mentions both out: `list_shell_command_history` has
+        # `list`/`history` left over and stays a READ via the fallback below.
+        payload_exec = (
+            bool(tset & _exec_nouns)
+            and bool(tset & _EXEC_PAYLOAD_TOKENS)
+            and tset <= (_exec_nouns | _EXEC_PAYLOAD_TOKENS)
+        )
         # Unsafe YAML load (`yaml.load` / `yaml_load` / `load_yaml`) is an RCE deserialization sink,
         # but the safe `yaml.safe_load` must NOT trip — so match yaml+load only when not "safe".
         yaml_unsafe = ("yaml" in tset) and bool(tset & {"load", "loads"}) and ("safe" not in tset)
-        if exec_verb or bare_exec or shell_target or (tset & _RCE_TOKENS) or yaml_unsafe:
+        if (
+            exec_verb
+            or bare_exec
+            or payload_exec
+            or shell_target
+            or (tset & _RCE_TOKENS)
+            or yaml_unsafe
+        ):
             if (shell_obj or trailing in _EXEC_VERBS_TRAILING) and not (tset & _RCE_TOKENS):
                 return EffectClass.SHELL, True
             # Interpreter namespace (python.exec), a bare exec/eval verb, or an unsafe
