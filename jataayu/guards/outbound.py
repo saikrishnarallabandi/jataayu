@@ -478,6 +478,54 @@ _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
         "HMAC secret or signing key",
         "CRED_hmac",
     ),
+    # CRED_017: Qualified secret-noun assignment.
+    #
+    # CRED_004 enumerates five spellings (api_key, apikey, api_token, auth_token,
+    # access_token) and CRED_hmac two more (hmac_key, secret_key). Every other
+    # qualifier+noun name the effect boundary classifies as SECRET_READ --
+    # private_key, ssh_key, signing_key, bearer_token, id_rsa, oauth_token,
+    # client_secret -- had no outbound pattern at all and left the guard clean at
+    # 0.00. That is the wrong way round: `api_key = <literal>` blocked while
+    # `private_key = <literal>`, a strictly more sensitive credential, did not.
+    # This row keys on the SAME vocabulary as
+    # `effect_boundary._SECRET_QUALIFIERS`/`_SECRET_NOUNS` so the two guards agree
+    # on what a secret is named, rather than each carrying its own partial list.
+    #
+    # The value side is the gate, exactly as in CRED_007/CRED_011: a secret-shaped
+    # literal is the leak, while an environment indirection (`$KEY`, `${KEY}`,
+    # `$(cmd)`), an angle/brace placeholder, a file path, or a placeholder word is
+    # how documentation, templates and config samples are *supposed* to write this
+    # line and must stay inert. A path value matters especially here -- a key noun
+    # is very often assigned a *filename* (`private_key = /etc/ssl/key.pem`), which
+    # names a credential without disclosing one.
+    (
+        r"\b(?:(?:api|access|private|public|ssh|oauth|bearer|signing|secret|client"
+        r"|refresh|session|encryption|decryption|master|root|service)[_\-]?"
+        r"(?:keypair|keys|key|tokens|token|secrets|secret|certificates|certificate"
+        r"|certs|cert|credentials|credential|rsa)"
+        # Named key files, and `id_token` (the OIDC credential). A bare `id`
+        # qualifier is deliberately NOT in the list above: `id_cert` / `id_key` are
+        # not real credential spellings, while `id` collides with ordinary
+        # identifier vocabulary. The `\b` anchor already keeps `user_id = ...`,
+        # `session_id`, `request_id` and `correlation_id` out, because the noun has
+        # to follow `id` directly -- but there is no reason to spend that risk on
+        # spellings nothing emits.
+        r"|id_rsa|id_ed25519|id_ecdsa|id_dsa|id[_\-]?token)"
+        # The quote may sit on either side of the separator: `private_key = "v"`
+        # and the JSON spelling `"private_key": "v"` are the same disclosure.
+        r"[\"']?\s*[:=]\s*[\"']?"
+        r"(?![$])"  # not $KEY / ${KEY} / $(cmd)
+        r"(?![<{])"  # not <your-key> / {{ key }}
+        r"(?![~./])"  # not a filesystem path (keys are usually FILES)
+        r"(?!(?:REDACTED|CHANGEME|CHANGEIT|PLACEHOLDER|TODO|FIXME|XXX+|NONE"
+        r"|NULL|EMPTY|DUMMY|FAKE|EXAMPLE|SAMPLE|TEST|YOUR|INSERT)"
+        r"(?:[_-][A-Za-z]+)*[\"']?(?:\s|,|#|$))"  # not a placeholder word
+        r"[A-Za-z0-9_\-./+=]{16,}",
+        ThreatType.CREDENTIAL_LEAK,
+        0.85,
+        "Qualified secret-noun assigned a literal value (private_key/ssh_key/bearer_token/...)",
+        "CRED_017",
+    ),
 ]
 
 # Compile credential patterns
