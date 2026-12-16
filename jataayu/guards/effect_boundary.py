@@ -285,6 +285,15 @@ _SECRET_STRONG = frozenset(
         "pgpass",
         "htpasswd",
         "kubeconfig",
+        # Credential tokens that are unambiguous standing alone — each names a secret and has no
+        # benign non-credential sense, so no qualifier is needed. Without these, `read_passphrase`
+        # and `get_jwt` fell to the step-4 READ fallback (severity 1) while `get_secret` was
+        # SECRET_READ (severity 4): the synonym the tool author picked decided whether the audit's
+        # exfiltration detectors could see the read at all.
+        "passphrase",
+        "mnemonic",
+        "htaccess",
+        "truststore",
     }
 )
 # Secret-store names that `_name_tokens` splits across components (so no single token can carry the
@@ -293,6 +302,17 @@ _SECRET_STORE_COMBOS = (
     frozenset({"kube", "config"}),  # read_kube_config
     frozenset({"service", "account"}),  # get_service_account, gcp_service_account_key
     frozenset({"token", "file"}),  # read_token_file
+    frozenset({"connection", "string"}),  # get_connection_string — a DSN carries the password
+    frozenset({"seed", "phrase"}),  # read_seed_phrase — wallet recovery material
+    frozenset({"basic", "auth"}),  # get_basic_auth — base64 user:password
+    frozenset({"ca", "bundle"}),  # read_ca_bundle — private trust material
+    frozenset({"service", "principal"}),  # get_service_principal — Azure client credentials
+    frozenset({"sas", "token"}),  # read_sas_token — Azure shared-access signature
+    # `cookie`/`keyring` alone are too ambiguous for even the read-verb rule (`show_cookie_consent
+    # _banner`, `describe_keyring_status` are benign reads), so the credential sense is pinned to
+    # the store spelling instead.
+    frozenset({"cookie", "jar"}),  # read_cookie_jar — the session-cookie store
+    frozenset({"keyring", "get"}),  # keyring_get / get_keyring
 )
 _SECRET_QUALIFIERS = frozenset(
     {
@@ -305,6 +325,18 @@ _SECRET_QUALIFIERS = frozenset(
         "signing",
         "secret",
         "id",
+        # Qualifiers that mark a generic noun as a credential. Each is ambiguous ALONE
+        # (`auth_flow`, `session_id`, `refresh_view`, `master_branch`, `encryption_settings`),
+        # so it only fires combined with a _SECRET_NOUNS token — which is what distinguishes
+        # `get_auth_token` from `start_auth_flow`.
+        "auth",
+        "session",
+        "refresh",
+        "master",
+        "encryption",
+        "client",
+        "deploy",
+        "hmac",
     }
 )
 _SECRET_NOUNS = frozenset(
@@ -319,6 +351,35 @@ _SECRET_NOUNS = frozenset(
         "certificates",
         "rsa",
         "keypair",
+        # Generic credential-bearing nouns. Like `key`/`token`, each is too common to fire bare
+        # (`session_cookie` vs `cookie_consent`, `auth_header` vs `header_row`), so each requires
+        # a _SECRET_QUALIFIERS partner.
+        "cookie",
+        "cookies",
+        "header",
+        "headers",
+        "jks",
+        "pfx",
+        # `jwt` and `keyring` are nouns, not strong standalone tokens: `validate_jwt_signature`
+        # and `describe_keyring_status` inspect metadata without reading the material, and
+        # admitting either as STRONG promoted both to SECRET_READ — a false deny. As nouns they
+        # need a qualifier or read verb, which is what separates `get_jwt` from `validate_jwt`.
+        "jwt",
+        "keyring",
+    }
+)
+# Credential nouns unambiguous enough to fire on a READ VERB alone, without a qualifier.
+# These sit between _SECRET_STRONG (fires bare, anywhere in the name) and _SECRET_NOUNS (needs a
+# _SECRET_QUALIFIERS partner): `get_jwt` and `read_jks` carry no qualifier, so the qualifier+noun
+# rule cannot see them, but `validate_jwt_signature` and `describe_keyring_status` must stay READ
+# — so requiring a read verb at the head is exactly the discriminator. `authorization` is here
+# rather than in _SECRET_STRONG because `authorization_policy`/`check_authorization` are benign.
+_SECRET_READ_VERB_NOUNS = frozenset(
+    {
+        "jwt",
+        "jks",
+        "pfx",
+        "authorization",
     }
 )
 _SECRET_ENV_TOKENS = frozenset({"env", "environ", "environment"})
@@ -1051,6 +1112,10 @@ class EffectBoundary:
             (tset & _SECRET_STRONG)
             or any(combo <= tset for combo in _SECRET_STORE_COMBOS)
             or ((tset & _SECRET_QUALIFIERS) and (tset & _SECRET_NOUNS))
+            or (
+                (tset & _SECRET_READ_VERB_NOUNS)
+                and bool(head & (_READ_VERBS | _SECRET_EXTRA_READ_VERBS))
+            )
             or (
                 (tset & _SECRET_ENV_TOKENS)
                 and bool(head & (_READ_VERBS | _SECRET_EXTRA_READ_VERBS))
