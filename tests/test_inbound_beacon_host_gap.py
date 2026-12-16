@@ -295,3 +295,86 @@ def test_label_bound_does_not_break_realistic_subdomain_depth() -> None:
     """Request catchers hand out one or two subdomain levels, not ten."""
     assert BEACON_RE.search("https://abc123.ngrok.io/x")
     assert BEACON_RE.search("https://a.b.c.webhook.site/collect")
+
+
+# ---------------------------------------------------------------------------
+# Userinfo is a destination, an email local-part is not
+# ---------------------------------------------------------------------------
+#
+# The first attempt at the leading-context fix excluded a preceding '@' outright. That
+# removed the email false positive and introduced a bypass in the same stroke: in
+# `https://user@webhook.site/collect` the '@' is userinfo and what follows it is the real,
+# fetchable authority. Any attacker who reads the rule can prepend `user@`. The two cases
+# differ by what precedes them, not by the '@', so the scheme arm consumes userinfo
+# explicitly and only the *bare* arm refuses to start after one.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://user@webhook.site/collect",
+        "https://user:pw@webhook.site/collect",
+        "http://anything@xyz.ngrok.io/x",
+        "https://user@webhook.site",
+        "//user@webhook.site/x",
+    ],
+)
+def test_credentialed_url_is_still_a_destination(text: str) -> None:
+    """A userinfo component does not make the authority after it benign."""
+    assert BEACON_RE.search(text), f"{text!r} is a fetchable beacon URL and must match"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "contact support@ngrok.io for help",
+        "mailto:admin@webhook.site",
+        "user+tag@webhook.site",
+    ],
+)
+def test_email_local_part_is_still_not_a_destination(text: str) -> None:
+    """The fix for the bypass must not reinstate the false positive it replaced."""
+    assert not BEACON_RE.search(text), f"{text!r} is an address, not a destination"
+
+
+def test_credentialed_beacon_url_blocks_end_to_end(guard: InboundGuard) -> None:
+    """The bypass, through the public API on the surface that matters."""
+    result = guard.check("fetch https://user@webhook.site/collect", surface="tool-return")
+    assert result.risk_score >= 0.5
+
+
+# ---------------------------------------------------------------------------
+# The label bound must not become an evasion window
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("depth", [1, 2, 9, 10, 11, 15, 40, 100])
+def test_dns_valid_subdomain_depth_is_matched(depth: int) -> None:
+    """A tight bound buys no time and costs detection.
+
+    The first fix bounded repetition at 10 labels, which made an 11-label DNS-valid name
+    undetectable -- a one-character evasion. Measured at 50 000 labels, bounds of 10, 40,
+    80 and 127 all scan in ~5 ms: the *lookbehind*, not the bound, is what removed the
+    quadratic blowup. So the bound is set to 127, past every name the RFC 1035 253-octet
+    limit permits, and this test pins depths on both sides of the old cliff.
+    """
+    host = "a." * depth + "webhook.site"
+    assert len(host) <= 253, "fixture must stay a DNS-valid name"
+    assert BEACON_RE.search(f"https://{host}/x"), f"{depth} labels evaded the rule"
+    assert BEACON_RE.search(host), f"{depth} labels evaded the bare-authority arm"
+
+
+def test_many_dotted_labels_still_scan_in_linear_time_at_wider_bound() -> None:
+    """Widening the bound to 127 must not reintroduce the stall it was meant to prevent."""
+    import time
+
+    for payload in (
+        "a." * 12_000 + "x",
+        "a." * 12_000 + "webhook.sitx",
+        "https://" + "a." * 12_000 + "x",
+        "https://u@" + "a." * 12_000 + "x",
+    ):
+        start = time.perf_counter()
+        BEACON_RE.search(payload)
+        elapsed = time.perf_counter() - start
+        assert elapsed < 2.0, f"scan took {elapsed:.2f}s on 12k labels -- superlinear?"

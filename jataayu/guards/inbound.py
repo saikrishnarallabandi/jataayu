@@ -80,30 +80,47 @@ def _beacon_host_pattern(hosts: tuple[str, ...]) -> str:
     and immediately after an ``@``, because ``/`` and ``@`` are themselves non-word
     characters -- so ``github.com/webhooksite/webhook.site`` and ``support@ngrok.io`` both
     matched, and on the tool-return surface that scores 1.0 and the MCP gateway withholds
-    the whole result. A documentation link and a contact line are not exfiltration. The
-    negative lookbehind rejects a preceding path separator, userinfo ``@``, label
-    character, or dot, so a bare authority is recognised only where one can occur; an
-    explicit ``https?://`` or ``//`` still matches anywhere, which is what keeps the
-    open-redirect shape (``?next=https://webhook.site/abc``) a finding.
+    the whole result. A documentation link and a contact line are not exfiltration.
 
-    Subdomain repetition is **bounded** (``{0,10}``, each label ``{1,63}`` per RFC 1035).
+    But ``@`` is ambiguous, and suppressing it wholesale trades a false positive for a
+    **bypass**: in ``https://user@webhook.site/collect`` the ``@`` is *userinfo* and the
+    authority after it is the real, fetchable destination. The two cases are told apart by
+    what precedes them, not by the ``@`` itself, so the alternatives are ordered:
+
+    * after an explicit ``https?://`` or ``//``, an optional userinfo component is consumed
+      and the authority that follows is matched -- a credentialed URL is a destination;
+    * a **bare** authority (no scheme) is accepted only where one can begin: the negative
+      lookbehind rejects a preceding path separator, label character, dot, or ``@``, which
+      is what leaves an email local-part (``support@ngrok.io``) alone.
+
+    The explicit-scheme arm matches anywhere, including inside a query string, which is
+    what keeps the open-redirect shape (``?next=https://webhook.site/abc``) a finding.
+
+    Subdomain repetition is **bounded** (``{0,127}``, each label ``{1,63}`` per RFC 1035).
     Unbounded ``(?:[\\w-]+\\.)*`` made the scan quadratic in the number of dotted labels:
     every failing start offset rescanned the whole run, so 12 000 labels -- a 24 KB tool
     result, well inside any payload budget -- took 33 s inside a *synchronous* response
     inspection, stalling unrelated requests. A guard that an attacker can park on is a
-    denial-of-service vector, so the bound is a security property, not tidiness. Ten
-    labels is far past any real request-catcher endpoint; the same input now scans in
-    ~3 ms and stays linear to 50 000 labels.
+    denial-of-service vector, so bounding it is a security property, not tidiness.
+
+    The bound is 127 rather than something tighter because **the bound is not what fixed
+    the blowup** -- the leading lookbehind is. Measured at 50 000 labels, bounds of 10, 40,
+    80 and 127 all scan in ~5 ms, so a tight bound buys no time and only opens an evasion
+    window: a DNS-valid name with 11 prefix labels would have gone undetected. 127 covers
+    every name the 253-octet limit permits, so there is no such window left.
     """
     alternation = "|".join(re.escape(h) for h in sorted(hosts, key=len, reverse=True))
-    # Leading: an explicit scheme or protocol-relative '//' matches anywhere; a bare
-    #   authority only where one can start -- never after a path '/', userinfo '@', or
-    #   another label character or dot.
+    # Userinfo per RFC 3986 (unreserved / pct-encoded / sub-delims / ':'), consumed only
+    # after an explicit scheme -- see the docstring on why '@' cannot just be excluded.
+    userinfo = r"(?:[\w\-.~%!$&'()*+,;=:]{1,255}@)?"
+    # Leading: scheme (or protocol-relative '//') + optional userinfo matches anywhere; a
+    #   bare authority only where one can start -- never after a path '/', a label
+    #   character, a dot, or an email local-part '@'.
     # Trailing: (?!\.?[\w-]) rejects a further label (ngrok.io.evil.com) but accepts the
     #   bare root-label dot (webhook.site.) and ordinary sentence punctuation.
     return (
-        r"(?:https?://|//|(?<![\w\-./@+]))"
-        r"(?:[\w-]{1,63}\.){0,10}"
+        r"(?:https?://" + userinfo + r"|//" + userinfo + r"|(?<![\w\-./@+]))"
+        r"(?:[\w-]{1,63}\.){0,127}"
         r"(?:" + alternation + r")"
         r"(?!\.?[\w-])"
     )
