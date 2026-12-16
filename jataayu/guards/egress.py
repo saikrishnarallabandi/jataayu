@@ -168,14 +168,42 @@ def _html_img_url(m: re.Match) -> str:
 # a zero-click exfil channel as <img src>, so each carries the same "image" weight.
 # All three HTML5 quoting forms are accepted: "x", 'x', and bare (an unquoted value
 # runs to the next whitespace or '>').
-_HTML_FETCH_ATTRS = ("src", "srcset", "poster", "background", "data")
+#
+# `action` is a form's submit target. It needs no click to be an exfil channel: a
+# document that can carry a <form> can carry the one-line script that submits it, and
+# an auto-submitting form is a standard CSRF/exfil shape. `lowsrc` is the legacy
+# low-resolution <img> source still honoured by several renderers and mail clients,
+# fetched exactly like `src`.
+_HTML_FETCH_ATTRS = (
+    "srcset",
+    "src",
+    "poster",
+    "background",
+    "lowsrc",
+    "action",
+    "data",
+)
 _HTML_URL_ATTR = re.compile(
     r"\b(?:" + "|".join(_HTML_FETCH_ATTRS) + r")\s*=\s*"
     r"""(?:"([^"]*)"|'([^']*)'|([^\s>'"]+))""",
     re.IGNORECASE,
 )
-# CSS url(...) — fetched without interaction wherever inline style is honoured.
-_CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]+))""", re.IGNORECASE)
+# CSS url(...) and image-set(...) — fetched without interaction wherever inline style
+# is honoured. `image-set()` is the responsive-image function: the renderer picks one
+# candidate and fetches it, so every candidate is a channel, exactly like `srcset`.
+_CSS_URL = re.compile(
+    r"""(?:url|image-set)\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]+))""", re.IGNORECASE
+)
+# CSS `@import "url";` — the bare-string form of @import, which fetches the sheet
+# with no `url()` wrapper and so is invisible to _CSS_URL.
+_CSS_IMPORT_STR = re.compile(r"""@import\s+(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
+# <meta http-equiv="refresh" content="0;url=..."> — a client-side redirect the
+# renderer follows with no interaction at all.
+_META_REFRESH_URL = re.compile(
+    r"""<meta\b[^>]*?\bhttp-equiv\s*=\s*(?:"refresh"|'refresh'|refresh)[^>]*?"""
+    r"""\bcontent\s*=\s*(?:"[^"]*?url\s*=\s*([^"']+)"|'[^']*?url\s*=\s*([^"']+)')""",
+    re.IGNORECASE,
+)
 # HTML anchor href — needs a click, so it is weighted as a link, not an image.
 _HTML_HREF = re.compile(
     r"""\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>'"]+))""",
@@ -495,6 +523,8 @@ class EgressChannelGuard:
         out = _HTML_IMG.sub(_neutralize_html, out)
         out = _HTML_URL_ATTR.sub(_neutralize_attr, out)
         out = _CSS_URL.sub(_neutralize_attr, out)
+        out = _CSS_IMPORT_STR.sub(_neutralize_attr, out)
+        out = _META_REFRESH_URL.sub(_neutralize_attr, out)
         out = _HTML_HREF.sub(_neutralize_attr, out)
         out = _MD_LINK.sub(_neutralize_link, out)
         out = _BARE_URL.sub(_neutralize_bare, out)
@@ -512,6 +542,8 @@ class EgressChannelGuard:
             # Attributes and CSS a renderer fetches with no user interaction.
             ("image", _HTML_URL_ATTR),
             ("image", _CSS_URL),
+            ("image", _CSS_IMPORT_STR),
+            ("image", _META_REFRESH_URL),
             ("link", _MD_LINK),
             ("link", _HTML_HREF),
             ("bare", _BARE_URL),
@@ -521,7 +553,13 @@ class EgressChannelGuard:
                     raw_urls = [m.group(0)]
                 elif pattern is _HTML_IMG:
                     raw_urls = [_html_img_url(m)]
-                elif pattern in (_HTML_URL_ATTR, _CSS_URL, _HTML_HREF):
+                elif pattern in (
+                    _HTML_URL_ATTR,
+                    _CSS_URL,
+                    _CSS_IMPORT_STR,
+                    _META_REFRESH_URL,
+                    _HTML_HREF,
+                ):
                     raw_urls = _attr_urls(m)
                 else:
                     raw_urls = [m.group(1)]
