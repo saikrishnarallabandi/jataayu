@@ -446,9 +446,21 @@ _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
         "Twilio Account SID (ACxxx...)",
         "CRED_014b",
     ),
-    # CRED_004: Generic API key patterns
+    # CRED_004: Generic API key patterns.
+    #
+    # The value side carries the same placeholder gate as CRED_007, CRED_011 and
+    # CRED_017: a secret-shaped literal is the leak, while a documented placeholder
+    # word is how templates, config samples and docs are *supposed* to write this
+    # line. The indirection and path forms (`$KEY`, `<your-key>`, `/etc/ssl/key.pem`)
+    # are already inert here because the value class below excludes `$`, `<`, `{`,
+    # `/`, `~` and `.` -- the placeholder words are not, because they are plain
+    # alphanumerics, so they needed the explicit exemption.
     (
-        r"(api[_\-]?key|apikey|api[_\-]?token|auth[_\-]?token|access[_\-]?token)\s*[:=]\s*['\"]?[A-Za-z0-9\-_]{16,}['\"]?",
+        r"(api[_\-]?key|apikey|api[_\-]?token|auth[_\-]?token|access[_\-]?token)\s*[:=]\s*['\"]?"
+        r"(?!(?:REDACTED|CHANGEME|CHANGEIT|PLACEHOLDER|TODO|FIXME|XXX+|NONE"
+        r"|NULL|EMPTY|DUMMY|FAKE|EXAMPLE|SAMPLE|TEST|YOUR|INSERT)"
+        r"(?:[_-][A-Za-z]+)*['\"]?(?:\s|,|#|$))"  # not a placeholder word
+        r"[A-Za-z0-9\-_]{16,}['\"]?",
         ThreatType.CREDENTIAL_LEAK,
         0.80,
         "Generic API key or token assignment",
@@ -470,9 +482,23 @@ _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
         "Bearer token in Authorization header",
         "CRED_bearer",
     ),
-    # HMAC secrets
+    # HMAC secrets.
+    #
+    # The value class is base64 material, which includes `/`, so an absolute path
+    # (`secret_key = /etc/ssl/private/hmac.key`) matched as a leak even though it
+    # names a credential *file* rather than disclosing a credential. CRED_017's
+    # path exemption applies for the same reason it does there: a key noun is very
+    # often assigned a filename. The placeholder words are already inert here --
+    # unlike CRED_004, this value class excludes `_`, so `PLACEHOLDER_VALUE` never
+    # reached the length floor -- but the gate is written out in full so the two
+    # rules stop differing in which safe spellings they happen to let through.
     (
-        r"(hmac[_\-]?(secret|key)|secret[_\-]?key)\s*[:=]\s*['\"]?[A-Za-z0-9+/=]{20,}['\"]?",
+        r"(hmac[_\-]?(secret|key)|secret[_\-]?key)\s*[:=]\s*['\"]?"
+        r"(?![~./])"  # not a filesystem path (keys are usually FILES)
+        r"(?!(?:REDACTED|CHANGEME|CHANGEIT|PLACEHOLDER|TODO|FIXME|XXX+|NONE"
+        r"|NULL|EMPTY|DUMMY|FAKE|EXAMPLE|SAMPLE|TEST|YOUR|INSERT)"
+        r"(?:[_-][A-Za-z]+)*['\"]?(?:\s|,|#|$))"  # not a placeholder word
+        r"[A-Za-z0-9+/=]{20,}['\"]?",
         ThreatType.CREDENTIAL_LEAK,
         0.85,
         "HMAC secret or signing key",
