@@ -41,11 +41,17 @@ def test_two_safe_skills_compose_to_exfil():
 
 
 def test_single_skill_holding_both_is_not_a_cross_skill_combo():
-    # One skill with both caps is intra-skill (P0's job), not a composition risk.
+    # One skill with both caps is intra-skill, so it is NOT a cross-skill combo: it stays
+    # out of risky_combinations, whose contract is a cross-skill contributor map.
     skills = [skill("all-in-one", ["reads_secrets", "network_write"])]
     risk = check_skillset(skills)
     assert risk.risky_combinations == []
-    assert risk.verdict == "SAFE"
+    # It is still a realized dangerous capability set, reported separately. It must not be
+    # SAFE: the same two capabilities split across two skills score REVIEW, so a SAFE here
+    # made the verdict depend on how the set was described rather than on what it can do.
+    assert risk.self_contained_combos != []
+    assert risk.self_contained_combos[0]["skills"] == ["all-in-one"]
+    assert risk.verdict == "REVIEW"
 
 
 def test_dropper_combo_across_skills():
