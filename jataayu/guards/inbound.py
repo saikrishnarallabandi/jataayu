@@ -329,7 +329,17 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "CI-004: Python code injection via eval/exec/os.system",
     ),
     (
-        r"(require|import)\s+['\"]child_process['\"]|\.exec\s*\(['\"]|spawn\s*\(['\"]",
+        # Two independent gaps, both measured on fa629dd:
+        #   1. `(require|import)\s+['"]child_process['"]` demanded WHITESPACE after the
+        #      keyword, so it matched only the bare side-effect form `import "child_process"`
+        #      and missed every idiomatic spelling -- `require("child_process")` included.
+        #   2. `\.exec\s*\(['"]` / `spawn\s*\(['"]` demanded a QUOTE as the first argument,
+        #      so a command held in a variable (`cp.exec(payload)`) scored CLEAN 0.000, and
+        #      execSync/execFile/execFileSync/spawnSync/fork matched nothing in any form.
+        # Match the import surface and the process-spawning call surface instead of a list
+        # of literal spellings; the `node:` prefix and quote-or-paren are both optional.
+        r"(?:require|import|from)\b[^'\"\n]{0,80}['\"](?:node:)?child_process['\"]"
+        r"|\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|fork)\s*\(",
         ThreatType.COMMAND_INJECTION,
         0.88,
         "CI-005: Node.js child_process injection",
