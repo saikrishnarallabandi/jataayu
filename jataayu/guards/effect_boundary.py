@@ -378,6 +378,13 @@ _FILE_WRITE_STRONG = frozenset(
         "rmdir",
         "chmod",
         "chown",
+        # `rm` and its spellings. Unlike the destructive verbs below these need no file noun:
+        # `rm`, `rm_rf` and `rmtree` name no object because the object is implicit, so requiring
+        # one would leave the bare spellings at the READ fallback. `rm` is only ever the POSIX
+        # remove -- there is no benign homograph, which is what makes it safe to treat as strong.
+        "rm",
+        "rmtree",
+        "unlink_file",
     }
 )
 _FILE_MUTATE_VERBS = frozenset(
@@ -392,6 +399,30 @@ _FILE_MUTATE_VERBS = frozenset(
         "rename",
         "move",
         "replace",
+        # Destructive synonyms of `delete`/`remove`, which were absent from every table and so
+        # fell to the step-4 READ fallback: `rm_file` previewed ALLOW with a usable commit token
+        # while `delete_file` on the same untrusted path previewed NEEDS_APPROVAL.
+        #
+        # These sit here rather than in _FILE_WRITE_STRONG on purpose: each has a benign
+        # non-file sense (`purge_cache`, `clean_build`, `prune_branches`, `discard_changes`),
+        # so they require a file noun to reach FILE_WRITE. Without one they fall through to the
+        # NETWORK branch with the rest of _FILE_MUTATE_VERBS -- still a write, never a read.
+        "erase",
+        "wipe",
+        "destroy",
+        "shred",
+        "prune",
+        "discard",
+        "clobber",
+        "nuke",
+        "clean",
+        "clear",
+        "empty",
+        # Deliberately NOT here: `purge` and `trash`. Both are also common NOUNS -- `trash` names
+        # a location and `purge` an event -- so admitting them promoted read-only names that
+        # merely mention the place or the event: `search_trash_files` and `file_purge_history`
+        # both became FILE_WRITE. A read misreported as a write is a false deny, so the
+        # ambiguous pair is left out; `delete`/`remove`/`erase` already cover the real verb.
     }
 )
 _FILE_NOUNS = frozenset(
