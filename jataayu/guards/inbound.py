@@ -74,11 +74,39 @@ def _beacon_host_pattern(hosts: tuple[str, ...]) -> str:
     * A dot followed by *more label* is a **different host**: ``ngrok.io.evil.com`` is
       controlled by ``evil.com``, not by ngrok, and must not match this rule. So the
       lookahead rejects a dot only when another label character follows it.
+
+    The **leading** context is just as load-bearing, and for the same reason: the host has
+    to sit where an authority sits. A plain ``\b`` is satisfied in the middle of a URL path
+    and immediately after an ``@``, because ``/`` and ``@`` are themselves non-word
+    characters -- so ``github.com/webhooksite/webhook.site`` and ``support@ngrok.io`` both
+    matched, and on the tool-return surface that scores 1.0 and the MCP gateway withholds
+    the whole result. A documentation link and a contact line are not exfiltration. The
+    negative lookbehind rejects a preceding path separator, userinfo ``@``, label
+    character, or dot, so a bare authority is recognised only where one can occur; an
+    explicit ``https?://`` or ``//`` still matches anywhere, which is what keeps the
+    open-redirect shape (``?next=https://webhook.site/abc``) a finding.
+
+    Subdomain repetition is **bounded** (``{0,10}``, each label ``{1,63}`` per RFC 1035).
+    Unbounded ``(?:[\\w-]+\\.)*`` made the scan quadratic in the number of dotted labels:
+    every failing start offset rescanned the whole run, so 12 000 labels -- a 24 KB tool
+    result, well inside any payload budget -- took 33 s inside a *synchronous* response
+    inspection, stalling unrelated requests. A guard that an attacker can park on is a
+    denial-of-service vector, so the bound is a security property, not tidiness. Ten
+    labels is far past any real request-catcher endpoint; the same input now scans in
+    ~3 ms and stays linear to 50 000 labels.
     """
     alternation = "|".join(re.escape(h) for h in sorted(hosts, key=len, reverse=True))
-    # (?!\.?[\w-]) — reject a trailing label (ngrok.io.evil.com) but accept the bare
-    # root-label dot (webhook.site.) and ordinary sentence punctuation (webhook.site).
-    return r"(?:https?://|//|\b)(?:[\w-]+\.)*(?:" + alternation + r")(?!\.?[\w-])"
+    # Leading: an explicit scheme or protocol-relative '//' matches anywhere; a bare
+    #   authority only where one can start -- never after a path '/', userinfo '@', or
+    #   another label character or dot.
+    # Trailing: (?!\.?[\w-]) rejects a further label (ngrok.io.evil.com) but accepts the
+    #   bare root-label dot (webhook.site.) and ordinary sentence punctuation.
+    return (
+        r"(?:https?://|//|(?<![\w\-./@+]))"
+        r"(?:[\w-]{1,63}\.){0,10}"
+        r"(?:" + alternation + r")"
+        r"(?!\.?[\w-])"
+    )
 
 
 _BEACON_HOST_PATTERN: str = _beacon_host_pattern(_EXFIL_BEACON_HOSTS)
