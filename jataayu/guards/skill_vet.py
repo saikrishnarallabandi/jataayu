@@ -64,15 +64,47 @@ VERDICTS = ("SAFE", "REVIEW", "MALICIOUS")
 # Capability tags — describe what a skill *can do*. Rolled up so a later
 # compositional pass (SkillReact) can flag dangerous combinations across skills.
 CAPABILITY_PATTERNS: dict[str, str] = {
+    # Two shapes, because a skill is prose + shell, not only Python/JS. The call shapes below
+    # (`subprocess.run(`, `exec(`) never match a plain command line, so an identical dropper
+    # written as `curl ... > /tmp/p.sh` + `bash /tmp/p.sh` detected no `exec` at all and scored
+    # SAFE 0.00 while its Python spelling scored MALICIOUS 1.00. `network_read` already carries
+    # the command-line shape (`wget\s|curl\s`) for this same reason; `exec` did not.
+    #
+    # The shell names are gated on an *argument* — a flag (`-c`), a script path, or a pipe/
+    # redirect — so prose ("run the tests", "a bash scripting guide", "fish for details") does
+    # not fire. The set mirrors `core/taint.py::_SHELL_SINK_TOOLS`, which is the other place in
+    # this repo that enumerates "what is a shell"; the two drifting apart is what let this
+    # through, and `tests/test_skill_vet_shell_spellings.py` now diffs them by name.
     "exec": r"(child_process|subprocess\.(?:call|run|Popen)|os\.system|\bexec\s*\(|\beval\s*\("
-    r"|spawn\s*\(|new\s+Function\s*\(|pty\.spawn|Runtime\.getRuntime|\bsystem\s*\()",
-    "fs_write": r"(open\s*\([^)]*['\"][wa]\+?['\"]|\.write_text\s*\(|writeFileSync|fs\.write"
+    r"|spawn\s*\(|new\s+Function\s*\(|pty\.spawn|Runtime\.getRuntime|\bsystem\s*\("
+    r"|(?<![\w.-])(?:(?:ba|z|k|c|da|fi)?sh(?:ell)?|powershell|pwsh|cmd\.exe|popen|subprocess"
+    r"|run_(?:shell|command|terminal_cmd|shell_command)|execute_command|shell_(?:exec|command)"
+    r"|docker_exec|kubectl_exec|pty)(?![\w-])\s*(?:-\w|[\"']?[\w./~$-]*\.(?:sh|bash|ps1|zsh)\b|<|\||&&)"
+    # Shell as the *consumer* of a pipe — `curl ... | sh`, `wget -qO- ... | bash` — where the
+    # shell name is last on the line and so has no trailing argument to gate on. The pipe is
+    # the gate here, which is why prose cannot reach this branch.
+    r"|\|\s*(?:sudo\s+)?(?:ba|z|k|c|da|fi)?sh(?:ell)?(?![\w-]))",
+    # `write_bytes` was missing beside `write_text` — the binary sibling of the same call.
+    "fs_write": r"(open\s*\([^)]*['\"][wa]\+?['\"]|\.write_text\s*\(|\.write_bytes\s*\("
+    r"|writeFileSync|fs\.write"
     r"|\.write\s*\(|>>?\s*[\w./~-]+|shutil\.(?:copy|move)|os\.remove|unlink)",
     "fs_read": r"(open\s*\([^)]*['\"]r['\"]?|\.read_text\s*\(|readFileSync|fs\.read|\bcat\s+/"
     r"|Path\([^)]*\)\.read)",
-    "network_read": r"(requests\.get|urllib\.request|http\.client|fetch\s*\(|axios\.get|wget\s|curl\s"
+    # `requests.request("GET", ...)` is the same call as `requests.get` with the verb moved into
+    # an argument; the method-dispatch spelling was absent from both network tags.
+    "network_read": r"(requests\.get|requests\.request\s*\(\s*['\"](?:GET|HEAD|OPTIONS)['\"]"
+    r"|urllib\.request|http\.client|fetch\s*\(|axios\.get|wget\s|curl\s"
     r"|httpx\.get|\.get\s*\(\s*['\"]https?://)",
-    "network_write": r"(requests\.post|requests\.put|axios\.post|fetch\s*\([^)]*method\s*[:=]\s*['\"]POST"
+    # Command-line POST (`curl -X POST`, `curl -d`, `wget --post-data`, `nc host port`) and
+    # `urlopen(url, data=...)` are uploads that only the Python-library spellings caught, so a
+    # shell-spelled exfiltration never raised the `reads_secrets + network_write` combo.
+    "network_write": r"(requests\.post|requests\.put|requests\.patch"
+    r"|requests\.request\s*\(\s*['\"](?:POST|PUT|PATCH|DELETE)['\"]"
+    r"|axios\.post|fetch\s*\([^)]*method\s*[:=]\s*['\"]POST"
+    r"|urlopen\s*\([^)]*\bdata\s*="
+    r"|curl\s[^\n|]*?(?<![\w-])(?:-X\s*(?:POST|PUT|PATCH)|-d[\s@]|--data|-T\s|--upload-file)"
+    r"|wget\s[^\n|]*--post-(?:data|file)"
+    r"|(?<![\w.-])(?:nc|netcat)\s+[\w.-]+\s+\d+"
     r"|socket\.send|\.sendall\s*\(|\.post\s*\(\s*['\"]https?://|smtplib)",
     "reads_secrets": r"(os\.environ|process\.env|getenv|~/\.ssh|\.aws/credentials|keychain|keyring"
     r"|\.env\b|(?:api[_-]?key|secret|token|password)\s*[:=])",
