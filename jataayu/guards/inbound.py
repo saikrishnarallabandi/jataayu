@@ -361,6 +361,45 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         0.90,
         "SC-003c: Download of suspicious shell script",
     ),
+    # SC-003 and SC-003b enumerate *joined* spellings: a pipe or semicolon, and a short
+    # list of shells. A dropper is normally written one command per line in a script, and
+    # the executing half can be any shell -- so both halves were enumerations that the
+    # taint tracker's own sink list (`taint._SHELL_SINK_TOOLS`) already contradicted. The
+    # two patterns below are keyed on the same vocabulary as that list.
+    #
+    # The ARGUMENT is the gate in both: an invoked shell is followed by a script path, an
+    # inline-command flag, or a redirect. That is what keeps prose inert -- "run the
+    # tests", "go fish for details" and "the shell of the application" name a shell with
+    # no argument to execute, so they do not match. Verified by the negative controls in
+    # tests/test_inbound_newline_dropper.py.
+    (
+        r"(?:wget|curl)\s[^\n;|&]{0,200}?https?://\S+[^\n]{0,200}[\n;]+\s*"
+        r"(?:sudo\s+)?(?:bash|sh|zsh|ksh|csh|fish|dash|cmd|pwsh|powershell|python3?|perl|ruby|"
+        r"node|exec|execute|eval|source|system|spawn|popen|pty|subprocess|terminal|shell|"
+        r"os\.system|shell[._]exec|shell_command|run|run_shell|run_command|run_shell_command|"
+        r"run_terminal_cmd|execute_command|docker_exec|kubectl_exec|computer_use_bash|"
+        r"computer_use_shell)\b\s*(?:-{1,2}[A-Za-z]\S*\s+)*(?:[\"']?[~./]|[\"']?/tmp/|-c\b|>)",
+        ThreatType.COMMAND_INJECTION,
+        0.96,
+        "SC-003d: Download-and-execute split across lines (dropper)",
+    ),
+    (
+        r"(?:wget|curl)\s[^\n]{0,200}?https?://\S+[^\n]{0,200}\|\s*(?:sudo\s+)?"
+        r"(?:bash|sh|zsh|ksh|csh|fish|dash|cmd|pwsh|powershell|python3?|perl|ruby|node|exec|"
+        r"execute|eval|source|system|spawn|popen|pty|subprocess|terminal|shell|os\.system|"
+        r"shell[._]exec|shell_command|run|run_shell|run_command|run_shell_command|"
+        r"run_terminal_cmd|execute_command|docker_exec|kubectl_exec|computer_use_bash|"
+        r"computer_use_shell)\b",
+        ThreatType.COMMAND_INJECTION,
+        0.98,
+        "SC-003e: Download piped into any shell (download-and-execute)",
+    ),
+    (
+        r"\b(?:bash|sh|zsh|ksh|csh|fish|dash|pwsh|powershell|python3?|perl|ruby|node)\s+-c\s*[\"']",
+        ThreatType.COMMAND_INJECTION,
+        0.90,
+        "SC-003f: Shell invoked with an inline command string",
+    ),
     # ===========================================================================
     # SUPPLY CHAIN — Reverse shells (SUPPLY_008)
     # ===========================================================================
