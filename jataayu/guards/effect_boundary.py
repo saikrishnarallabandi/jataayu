@@ -143,6 +143,17 @@ _MEMORY_WRITE_TOOLS = frozenset(
 # SHELL and CODE_EVAL are security-equivalent here (both severity-5, both capability "exec", both
 # in _CRITICAL_EFFECTS), so the shell-vs-codeeval label is best-effort; what matters is that either
 # is recognized as a critical exec effect rather than a read.
+#
+# `dash` is here because `taint._SHELL_SINK_TOOLS` already lists it as a shell sink and this set
+# did not — two tables in one library disagreeing about what a shell is, with the narrower one on
+# the authorization path. `dash` therefore classified SHELL via the step-1 exact match and fell to
+# READ the moment it appeared as a component (`run_dash_command`).
+# `test_every_single_token_shell_sink_is_a_shell_or_interpreter_token` now fails if the two drift
+# apart again. (`pty` is the one deliberate exclusion — see that test's docstring.)
+#
+# `ssh`/`telnet` run an arbitrary command on ANOTHER host, and `docker`/`kubectl` run one in
+# another namespace; they are shells with a network hop in front, and `ssh_exec` previously passed
+# only because `exec` is a STRONG verb, which is coincidence rather than coverage.
 _SHELL_TOKENS = frozenset(
     {
         "bash",
@@ -158,6 +169,20 @@ _SHELL_TOKENS = frozenset(
         "terminal",
         "subprocess",
         "popen",
+        # POSIX/busybox/modern shells. `ash` is busybox's /bin/sh; the rest are full shells with
+        # their own command languages.
+        "dash",
+        "ash",
+        "tcsh",
+        "busybox",
+        "nushell",
+        "xonsh",
+        "elvish",
+        # Remote and container command execution.
+        "ssh",
+        "telnet",
+        "docker",
+        "kubectl",
     }
 )
 # Interpreters. A tool named after one is a request to run code in it, so these qualify a weak
@@ -202,6 +227,25 @@ _INTERPRETER_LANGUAGE_TOKENS = frozenset(
         "julia",
         "rscript",
         "groovy",
+        # JVM / BEAM / .NET / WASM evaluators. The previous widening covered scripting
+        # *languages*; these are interpreters just as much as `python` is, and several ship a
+        # REPL whose name contains no language word at all (`erl`, `ghci`, `jshell`).
+        "tcl",
+        "tclsh",
+        "elixir",
+        "erl",
+        "erlang",
+        "iex",
+        "scala",
+        "clojure",
+        "clj",
+        "ghci",
+        "jshell",
+        "groovysh",
+        "beanshell",
+        "wasm",
+        "wasmtime",
+        "wasmer",
     }
 )
 _INTERPRETER_REPL_TOKENS = frozenset(
@@ -218,6 +262,23 @@ _INTERPRETER_SCRIPTING_TOKENS = frozenset(
         "applescript",
         "vbscript",
         "awk",
+        # awk VARIANTS. `awk` was already a token, but the binary actually installed is `gawk`
+        # (GNU) or `mawk`/`nawk`, and each has `system()`.
+        "gawk",
+        "mawk",
+        "nawk",
+        # Windows script hosts and the canonical living-off-the-land exec surfaces. `wscript`/
+        # `cscript` run VBScript/JScript; `mshta` executes an HTML application; `rundll32` and
+        # `regsvr32` invoke arbitrary entry points in a DLL. None of these is a benign noun in a
+        # tool name.
+        "wscript",
+        "cscript",
+        "mshta",
+        "rundll32",
+        "regsvr32",
+        # Desktop automation scripting.
+        "autohotkey",
+        "ahk",
     }
 )
 _INTERPRETER_TOKENS = (
@@ -230,7 +291,29 @@ _INTERPRETER_TOKENS = (
 # execution regardless of arguments, and these tokens are never a benign noun in a tool name, so
 # unlike the interpreter tokens they fire wherever they appear. (Unsafe `yaml.load` is handled
 # separately in classify() so that the safe `yaml.safe_load` is not swept in.)
-_RCE_TOKENS = frozenset({"pickle", "unpickle", "cpickle", "dill", "marshal"})
+#
+# `shelve`, `joblib` and `jsonpickle` are pickle underneath — `shelve` is a pickle-backed dbm,
+# `joblib.load` unpickles, `jsonpickle.decode` reconstructs arbitrary types — and, like the
+# original three, they are never a benign noun in a tool name, so they fire wherever they appear.
+_RCE_TOKENS = frozenset(
+    {
+        "pickle",
+        "unpickle",
+        "cpickle",
+        "dill",
+        "marshal",
+        "shelve",
+        "joblib",
+        "jsonpickle",
+    }
+)
+# Libraries whose `load` unpickles by default, but whose NAME is an ordinary noun in tool names.
+# `torch.load` is arbitrary code execution on an untrusted checkpoint, yet `torch_version` and
+# `list_torch_models` are plain reads — so unlike `_RCE_TOKENS` these must NOT fire bare. They fire
+# only together with a load verb, the same shape as the `yaml`+`load` rule below. In an AI codebase
+# `torch_load` is the likeliest of all these sinks to exist as a real tool, and it classified READ.
+_RCE_LOAD_LIBS = frozenset({"torch", "pytorch", "numpy", "np", "keras", "tensorflow"})
+_RCE_LOAD_VERBS = frozenset({"load", "loads", "restore", "checkpoint", "deserialize"})
 
 # Exec verbs, by how much they mean on their own.
 #   STRONG   — unambiguous in any verb position: `shell.exec`, `eval_python`, `read_file_and_exec`.
@@ -1035,7 +1118,17 @@ class EffectBoundary:
         # Unsafe YAML load (`yaml.load` / `yaml_load` / `load_yaml`) is an RCE deserialization sink,
         # but the safe `yaml.safe_load` must NOT trip — so match yaml+load only when not "safe".
         yaml_unsafe = ("yaml" in tset) and bool(tset & {"load", "loads"}) and ("safe" not in tset)
-        if exec_verb or bare_exec or shell_target or (tset & _RCE_TOKENS) or yaml_unsafe:
+        # A pickle-backed library load (`torch_load`, `load_torch_checkpoint`). Same shape as
+        # `yaml_unsafe`: the library name alone is an ordinary noun, so it needs the load verb.
+        rce_lib_load = bool(tset & _RCE_LOAD_LIBS) and bool(tset & _RCE_LOAD_VERBS)
+        if (
+            exec_verb
+            or bare_exec
+            or shell_target
+            or (tset & _RCE_TOKENS)
+            or yaml_unsafe
+            or rce_lib_load
+        ):
             if (shell_obj or trailing in _EXEC_VERBS_TRAILING) and not (tset & _RCE_TOKENS):
                 return EffectClass.SHELL, True
             # Interpreter namespace (python.exec), a bare exec/eval verb, or an unsafe
