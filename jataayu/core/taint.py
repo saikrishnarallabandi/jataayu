@@ -566,13 +566,38 @@ class TaintTracker:
         the substring and paraphrase cases a live entry would catch. That is a real and
         deliberate limitation: retirement loses fidelity. ``evicted_count`` stays the signal that
         a caller wanting no loss at all should raise ``max_entries``.
+
+        **The hash ledger is the authority here, not the registry row.** ``_prune_tombstones``
+        bounds the *row* table but deliberately never forgets a hash, so under sustained churn a
+        payload can be in ``_evicted_hashes`` with its row already dropped. Requiring both — as
+        this did — made that case return no match and report MEDIUM/unblocked for bytes the
+        tracker still knows were tainted: precisely the silent downgrade (0.95 -> 0.60) that
+        retirement exists to prevent, reached one level down through pruning instead of through
+        eviction. When the hash is known and no row survives, a synthetic tombstone carries the
+        verdict. It is deliberately minimal: the row's source and propagation path are gone with
+        it, so the honest report is "an untracked untrusted flow", not a specific provenance.
         """
         if not self._evicted_hashes:
             return []
         digest = hashlib.sha256(param_text.encode()).hexdigest()[:16]
         if digest not in self._evicted_hashes:
             return []
-        return [e for e in self._taint_registry.values() if e.retired and e.content_hash == digest]
+        matches = [
+            e for e in self._taint_registry.values() if e.retired and e.content_hash == digest
+        ]
+        if matches:
+            return matches
+        # Row pruned, hash retained: still fail closed. See the docstring.
+        return [
+            TaintEntry(
+                taint_id=f"pruned_{digest}",
+                content_hash=digest,
+                source=TaintSource.UNKNOWN_EXTERNAL,
+                propagation_path=["pruned-tombstone"],
+                retired=True,
+                access_seq=self._next_seq(),
+            )
+        ]
 
     def was_evicted(self, content: str) -> bool:
         """True if content with this exact hash was previously tracked and then evicted."""
@@ -715,6 +740,14 @@ class TaintTracker:
             entry.touch(self._next_seq())
         for entry in value_taints:
             entry.touch(self._next_seq())
+        # A tombstone matched by hash alone belongs here for the same reason, and used not to be:
+        # it kept the access_seq it was created with, leaving the one tombstone just proven
+        # relevant to a live attack as the COLDEST row in the ledger and so first to be pruned.
+        # Repeating the attack under churn therefore walked it off the table and downgraded the
+        # verdict. Keep anything that decided this call warm, whether or not a caller named it.
+        for entry in retired_taints:
+            if entry.taint_id in self._taint_registry:
+                entry.touch(self._next_seq())
 
         if primary is not None:
             taint_state = TaintState(
