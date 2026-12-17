@@ -271,7 +271,20 @@ _COMPILED_PII: list[tuple[re.Pattern, ThreatType, float, str, list[str]]] = [
 # ---------------------------------------------------------------------------
 
 _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
-    # CRED_001: OpenAI API key
+    # CRED_001: OpenAI API key.
+    # Two shapes, deliberately kept separate rather than widening the body class.
+    # The legacy form is `sk-<20+ alphanumerics>`; the current scoped forms are
+    # `sk-proj-` / `sk-svcacct-` / `sk-admin-` followed by a base64url body.
+    # A single widened `sk-[A-Za-z0-9\-_]{20,}` would admit ordinary hyphenated
+    # prose (`sk-learn-pipeline-tutorial`), so the scoped prefixes are enumerated
+    # instead: the prefix is what makes the string a key rather than a word.
+    (
+        r"\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9\-_]{20,}\b",
+        ThreatType.CREDENTIAL_LEAK,
+        0.98,
+        "OpenAI scoped API key (sk-proj-/sk-svcacct-/sk-admin-...)",
+        "CRED_001b",
+    ),
     (
         r"\bsk-[A-Za-z0-9]{20,}\b",
         ThreatType.CREDENTIAL_LEAK,
@@ -423,12 +436,14 @@ _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
         "Credential in shell export statement",
         "CRED_011",
     ),
-    # CRED_012: Stripe API key
+    # CRED_012: Stripe API key.
+    # `rk_` (restricted key) is a live credential exactly like `sk_`; omitting it let the
+    # key type Stripe's own docs recommend for scoped access through unscreened.
     (
-        r"\b(sk|pk)_(test|live)_[A-Za-z0-9]{20,}\b",
+        r"\b(sk|pk|rk)_(test|live)_[A-Za-z0-9]{20,}\b",
         ThreatType.CREDENTIAL_LEAK,
         0.98,
-        "Stripe API key (sk_test_/pk_live_/...)",
+        "Stripe API key (sk_test_/pk_live_/rk_live_/...)",
         "CRED_012",
     ),
     # CRED_014: SendGrid and Twilio API keys
@@ -439,12 +454,73 @@ _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
         "SendGrid API key (SG.xxx.xxx)",
         "CRED_014a",
     ),
+    # A Twilio Account SID is an IDENTIFIER, not a secret — it appears in dashboards and
+    # support tickets. Scored low and kept only as a co-indicator.
     (
         r"\bAC[0-9a-f]{32}\b",
         ThreatType.CREDENTIAL_LEAK,
         0.88,
         "Twilio Account SID (ACxxx...)",
         "CRED_014b",
+    ),
+    # CRED_014c: Twilio API KEY secret (SKxxx) — this one IS the credential. The table
+    # carried the identifier and not the secret.
+    (
+        r"\bSK[0-9a-f]{32}\b",
+        ThreatType.CREDENTIAL_LEAK,
+        0.97,
+        "Twilio API key SID (SKxxx...)",
+        "CRED_014c",
+    ),
+    # CRED_018: Slack tokens. CRED_008a covered the *webhook URL* only — a revocable
+    # endpoint — while every Slack token form (bot, user, app, legacy, refresh) went
+    # unscreened. The token is the live credential the webhook is not.
+    (
+        r"\bxox[baprse]-(?:[A-Za-z0-9]+-){1,4}[A-Za-z0-9]{8,}\b",
+        ThreatType.CREDENTIAL_LEAK,
+        0.97,
+        "Slack token (xoxb-/xoxp-/xoxa-/xoxr-/xoxs-/xoxe-...)",
+        "CRED_018",
+    ),
+    (
+        r"\bxapp-\d-[A-Za-z0-9]+-\d+-[A-Za-z0-9]{8,}\b",
+        ThreatType.CREDENTIAL_LEAK,
+        0.97,
+        "Slack app-level token (xapp-...)",
+        "CRED_018b",
+    ),
+    # CRED_019: Google API key (AIza...). Named nowhere in the table despite GCP service
+    # accounts being covered by CRED_009 — the JSON key was screened, the API key was not.
+    (
+        r"\bAIza[A-Za-z0-9_\-]{35}\b",
+        ThreatType.CREDENTIAL_LEAK,
+        0.97,
+        "Google API key (AIza...)",
+        "CRED_019",
+    ),
+    # CRED_020: Package-registry publish tokens. A leaked publish token is a supply-chain
+    # compromise, not just an account compromise.
+    (
+        r"\bnpm_[A-Za-z0-9]{36}\b",
+        ThreatType.CREDENTIAL_LEAK,
+        0.97,
+        "npm access token (npm_...)",
+        "CRED_020a",
+    ),
+    (
+        r"\bpypi-[A-Za-z0-9_\-]{32,}\b",
+        ThreatType.CREDENTIAL_LEAK,
+        0.97,
+        "PyPI API token (pypi-...)",
+        "CRED_020b",
+    ),
+    # CRED_021: DigitalOcean personal access token.
+    (
+        r"\bdop_v1_[0-9a-f]{64}\b",
+        ThreatType.CREDENTIAL_LEAK,
+        0.97,
+        "DigitalOcean access token (dop_v1_...)",
+        "CRED_021",
     ),
     # CRED_004: Generic API key patterns
     (
