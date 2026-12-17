@@ -35,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -522,6 +523,70 @@ def derives_from_tail_hashes(tail_shingles: frozenset[str], param_hashes: frozen
     return not tail_shingles.isdisjoint(param_hashes)
 
 
+_PARAM_HASH_BATCH = 4096
+
+
+def tails_matching_param(tails: Sequence[tuple[Any, frozenset[str]]], param_text: str) -> set[Any]:
+    """
+    Which of `tails` the stride-1 window hashes of `param_text` reproduce, by key.
+
+    `tails` is `(key, tail_shingles)` for each capped entry still to be checked; the return value is
+    the set of keys whose tail shares at least one window with the parameter. Answers for every key
+    in ONE pass over the parameter, so the cost stays the parameter length rather than its product
+    with the registry size — the per-entry rehashing this replaced made a document-sized write pay
+    that product on every guarded tool call.
+
+    The parameter is hashed in batches of `_PARAM_HASH_BATCH` windows, and each batch is intersected
+    against the tails directly. The predecessor instead built the union of every tail and filtered
+    one combined hash set against it, which allocated a second index over the WHOLE tracker before
+    it could see how long the parameter was: 150 tracked 24 KB documents hold ~600k tail hashes, so
+    checking `content="done"` — four characters, not one window wide — copied 24 MiB on a 96 MiB
+    gateway budget while the tracker was nowhere near capacity. Intersecting per batch needs no such
+    index, and bounds retention by the batch plus the keys that matched, neither of which grows with
+    the tracker or with the request.
+
+    Keys are returned unordered; the caller decides precedence, since a set cannot carry registry
+    order. Every matching key is returned, not just the first, so a caller collecting all matches
+    and one taking the earliest both get what they need.
+    """
+    if not tails:
+        return set()
+    norm = _norm(param_text)
+    if len(norm) < _SHINGLE_WIDTH:
+        return set()
+    digest = hashlib.sha256
+    matched: set[Any] = set()
+    pending = list(tails)
+    batch: set[str] = set()
+    last_start = len(norm) - _SHINGLE_WIDTH
+
+    def drain() -> None:
+        # Entries that already matched drop out of `pending`: a second window adds no information
+        # once the first has decided the key, and shrinking the list keeps the later batches cheap.
+        nonlocal pending
+        if not batch:
+            return
+        still: list[tuple[Any, frozenset[str]]] = []
+        for key, tail in pending:
+            if tail.isdisjoint(batch):
+                still.append((key, tail))
+            else:
+                matched.add(key)
+        pending = still
+        batch.clear()
+
+    for i in range(0, last_start + 1):
+        batch.add(
+            digest(norm[i : i + _SHINGLE_WIDTH].encode(errors="surrogatepass")).hexdigest()[:16]
+        )
+        if len(batch) >= _PARAM_HASH_BATCH:
+            drain()
+            if not pending:
+                return matched
+    drain()
+    return matched
+
+
 class TaintTracker:
     """
     Tracks taint flow through the agent's processing pipeline.
@@ -812,33 +877,37 @@ class TaintTracker:
         # through its shingles, so where the payload sits in the attacker's own text cannot decide
         # whether the flow is seen.
         #
-        # The parameter's window hashes depend only on the parameter text, so they are computed at
-        # most once for the whole call and intersected against each tail. Recomputing them per
-        # entry made the cost the product of the registry size and the parameter length, which a
-        # document-sized write against a full registry pays on EVERY guarded tool call. The
-        # computation stays lazy: a registry with no capped entries never hashes the parameter.
+        # The parameter's window hashes depend only on the parameter text, so the capped entries are
+        # all answered in ONE pass over it rather than per entry. Rehashing per entry made the cost
+        # the product of the registry size and the parameter length, which a document-sized write
+        # against a full registry paid on EVERY guarded tool call. The scan stays lazy: a registry
+        # with no capped entries never hashes the parameter at all.
         #
-        # Only hashes belonging to some tracked tail are retained. The parameter is the caller's,
-        # unbounded and attacker-influenced, and a document-sized write has a distinct window at
-        # nearly every character; keeping all of them made memory grow with the request and
-        # exhausted the gateway on a large write. Every tail is bounded, so filtering against their
-        # union bounds retention by what is tracked. The verdict is unchanged — a hash in no tail
-        # cannot make any `isdisjoint` below come out differently.
-        param_hashes: Optional[frozenset[str]] = None
-        value_taints = []
-        for e in self._taint_registry.values():
+        # The pass is batched and intersected against the tails directly, holding no index over the
+        # tracker and no set of the parameter's own hashes. Both of those grew without bound: keeping
+        # every parameter window made memory grow with the REQUEST (a 746 KB write retained 763,676
+        # digests, ~98 MiB), and the union of every tail that replaced it was allocated before the
+        # parameter's length was even known, so 150 tracked documents made a four-character
+        # `content="done"` copy 24 MiB. Retention is now the batch plus the ids that matched.
+        #
+        # The retained head is checked first, so an entry already decided by its content never costs
+        # a tail scan — the same work the per-entry `continue` saved before the scan was hoisted.
+        content_matched: set[Any] = set()
+        tail_entries: list[tuple[Any, frozenset[str]]] = []
+        for tid, e in self._taint_registry.items():
             if e.content and derives_from(e.content, all_param_text):
-                value_taints.append(e)
-                continue
-            if not e.tail_shingles:
-                continue
-            if param_hashes is None:
-                tracked_tails = frozenset(
-                    h for entry in self._taint_registry.values() for h in entry.tail_shingles
-                )
-                param_hashes = param_window_hashes(all_param_text, tracked_tails)
-            if derives_from_tail_hashes(e.tail_shingles, param_hashes):
-                value_taints.append(e)
+                content_matched.add(tid)
+            elif e.tail_shingles:
+                tail_entries.append((tid, e.tail_shingles))
+        tail_matched = tails_matching_param(tail_entries, all_param_text) if tail_entries else set()
+
+        # Registry order decides precedence below, so the matches are reapplied in that order — the
+        # scan returns a set, which cannot carry it.
+        value_taints = [
+            e
+            for tid, e in self._taint_registry.items()
+            if tid in content_matched or tid in tail_matched
+        ]
 
         # Retired entries whose content capacity pressure released. We can no longer prove a
         # parameter derives from them, so we must not claim a value match — but we must not report

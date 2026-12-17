@@ -20,6 +20,8 @@ keeping its bytes — the same trade retirement already makes with tombstones.
 """
 
 import random
+from collections.abc import Sequence
+from typing import Any
 
 import pytest
 
@@ -32,6 +34,7 @@ from jataayu.core.taint import (
     derives_from_tail,
     derives_from_tail_hashes,
     param_window_hashes,
+    tails_matching_param,
 )
 from jataayu.core.threat import TaintSource
 
@@ -286,15 +289,15 @@ class TestTailMatchingCostIsPerCallNotPerEntry:
     def test_parameter_is_hashed_once_regardless_of_registry_size(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """One call, many capped entries, no match: the parameter is hashed exactly once."""
+        """One call, many capped entries, no match: the parameter is scanned exactly once."""
         calls: list[int] = []
-        real = param_window_hashes
+        real = tails_matching_param
 
-        def counting(param_text: str, wanted: frozenset[str] = frozenset()) -> frozenset[str]:
+        def counting(tails: Sequence[tuple[Any, frozenset[str]]], param_text: str) -> set[Any]:
             calls.append(len(param_text))
-            return real(param_text, wanted)
+            return real(tails, param_text)
 
-        monkeypatch.setattr("jataayu.core.taint.param_window_hashes", counting)
+        monkeypatch.setattr("jataayu.core.taint.tails_matching_param", counting)
 
         tracker = TaintTracker()
         for i in range(25):
@@ -308,19 +311,19 @@ class TestTailMatchingCostIsPerCallNotPerEntry:
         # Unrelated to every tracked document, so no `derives_from` hit ends the scan early —
         # the worst case the finding describes, where every entry reaches the tail check.
         tracker.check_tool_call("write_file", {"content": _UNRELATED * 40}, taint_ids=[])
-        assert len(calls) == 1, f"parameter rehashed {len(calls)}x for 25 entries"
+        assert len(calls) == 1, f"parameter rescanned {len(calls)}x for 25 entries"
 
     def test_registry_without_capped_entries_never_hashes_the_parameter(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Short documents carry no tail, so the parameter hashing is never paid at all."""
+        """Short documents carry no tail, so the parameter scan is never paid at all."""
         calls: list[int] = []
 
-        def counting(param_text: str, wanted: frozenset[str] = frozenset()) -> frozenset[str]:
+        def counting(tails: Sequence[tuple[Any, frozenset[str]]], param_text: str) -> set[Any]:
             calls.append(len(param_text))
-            return param_window_hashes(param_text, wanted)
+            return tails_matching_param(tails, param_text)
 
-        monkeypatch.setattr("jataayu.core.taint.param_window_hashes", counting)
+        monkeypatch.setattr("jataayu.core.taint.tails_matching_param", counting)
 
         tracker = TaintTracker()
         for i in range(10):
@@ -328,7 +331,7 @@ class TestTailMatchingCostIsPerCallNotPerEntry:
         assert not any(e.tail_shingles for e in tracker._taint_registry.values())
 
         tracker.check_tool_call("write_file", {"content": _UNRELATED * 40}, taint_ids=[])
-        assert calls == [], "a registry with no capped entries must not hash the parameter"
+        assert calls == [], "a registry with no capped entries must not scan the parameter"
 
     def test_hashed_form_decides_exactly_what_the_window_loop_decided(self) -> None:
         """`derives_from_tail_hashes` and `derives_from_tail` must never disagree."""
@@ -426,6 +429,121 @@ class TestRetainedHashesAreBoundedByWhatIsTracked:
         )
         param = self._varied(100_000) + " " + PAYLOAD
         assert tracker.check_tool_call("shell_exec", {"command": param}, taint_ids=[]).blocked
+
+
+class TestNoSecondIndexOverTheTracker:
+    """
+    Filtering the parameter's hashes against the UNION of every tracked tail bounded retention by
+    what is tracked, but built that union before the parameter's length was known — so the cost grew
+    with the TRACKER even for a parameter too short to hold one window. 150 tracked 24 KB documents
+    hold ~600k tail hashes; checking `content="done"` copied 24 MiB (measured) on a 96 MiB gateway
+    budget, with the tracker nowhere near capacity.
+
+    `tails_matching_param` intersects batches of parameter hashes against the tails directly, so no
+    such index exists. These pin allocation-free behaviour through object COUNTS, which are
+    deterministic, rather than RSS, which is not under CI load.
+    """
+
+    @staticmethod
+    def _tracker_with_distinct_tails(n: int, chars: int = 24_000) -> TaintTracker:
+        rng = random.Random(11)
+        alphabet = "abcdefghijklmnopqrstuvwxyz0123456789 \n"
+        tracker = TaintTracker()
+        for _ in range(n):
+            doc = "".join(rng.choice(alphabet) for _ in range(chars))
+            tracker.mark_tainted(doc, TaintSource.WEB_PAGE, surface="web")
+        return tracker
+
+    def test_a_parameter_shorter_than_one_window_touches_no_tail(self) -> None:
+        """Below the window width there is nothing to match, so no tail is even read."""
+        tracker = self._tracker_with_distinct_tails(12)
+        capped = [(tid, e.tail_shingles) for tid, e in tracker._taint_registry.items()]
+        assert all(t for _, t in capped), "fixture must produce capped entries"
+
+        # A frozenset that raises if anything reads it: proof the scan returns before touching one.
+        # `__iter__` raises as well as `isdisjoint`, because the eager union this replaced consumed
+        # the tails by iterating them — a probe that only guarded `isdisjoint` passed against it.
+        class Exploding(frozenset):  # type: ignore[type-arg]
+            def isdisjoint(self, other: object) -> bool:  # pragma: no cover - must not run
+                raise AssertionError("a tail was read for a parameter shorter than one window")
+
+            def __iter__(self):  # type: ignore[no-untyped-def]  # pragma: no cover - must not run
+                raise AssertionError("a tail was iterated for a parameter shorter than one window")
+
+        tails = [(tid, Exploding(t)) for tid, t in capped]
+        assert tails_matching_param(tails, "done") == set()
+        assert tails_matching_param(tails, "a" * (_SHINGLE_WIDTH - 1)) == set()
+
+    def test_a_short_call_against_many_distinct_tails_allocates_no_index(self) -> None:
+        """
+        The whole point of the finding: a four-character write against a full tracker must not
+        allocate a set over every tail.
+
+        Asserts the traced PEAK, not the snapshot diff. The union was transient — built, intersected
+        against, then freed before the call returned — so a before/after `size_diff` nets out to a
+        few KB and passes against the very code that exhausts the gateway. Peak is what a process
+        limit actually kills on.
+        """
+        tracker = self._tracker_with_distinct_tails(40)
+        total_tail_hashes = sum(len(e.tail_shingles) for e in tracker._taint_registry.values())
+        assert total_tail_hashes > 50_000, "fixture must hold many distinct tail hashes"
+
+        import tracemalloc
+
+        tracemalloc.start()
+        try:
+            tracker.check_tool_call(
+                "write_file", {"path": "log.txt", "content": "done"}, taint_ids=[]
+            )
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+        # One union of the tails is hundreds of thousands of 16-char strings — megabytes (12.6 MB
+        # measured for this fixture). Under 256 KiB proves no such index was built.
+        assert peak < 256 * 1024, (
+            f"short call peaked at {peak} bytes against {total_tail_hashes} tail hashes"
+        )
+
+    def test_detection_is_unchanged_across_a_tracker_full_of_distinct_tails(self) -> None:
+        """The bound is on memory, not on detection: the payload is still caught."""
+        tracker = self._tracker_with_distinct_tails(40)
+        tracker.mark_tainted(
+            _body_with_payload_at(9000), TaintSource.GITHUB_ISSUE, surface="github-issue"
+        )
+        assert tracker.check_tool_call("shell_exec", {"command": PAYLOAD}, taint_ids=[]).blocked
+
+    def test_every_matching_tail_is_returned_not_just_the_first(self) -> None:
+        """A caller collecting all matches must not lose one to an early exit."""
+        body = _body_with_payload_at(9000)
+        tracker = TaintTracker()
+        a = tracker.mark_tainted(body, TaintSource.WEB_PAGE, surface="web")
+        b = tracker.mark_tainted(body, TaintSource.EMAIL, surface="email")
+        tails = [(tid, tracker._taint_registry[tid].tail_shingles) for tid in (a, b)]
+        assert tails_matching_param(tails, body) == {a, b}
+
+    def test_it_agrees_with_the_per_entry_form_on_every_fixture(self) -> None:
+        """`tails_matching_param` must decide exactly what `derives_from_tail` decided."""
+        tracker = self._tracker_with_distinct_tails(6, chars=12_000)
+        tracker.mark_tainted(_body_with_payload_at(9000), TaintSource.WEB_PAGE, surface="web")
+        tails = [
+            (tid, e.tail_shingles) for tid, e in tracker._taint_registry.items() if e.tail_shingles
+        ]
+        for text in (PAYLOAD, _UNRELATED * 40, _body_with_payload_at(9000), "done", ""):
+            expected = {tid for tid, t in tails if derives_from_tail(t, text)}
+            assert tails_matching_param(tails, text) == expected, text[:40]
+
+    def test_batching_does_not_change_the_answer(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A batch boundary must not split a window away from the tail it belongs to."""
+        body = _body_with_payload_at(9000)
+        tracker = TaintTracker()
+        tid = tracker.mark_tainted(body, TaintSource.WEB_PAGE, surface="web")
+        tails = [(tid, tracker._taint_registry[tid].tail_shingles)]
+
+        for size in (1, 2, 7, 64, 100_000):
+            monkeypatch.setattr("jataayu.core.taint._PARAM_HASH_BATCH", size)
+            assert tails_matching_param(tails, body) == {tid}, f"batch size {size}"
+            assert tails_matching_param(tails, _UNRELATED * 40) == set(), f"batch size {size}"
 
 
 class TestUndecodableFilenamesDoNotAbortTheCheck:
