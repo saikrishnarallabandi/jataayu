@@ -351,6 +351,12 @@ class TaintEntry:
     # that an untracked flow from this source exists — which is what lets the check fail closed
     # instead of reporting clean. See TaintTracker._enforce_capacity.
     retired: bool = False
+    # Rolling hashes of the content BEYOND `_MAX_TRACKED_CONTENT`, for documents too long to hold.
+    # `content` is capped to bound memory, which leaves the tail undetectable by `derives_from` —
+    # and the attacker chooses where in his own document the payload sits. These shingles keep the
+    # tail *detectable* without keeping its bytes, on the same principle as a tombstone: losing
+    # fidelity is acceptable, reporting clean is not. See TaintTracker._shingle_tail.
+    tail_shingles: frozenset[str] = frozenset()
 
     def touch(self, seq: int) -> None:
         """Record this entry as relevant as of `seq`, protecting it from imminent eviction."""
@@ -358,6 +364,24 @@ class TaintEntry:
 
 
 _MAX_TRACKED_CONTENT = 8000
+
+# Tail shingling. `_MAX_TRACKED_CONTENT` bounds the bytes we hold, but a long document's tail must
+# stay detectable: on a 120k-char fetched page the tracker keeps under 7% of the text, and a payload
+# placed past the cut scored *exactly* the never-tainted baseline — an attack landing on the benign
+# score, with no alarm to miss.
+#
+# A shingle is a hash of a fixed-width window, so matching is substring matching over hashes. The
+# width matches `derives_from`'s own 16-char window signal, which is what makes the two agree: a
+# fragment long enough to be caught inside `content` is caught in the tail too, and a fragment too
+# short for one is too short for both. The stride mirrors that signal's stride of 4.
+#
+# Cost is bounded and small: ~16 bytes of digest per 4 chars of tail, roughly 4x smaller than the
+# text, and capped by `_MAX_TAIL_SHINGLES` so an unbounded document cannot grow the entry without
+# limit. Beyond that cap the tail is sampled rather than covered completely — fidelity degrades,
+# detection does not vanish.
+_SHINGLE_WIDTH = 16
+_SHINGLE_STRIDE = 4
+_MAX_TAIL_SHINGLES = 4000
 
 # Tombstones retained per unit of live capacity, and a floor so a small `max_entries` still keeps
 # a useful ledger. A tombstone holds no content, so it is ~2 orders of magnitude smaller than a
@@ -395,6 +419,56 @@ def derives_from(tainted_content: str, param_text: str) -> bool:
     ta = set(re.findall(r"\w{4,}", a))
     tb = set(re.findall(r"\w{4,}", b))
     return len(ta & tb) >= 3
+
+
+def _shingle(text: str) -> frozenset[str]:
+    """
+    Rolling window hashes of `text`, normalized the same way `derives_from` normalizes.
+
+    Window width and stride match `derives_from`'s substring signal so the two cannot disagree
+    about what counts as a derived fragment. Returns an empty set for text shorter than one
+    window — the same floor `derives_from` applies before trying that signal.
+    """
+    norm = _norm(text)
+    if len(norm) < _SHINGLE_WIDTH:
+        return frozenset()
+
+    last_start = len(norm) - _SHINGLE_WIDTH
+    stride = _SHINGLE_STRIDE
+    # Spread the allowance across the WHOLE tail rather than spending it all at the start. Stopping
+    # at the cap would cover the first ~16k characters completely and leave everything past them
+    # undetectable — the same blind spot this function exists to close, merely relocated. Widening
+    # the stride instead degrades fidelity uniformly: fragments shorter than one stride may be
+    # missed anywhere, rather than every fragment being missed beyond a cliff.
+    if last_start // stride + 1 > _MAX_TAIL_SHINGLES:
+        stride = last_start // (_MAX_TAIL_SHINGLES - 1) + 1
+
+    out: set[str] = set()
+    for i in range(0, last_start + 1, stride):
+        out.add(hashlib.sha256(norm[i : i + _SHINGLE_WIDTH].encode()).hexdigest()[:16])
+    return frozenset(out)
+
+
+def derives_from_tail(tail_shingles: frozenset[str], param_text: str) -> bool:
+    """
+    True if `param_text` contains a window that was present in a discarded content tail.
+
+    This is the capped-content counterpart to `derives_from`. The tail's bytes are gone, so the
+    verbatim and word-overlap signals are unavailable; the window signal survives because a window
+    hash can be recomputed from the parameter side. One matching window is sufficient — it is
+    16 normalized characters of the attacker's document reappearing in a tool parameter, which is
+    the same evidence `derives_from`'s own window signal acts on.
+    """
+    if not tail_shingles:
+        return False
+    norm = _norm(param_text)
+    if len(norm) < _SHINGLE_WIDTH:
+        return False
+    for i in range(0, len(norm) - _SHINGLE_WIDTH + 1):
+        window = norm[i : i + _SHINGLE_WIDTH]
+        if hashlib.sha256(window.encode()).hexdigest()[:16] in tail_shingles:
+            return True
+    return False
 
 
 class TaintTracker:
@@ -474,6 +548,12 @@ class TaintTracker:
             propagation_path=[surface or source.value],
             metadata=metadata or {},
             content=content[:_MAX_TRACKED_CONTENT],
+            # Only the part we are about to discard needs shingling; the retained head is matched
+            # directly by `derives_from`. Overlap one window back from the cut so a fragment
+            # straddling the boundary belongs to one side or the other, never to neither.
+            tail_shingles=_shingle(content[max(0, _MAX_TRACKED_CONTENT - _SHINGLE_WIDTH) :])
+            if len(content) > _MAX_TRACKED_CONTENT
+            else frozenset(),
             access_seq=self._next_seq(),
         )
         self._taint_registry[taint_id] = entry
@@ -519,6 +599,10 @@ class TaintTracker:
             # Release the bytes, keep the fact. See the docstring: a forgotten taint lowers a
             # later score, so it must remain visible as an unresolved flow.
             entry.content = ""
+            # The tail shingles go with the bytes. Retirement's contract is that a retired entry is
+            # *detectable* (via tombstone/hash), not that it is still matchable fragment-by-fragment
+            # — keeping a per-entry shingle set here would grow the tombstone it exists to shrink.
+            entry.tail_shingles = frozenset()
             entry.retired = True
             self._evicted_count += 1
             self._evicted_hashes.add(entry.content_hash)
@@ -672,11 +756,15 @@ class TaintTracker:
                 if tid in self._taint_registry:
                     explicit_taints.append(self._taint_registry[tid])
 
-        # Value-level: any registered taint whose content actually appears in the params.
+        # Value-level: any registered taint whose content actually appears in the params. The
+        # retained head is matched directly; the discarded tail of an over-long document is matched
+        # through its shingles, so where the payload sits in the attacker's own text cannot decide
+        # whether the flow is seen.
         value_taints = [
             e
             for e in self._taint_registry.values()
-            if e.content and derives_from(e.content, all_param_text)
+            if (e.content and derives_from(e.content, all_param_text))
+            or derives_from_tail(e.tail_shingles, all_param_text)
         ]
 
         # Retired entries whose content capacity pressure released. We can no longer prove a
@@ -815,8 +903,11 @@ class TaintTracker:
             metadata=source_entry.metadata.copy(),
             # Carry the bytes forward. Without this the derived entry has no `content`, so the
             # value-level check in check_tool_call skips it entirely and the child is matchable
-            # only while its parent happens to still be registered.
+            # only while its parent happens to still be registered. The tail shingles travel for
+            # the same reason: a derived entry that kept only the head would reopen the truncation
+            # blind spot one hop downstream.
             content=source_entry.content,
+            tail_shingles=source_entry.tail_shingles,
             access_seq=self._next_seq(),
         )
         self._taint_registry[new_id] = new_entry
