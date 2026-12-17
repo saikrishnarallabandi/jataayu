@@ -541,8 +541,33 @@ _INTERNAL_CONTEXT_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # of removing it. Stop only at characters that cannot continue a path in running prose
     # (whitespace, quotes, angle brackets, pipe); whitespace in particular must stay a terminator,
     # or a path mid-sentence would swallow the rest of the sentence.
+    #
+    # The ROOT list is the second half of the contract, and it was `/home` and `/home2` alone.
+    # Every other absolute root a real deployment writes — `/Users` (macOS), `/data`/`/data2`,
+    # `/opt`, `/srv`, `/var`, `/etc`, `/mnt`, `/media`, `/export`, `/root`, `/tmp` — scored 0.00
+    # and `sanitize()` echoed the full directory tree back onto the wire. The rule's own comment
+    # says the directory tree is the private part, so a root-keyed allowlist of two is a
+    # false-negative surface, not a scope: naming the machine's layout is the leak regardless of
+    # which top-level directory it starts from. `/export` only appeared to work, by matching the
+    # `/home/...` embedded in `/export/home/alice` — the span started mid-path and the redaction
+    # left `/export` behind, which is exactly the laundering failure described above.
+    #
+    # Windows and UNC roots are deliberately NOT here: they need a backslash-separated span and a
+    # different basename rule, so folding them into this regex would hand `_basename_only` a span
+    # it cannot split. `~/...` is likewise excluded — it names no machine layout.
+    #
+    # The leading `(?<!\w)(?<!//)` is REQUIRED, and only became required once the roots widened.
+    # `/home/` almost never appears inside a URL path, so the two-root rule was immune to URLs by
+    # accident; `/var/`, `/Users/`, `/opt/` and `/media/` are ordinary URL segments
+    # ("https://example.com/var/docs/guide"), and without the guard every such link scored 0.95 as
+    # a local path and had its path component rewritten to a basename by `_basename_only` — a
+    # published URL mangled into nonsense. `(?<!//)` rejects a segment that directly follows a
+    # scheme's "//" and `(?<!\w)` rejects one hanging off a host or a longer path, while a path in
+    # running prose (start of string, after a space, quote or bracket) still matches. A relative
+    # "var/model.py" never matches: the leading "/" is mandatory.
     (
-        r"/home2?/[^\s'\"<>|]+",
+        r"(?<!\w)(?<!//)/(?:home2?|Users|data2?|opt|srv|var|etc|mnt|media|export|root|tmp)/"
+        r"[^\s'\"<>|]+",
         ThreatType.PRIVACY_VIOLATION,
         0.95,
         "Absolute local filesystem path",
@@ -676,9 +701,18 @@ HARD RULES:
 # into an empty segment.
 _PATH_TRAILING_PUNCTUATION = ",;:!?)]}`'\""
 
-# A bare home directory: "/home/alice", "/home2/bob/". Its last segment is the account name,
-# so the keep-the-leaf rule below must not apply to it.
-_HOME_ROOT_ONLY = re.compile(r"^/home2?/[^/]+/?$", re.IGNORECASE)
+# A path that is nothing but a root plus ONE segment: "/home/alice", "/home2/bob/",
+# "/Users/alice", "/opt/acme-internal", "/export/home". That one segment is the whole secret —
+# an account name under a home root, a deployment name under "/opt" or "/srv" — and the
+# keep-the-leaf rule below must not apply to any of them.
+#
+# The root alternation is kept identical to the detection rule's on purpose: if a root can be
+# matched, its one-segment form must be able to reach this exception, or widening the detector
+# silently re-introduces the account-name leak the exception exists to stop.
+_HOME_ROOT_ONLY = re.compile(
+    r"^/(?:home2?|Users|data2?|opt|srv|var|etc|mnt|media|export|root|tmp)/[^/]+/?$",
+    re.IGNORECASE,
+)
 
 
 def _basename_only(match: re.Match) -> str:
