@@ -290,9 +290,9 @@ class TestTailMatchingCostIsPerCallNotPerEntry:
         calls: list[int] = []
         real = param_window_hashes
 
-        def counting(param_text: str) -> frozenset[str]:
+        def counting(param_text: str, wanted: frozenset[str] = frozenset()) -> frozenset[str]:
             calls.append(len(param_text))
-            return real(param_text)
+            return real(param_text, wanted)
 
         monkeypatch.setattr("jataayu.core.taint.param_window_hashes", counting)
 
@@ -316,9 +316,9 @@ class TestTailMatchingCostIsPerCallNotPerEntry:
         """Short documents carry no tail, so the parameter hashing is never paid at all."""
         calls: list[int] = []
 
-        def counting(param_text: str) -> frozenset[str]:
+        def counting(param_text: str, wanted: frozenset[str] = frozenset()) -> frozenset[str]:
             calls.append(len(param_text))
-            return param_window_hashes(param_text)
+            return param_window_hashes(param_text, wanted)
 
         monkeypatch.setattr("jataayu.core.taint.param_window_hashes", counting)
 
@@ -338,7 +338,7 @@ class TestTailMatchingCostIsPerCallNotPerEntry:
         shingles = tracker._taint_registry[tid].tail_shingles
 
         for text in (PAYLOAD, FILLER * 3, "", "x" * (_SHINGLE_WIDTH - 1), body[-200:]):
-            assert derives_from_tail_hashes(shingles, param_window_hashes(text)) is (
+            assert derives_from_tail_hashes(shingles, param_window_hashes(text, shingles)) is (
                 derives_from_tail(shingles, text)
             ), f"disagreement on {text[:40]!r}"
 
@@ -369,4 +369,122 @@ class TestTailMatchingCostIsPerCallNotPerEntry:
         shingles = tracker._taint_registry[tid].tail_shingles
         for pad in range(0, 8):
             text = ("z" * pad) + PAYLOAD
-            assert derives_from_tail_hashes(shingles, param_window_hashes(text)) is True, pad
+            assert (
+                derives_from_tail_hashes(shingles, param_window_hashes(text, shingles)) is True
+            ), pad
+
+
+class TestRetainedHashesAreBoundedByWhatIsTracked:
+    """
+    The parameter is the caller's: unbounded, attacker-influenced, and a document-sized write has a
+    distinct window at nearly every character. Retaining a digest per window made memory grow with
+    the REQUEST — a 746 KB CSV retained 763,676 digests (~98 MiB measured), enough to exhaust a
+    gateway under a 96 MiB limit while the streaming predecessor peaked at 34 MiB. These pin the
+    retained COUNT rather than a wall-clock or RSS number, which would be flaky under CI load.
+    """
+
+    @staticmethod
+    def _varied(n: int) -> str:
+        """A large parameter with a distinct window at nearly every offset."""
+        rng = random.Random(7)
+        alphabet = "abcdefghijklmnopqrstuvwxyz0123456789,\n"
+        return "".join(rng.choice(alphabet) for _ in range(n))
+
+    def test_a_large_nonmatching_parameter_retains_nothing(self) -> None:
+        """Hashes belonging to no tracked tail cannot change a verdict, so none is kept."""
+        body = _body_with_payload_at(9000)
+        tracker = TaintTracker()
+        tid = tracker.mark_tainted(body, TaintSource.WEB_PAGE, surface="web")
+        shingles = tracker._taint_registry[tid].tail_shingles
+
+        big = self._varied(200_000)
+        kept = param_window_hashes(big, shingles)
+        assert kept == frozenset(), f"retained {len(kept)} hashes for a nonmatching parameter"
+
+    def test_retention_is_bounded_by_the_tail_not_the_parameter(self) -> None:
+        """Even when the parameter DOES match, retention cannot exceed the tracked tail."""
+        body = _body_with_payload_at(9000)
+        tracker = TaintTracker()
+        tid = tracker.mark_tainted(body, TaintSource.WEB_PAGE, surface="web")
+        shingles = tracker._taint_registry[tid].tail_shingles
+
+        # The whole tracked document plus a large unrelated bulk: the matching side is bounded by
+        # the tail, and the unrelated bulk — the part that grows with the request — adds nothing.
+        param = body + self._varied(200_000)
+        kept = param_window_hashes(param, shingles)
+        assert kept, "a parameter containing the tracked document must still hit its tail"
+        assert len(kept) <= len(shingles) <= _MAX_TAIL_SHINGLES
+        assert kept <= shingles, "retained a hash that belongs to no tracked tail"
+
+    def test_a_document_sized_write_is_still_checked_against_a_full_registry(self) -> None:
+        """The bound is on memory, not on detection: the payload is still caught."""
+        tracker = TaintTracker()
+        for i in range(25):
+            tracker.mark_tainted(FILLER * 400 + f" filler{i}", TaintSource.WEB_PAGE, surface="web")
+        tracker.mark_tainted(
+            _body_with_payload_at(9000), TaintSource.GITHUB_ISSUE, surface="github-issue"
+        )
+        param = self._varied(100_000) + " " + PAYLOAD
+        assert tracker.check_tool_call("shell_exec", {"command": param}, taint_ids=[]).blocked
+
+
+class TestUndecodableFilenamesDoNotAbortTheCheck:
+    """
+    A POSIX filename with undecodable bytes reaches us as surrogate escapes inside a `str`. Strict
+    UTF-8 raises on those, and because the parameter scan is exhaustive it cannot stop before such a
+    window the way a streaming matcher that returned on an earlier hit could — so a filename turned
+    into a `UnicodeEncodeError` that aborted the check and returned no taint decision at all.
+    """
+
+    @staticmethod
+    def _surrogate_name() -> str:
+        import os
+
+        return os.fsdecode(b"export-\xff.csv")
+
+    def test_a_surrogate_escaped_name_does_not_raise(self) -> None:
+        body = _body_with_payload_at(9000)
+        tracker = TaintTracker()
+        tid = tracker.mark_tainted(body, TaintSource.WEB_PAGE, surface="web")
+        shingles = tracker._taint_registry[tid].tail_shingles
+        # The window that matches comes FIRST, so a streaming matcher would have returned before
+        # ever reaching the name; only the exhaustive form is exposed to it.
+        assert derives_from_tail(shingles, PAYLOAD + " " + self._surrogate_name()) is True
+
+    def test_the_decision_survives_a_matching_body_followed_by_such_a_name(self) -> None:
+        """The verdict must be the one the content earns, not an exception."""
+        tracker = TaintTracker()
+        tracker.mark_tainted(
+            _body_with_payload_at(9000), TaintSource.GITHUB_ISSUE, surface="github-issue"
+        )
+        result = tracker.check_tool_call(
+            "write_file",
+            {"content": PAYLOAD, "path": self._surrogate_name()},
+            taint_ids=[],
+        )
+        assert result.threat_level is not None
+
+    def test_ordinary_text_digests_are_unchanged(self) -> None:
+        """
+        `surrogatepass` differs from strict UTF-8 only on surrogates, so for text without any the
+        digests must be identical to what strict encoding produced. Compared against an independent
+        strict reference rather than against the function itself.
+        """
+        import hashlib
+
+        from jataayu.core.taint import _norm
+
+        body = _body_with_payload_at(9000)
+        tracker = TaintTracker()
+        tid = tracker.mark_tainted(body, TaintSource.WEB_PAGE, surface="web")
+        shingles = tracker._taint_registry[tid].tail_shingles
+
+        for text in (PAYLOAD, FILLER * 3, body[-200:]):
+            norm = _norm(text)
+            strict = {
+                hashlib.sha256(norm[i : i + _SHINGLE_WIDTH].encode()).hexdigest()[:16]
+                for i in range(0, len(norm) - _SHINGLE_WIDTH + 1)
+            }
+            assert param_window_hashes(text, shingles) == frozenset(strict & set(shingles)), text[
+                :40
+            ]

@@ -449,24 +449,44 @@ def _shingle(text: str) -> frozenset[str]:
     return frozenset(out)
 
 
-def param_window_hashes(param_text: str) -> frozenset[str]:
+def param_window_hashes(param_text: str, wanted: frozenset[str] = frozenset()) -> frozenset[str]:
     """
-    Every window hash `param_text` could contribute to a tail match, at stride 1.
+    Which of `wanted` the stride-1 window hashes of `param_text` reproduce.
 
     The parameter side is hashed at stride 1 because a fragment may be pasted at any offset,
     whereas `_shingle` samples the tail at a stride; a tail window and the parameter window that
     reproduces it agree only if one of the two sides is exhaustive. These hashes depend solely on
     the parameter text, so a caller comparing one parameter against many tracked entries computes
     them ONCE and intersects, rather than rehashing the same windows per entry.
+
+    `wanted` is the union of the tails still to be checked, and the return value is its subset that
+    the parameter hits. Retaining the hashes themselves would make memory grow with the PARAMETER:
+    a document-sized write has a distinct window at nearly every character, so a 746 KB CSV retained
+    763,676 digests and ~98 MiB — enough to exhaust a gateway under a 96 MiB process limit, while
+    the streaming predecessor peaked at 34 MiB. Nothing outside `wanted` can ever change a verdict,
+    and every tail is already bounded by `_MAX_TAIL_SHINGLES`, so filtering against it bounds
+    retention by what is tracked instead of by what the caller was handed. Passing an empty
+    `wanted` therefore returns empty — there is no tail for a hash to match.
+
+    Windows encode with `surrogatepass`. A POSIX filename with undecodable bytes reaches us as
+    surrogate escapes inside a `str` (`os.fsdecode(b"export-\\xff.csv")`), and strict UTF-8 raises
+    on those. Since the scan is exhaustive it cannot stop before such a window the way a streaming
+    matcher that returned on an earlier hit could, so strict encoding turned a filename into a
+    `UnicodeEncodeError` that aborted the whole check and returned no taint decision. Digests for
+    ordinary text are unaffected: `surrogatepass` differs from strict UTF-8 only on surrogates.
     """
+    if not wanted:
+        return frozenset()
     norm = _norm(param_text)
     if len(norm) < _SHINGLE_WIDTH:
         return frozenset()
     digest = hashlib.sha256
-    return frozenset(
-        digest(norm[i : i + _SHINGLE_WIDTH].encode()).hexdigest()[:16]
-        for i in range(0, len(norm) - _SHINGLE_WIDTH + 1)
-    )
+    hits: set[str] = set()
+    for i in range(0, len(norm) - _SHINGLE_WIDTH + 1):
+        h = digest(norm[i : i + _SHINGLE_WIDTH].encode(errors="surrogatepass")).hexdigest()[:16]
+        if h in wanted:
+            hits.add(h)
+    return frozenset(hits)
 
 
 def derives_from_tail(tail_shingles: frozenset[str], param_text: str) -> bool:
@@ -480,11 +500,12 @@ def derives_from_tail(tail_shingles: frozenset[str], param_text: str) -> bool:
     the same evidence `derives_from`'s own window signal acts on.
 
     Checking one parameter against several tails rehashes the parameter once per tail. Hoist
-    `param_window_hashes` out of that loop and use `derives_from_tail_hashes` instead.
+    `param_window_hashes` out of that loop, passing the union of those tails, and use
+    `derives_from_tail_hashes` instead.
     """
     if not tail_shingles:
         return False
-    return derives_from_tail_hashes(tail_shingles, param_window_hashes(param_text))
+    return derives_from_tail_hashes(tail_shingles, param_window_hashes(param_text, tail_shingles))
 
 
 def derives_from_tail_hashes(tail_shingles: frozenset[str], param_hashes: frozenset[str]) -> bool:
@@ -796,6 +817,13 @@ class TaintTracker:
         # entry made the cost the product of the registry size and the parameter length, which a
         # document-sized write against a full registry pays on EVERY guarded tool call. The
         # computation stays lazy: a registry with no capped entries never hashes the parameter.
+        #
+        # Only hashes belonging to some tracked tail are retained. The parameter is the caller's,
+        # unbounded and attacker-influenced, and a document-sized write has a distinct window at
+        # nearly every character; keeping all of them made memory grow with the request and
+        # exhausted the gateway on a large write. Every tail is bounded, so filtering against their
+        # union bounds retention by what is tracked. The verdict is unchanged — a hash in no tail
+        # cannot make any `isdisjoint` below come out differently.
         param_hashes: Optional[frozenset[str]] = None
         value_taints = []
         for e in self._taint_registry.values():
@@ -805,7 +833,10 @@ class TaintTracker:
             if not e.tail_shingles:
                 continue
             if param_hashes is None:
-                param_hashes = param_window_hashes(all_param_text)
+                tracked_tails = frozenset(
+                    h for entry in self._taint_registry.values() for h in entry.tail_shingles
+                )
+                param_hashes = param_window_hashes(all_param_text, tracked_tails)
             if derives_from_tail_hashes(e.tail_shingles, param_hashes):
                 value_taints.append(e)
 
