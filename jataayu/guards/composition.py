@@ -50,6 +50,11 @@ class CompositionRisk:
         risky_combinations: Cross-skill dangerous capability combos, each:
             {"capabilities": [...], "description": str, "contributors": {cap: [skills]},
              "fragmented": bool, "endorsed_contributors": [skills]}.
+        self_contained_combos: Dangerous combos realized *within* a single skill, each:
+            {"capabilities": [...], "description": str, "skills": [skills]}. Intra-skill
+            rather than compositional — reported separately so `risky_combinations` keeps
+            its cross-skill meaning — but still a realized dangerous capability set, so it
+            raises the verdict to at least REVIEW.
         policy_violations: Capabilities the agent policy forbids, each:
             {"capability": str, "contributors": [skills], "reason": str}.
         trust_transfer: Endorsed skills that contribute a dangerous capability to a
@@ -64,6 +69,7 @@ class CompositionRisk:
     per_skill_capabilities: dict[str, list[str]] = field(default_factory=dict)
     aggregate_capabilities: list[str] = field(default_factory=list)
     risky_combinations: list[dict] = field(default_factory=list)
+    self_contained_combos: list[dict] = field(default_factory=list)
     policy_violations: list[dict] = field(default_factory=list)
     trust_transfer: list[dict] = field(default_factory=list)
     individually_flagged: list[dict] = field(default_factory=list)
@@ -80,6 +86,7 @@ class CompositionRisk:
             "per_skill_capabilities": self.per_skill_capabilities,
             "aggregate_capabilities": self.aggregate_capabilities,
             "risky_combinations": self.risky_combinations,
+            "self_contained_combos": self.self_contained_combos,
             "policy_violations": self.policy_violations,
             "trust_transfer": self.trust_transfer,
             "individually_flagged": self.individually_flagged,
@@ -90,6 +97,7 @@ class CompositionRisk:
         return (
             f"CompositionRisk(verdict={self.verdict}, skills={len(self.skills)}, "
             f"risky_combos={len(self.risky_combinations)}, "
+            f"self_contained={len(self.self_contained_combos)}, "
             f"policy_violations={len(self.policy_violations)}, "
             f"trust_transfer={len(self.trust_transfer)})"
         )
@@ -183,11 +191,28 @@ def check_skillset(
 
     # --- cross-skill dangerous combinations ---
     risky_combinations: list[dict] = []
+    self_contained: list[dict] = []
     for combo, description in DANGEROUS_COMBOS:
         if not combo.issubset(aggregate):
             continue
-        # Skip combos already fully held by one skill — that's intra-skill (P0's job).
-        if any(combo.issubset(caps) for caps in per_skill.values()):
+        # A combo fully held by one skill is intra-skill, not a *cross-skill* combo, so it
+        # stays out of risky_combinations (that list is defined by its contributor map).
+        # It is still a realized dangerous capability set, so it is reported separately and
+        # still reaches the verdict: reporting it only when the caller supplies a per-skill
+        # verdict made the result depend on HOW the set was described rather than on what it
+        # can do. A dict with 'capabilities' and no 'verdict' is a documented input form, and
+        # for it the intra-skill combo was dropped silently — one skill holding
+        # reads_secrets+network_write scored SAFE while the same capabilities split across
+        # two skills scored REVIEW.
+        holders = sorted(n for n, caps in per_skill.items() if combo.issubset(caps))
+        if holders:
+            self_contained.append(
+                {
+                    "capabilities": sorted(combo),
+                    "description": description,
+                    "skills": holders,
+                }
+            )
             continue
         contributors = {
             cap: sorted(n for n, caps in per_skill.items() if cap in caps) for cap in sorted(combo)
@@ -261,9 +286,20 @@ def check_skillset(
                 }
             )
 
-    verdict = _rollup(individually_flagged, risky_combinations, policy_violations, trust_transfer)
+    verdict = _rollup(
+        individually_flagged,
+        risky_combinations,
+        policy_violations,
+        trust_transfer,
+        self_contained,
+    )
     explanation = _explain(
-        verdict, risky_combinations, policy_violations, individually_flagged, trust_transfer
+        verdict,
+        risky_combinations,
+        policy_violations,
+        individually_flagged,
+        trust_transfer,
+        self_contained,
     )
 
     return CompositionRisk(
@@ -272,6 +308,7 @@ def check_skillset(
         per_skill_capabilities={n: sorted(c) for n, c in per_skill.items()},
         aggregate_capabilities=sorted(aggregate),
         risky_combinations=risky_combinations,
+        self_contained_combos=self_contained,
         policy_violations=policy_violations,
         trust_transfer=trust_transfer,
         individually_flagged=individually_flagged,
@@ -292,7 +329,13 @@ def _resolve_agent_policy(policy: Any, agent: Optional[str]):
     return None
 
 
-def _rollup(individually_flagged, risky_combinations, policy_violations, trust_transfer) -> str:
+def _rollup(
+    individually_flagged,
+    risky_combinations,
+    policy_violations,
+    trust_transfer,
+    self_contained_combos=(),
+) -> str:
     # Endorsement laundering a dangerous capability is install-blockable. This is
     # jataayu's own defensive stance (endorsement is not a security property), not a
     # sourced benchmark number — see CHANGELOG for the SCR-Bench citation correction.
@@ -302,13 +345,18 @@ def _rollup(individually_flagged, risky_combinations, policy_violations, trust_t
         or any(f["verdict"] == "MALICIOUS" for f in individually_flagged)
     ):
         return "MALICIOUS"
-    if risky_combinations or individually_flagged:
+    if risky_combinations or individually_flagged or self_contained_combos:
         return "REVIEW"
     return "SAFE"
 
 
 def _explain(
-    verdict, risky_combinations, policy_violations, individually_flagged, trust_transfer=()
+    verdict,
+    risky_combinations,
+    policy_violations,
+    individually_flagged,
+    trust_transfer=(),
+    self_contained_combos=(),
 ) -> str:
     if verdict == "SAFE":
         return "No compositional risk: capability set is benign and policy-compliant."
@@ -327,6 +375,14 @@ def _explain(
         parts.append(
             f"{len(risky_combinations)} dangerous cross-skill combination(s){frag_note}: "
             + "; ".join(c["description"] for c in risky_combinations[:3])
+        )
+    if self_contained_combos:
+        parts.append(
+            f"{len(self_contained_combos)} dangerous capability set(s) held within a single "
+            "skill: "
+            + "; ".join(
+                f"{c['description']} [{', '.join(c['skills'])}]" for c in self_contained_combos[:3]
+            )
         )
     mal = [f["skill"] for f in individually_flagged if f["verdict"] == "MALICIOUS"]
     rev = [f["skill"] for f in individually_flagged if f["verdict"] == "REVIEW"]
