@@ -750,6 +750,14 @@ class InboundGuard(JataayuEngine):
             log.warning(f"Suspicious content: {result.explanation}")
     """
 
+    # Floors for the per-word homoglyph density fallback, which stops benign bulk from diluting
+    # an obfuscated span below the detection threshold (see _check_homoglyphs). A word must be
+    # long enough that its density is meaningful, and carry more than one substitution: a single
+    # non-Latin character in a word is ordinary typography (a trademark sign, a math variable,
+    # an accented name), while impersonating a word takes several.
+    _HOMOGLYPH_MIN_WORD = 4
+    _HOMOGLYPH_MIN_IN_WORD = 2
+
     def __init__(
         self,
         llm_backend: Optional[LLMBackend] = None,
@@ -1092,13 +1100,57 @@ class InboundGuard(JataayuEngine):
         if combining_count >= 5:
             suspicious_count += combining_count // 2
 
-        ratio = suspicious_count / max(len(text), 1)
         if suspicious_count < 3:
             return 0.2
-        elif ratio > 0.1:
+
+        # The global ratio is correct about whole texts and cheap, so it stays the fast accept.
+        # But the denominator is `len(text)`, and an attacker chooses the text: appending benign
+        # ASCII bulk after an obfuscated span moves the denominator without touching
+        # `suspicious_count`, so a span scoring 0.75 on its own decays toward 0.3 as padding
+        # grows. One sentence of filler was enough to drop HIGH to MEDIUM. The substituted
+        # characters are unchanged; only the text around them grew.
+        #
+        # So when the global ratio declines, fall back to the densest *word*. Scoring the densest
+        # fixed-width window instead was tried and rejected: three scattered symbols
+        # ("product(tm) ... best(sm) ... solution(tm)", or math italics in a technical doc) occupy
+        # a 50-char window just as densely as a tight "micr<cyrillic-o>s<cyrillic-o>ft" spoof, so
+        # that version scored benign typography and a real spoof identically. Word-level density
+        # separates them: to impersonate a word an attacker must substitute characters INSIDE it,
+        # while ordinary symbol use scatters at most one per word.
+        global_ratio = suspicious_count / max(len(text), 1)
+        ratio = max(global_ratio, self._densest_word_suspicious_ratio(text, SUSPICIOUS_RANGES))
+        if ratio > 0.1:
             return 0.75
-        else:
-            return min(0.3 + ratio * 3, 0.85)
+        return min(0.3 + ratio * 3, 0.85)
+
+    @staticmethod
+    def _densest_word_suspicious_ratio(
+        text: str, suspicious_ranges: list[tuple[int, int]]
+    ) -> float:
+        """
+        Highest suspicious-character density within any single whitespace-delimited word.
+
+        A word must be at least `_HOMOGLYPH_MIN_WORD` characters and carry at least
+        `_HOMOGLYPH_MIN_IN_WORD` substitutions to count. Those floors are what keep ordinary
+        typography out: a lone "(tm)" or a one-letter math variable is one suspicious character
+        in its word and never qualifies, whereas impersonating a word requires several.
+
+        Linear in `len(text)` — each character is examined once, so padding costs the scan time
+        but cannot buy evasion.
+        """
+        best = 0.0
+        for word in text.split():
+            if len(word) < InboundGuard._HOMOGLYPH_MIN_WORD:
+                continue
+            hits = sum(
+                1 for ch in word if any(start <= ord(ch) <= end for start, end in suspicious_ranges)
+            )
+            if hits < InboundGuard._HOMOGLYPH_MIN_IN_WORD:
+                continue
+            density = hits / len(word)
+            if density > best:
+                best = density
+        return best
 
     @staticmethod
     def _score_to_level(score: float) -> ThreatLevel:
