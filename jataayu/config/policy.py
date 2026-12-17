@@ -92,6 +92,7 @@ API without loading anything yourself:
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 from dataclasses import dataclass, field
@@ -168,32 +169,46 @@ class AgentPolicy:
         defaults: they are not policy-settable (see _DEAD_KEYS), so there is nothing
         here to carry.
 
+        The lists are copied on the way out. `_string_list` copies at *parse*, which
+        stops two agents from sharing one `defaults:` list, but this method is one of
+        the two boundaries that docstring names: a PrivacyConfig handed to an
+        OutboundGuard that mutated `protected_names` would edit the live policy, and a
+        name dropped from that list stops being redacted for every later call.
+
         Returns:
             PrivacyConfig instance configured from this policy.
         """
         from jataayu.guards.outbound import PrivacyConfig
 
         return PrivacyConfig(
-            protected_names=self.protected_names,
-            internal_codenames=self.internal_codenames,
-            gtm_codenames=self.gtm_codenames,
+            protected_names=list(self.protected_names),
+            internal_codenames=list(self.internal_codenames),
+            gtm_codenames=list(self.gtm_codenames),
             check_credentials=self.check_credentials,
-            disabled_cred_rules=self.disabled_cred_rules,
+            disabled_cred_rules=list(self.disabled_cred_rules),
             check_high_entropy=self.check_high_entropy,
         )
 
     def to_dict(self) -> dict:
+        """Export this agent policy as a plain dict of *copies*.
+
+        Every mutable value is copied for the reason `_string_list` gives: this is the
+        other boundary it names. Returning the live lists let a caller that serialises,
+        diffs or edits the export silently rewrite enforcement —
+        `to_dict()["forbidden_capabilities"].clear()` un-forbids every capability, and
+        `to_dict()["protected_names"].remove(name)` un-redacts a person.
+        """
         return {
             "name": self.name,
-            "protected_names": self.protected_names,
-            "internal_codenames": self.internal_codenames,
-            "gtm_codenames": self.gtm_codenames,
+            "protected_names": list(self.protected_names),
+            "internal_codenames": list(self.internal_codenames),
+            "gtm_codenames": list(self.gtm_codenames),
             "check_credentials": self.check_credentials,
-            "disabled_cred_rules": self.disabled_cred_rules,
-            "allowed_capabilities": self.allowed_capabilities,
-            "forbidden_capabilities": self.forbidden_capabilities,
+            "disabled_cred_rules": list(self.disabled_cred_rules),
+            "allowed_capabilities": list(self.allowed_capabilities),
+            "forbidden_capabilities": list(self.forbidden_capabilities),
             "mode": self.mode,
-            "tool_effects": self.tool_effects,
+            "tool_effects": dict(self.tool_effects),
             "strict_unknown_tools": self.strict_unknown_tools,
         }
 
@@ -358,9 +373,14 @@ def _string_list(value: Any, where: str, key: str) -> list[str]:
     container check, but every consumer compares against a str, so it matches nothing.
     Note YAML 1.1 folds `[on, off]` to booleans, which is exactly this case.
 
-    The returned list is always a copy: to_dict() and to_privacy_config() hand these
-    lists out past the module boundary, so an aliased `defaults:` list lets one
-    caller's mutation poison every agent.
+    The returned list is always a copy, so an aliased `defaults:` list cannot let one
+    agent's mutation poison every agent sharing it.
+
+    That copy is *parse-time only* and does not by itself keep the promise at the
+    module boundary: to_dict() and to_privacy_config() hand these lists onward, and
+    until they copied too, a caller mutating the export rewrote the live policy. Each
+    of those methods now copies on the way out — see their docstrings. Keep both: this
+    one isolates agents from each other, theirs isolate callers from the policy.
     """
     if value is None:
         return []
@@ -568,11 +588,18 @@ class Policy:
         return list(self.agents.keys())
 
     def to_dict(self) -> dict:
+        """Export the whole policy as a plain dict of copies.
+
+        `defaults` and `global_surface_overrides` are deep-copied, not `dict()`-copied:
+        their *values* are the lists `_string_list` guards, so a shallow copy still
+        hands out the live `defaults["protected_names"]`. AgentPolicy.to_dict() already
+        copies each agent's own fields.
+        """
         return {
             "version": self.version,
-            "defaults": self.defaults,
+            "defaults": copy.deepcopy(self.defaults),
             "agents": {k: v.to_dict() for k, v in self.agents.items()},
-            "global_surface_overrides": self.global_surface_overrides,
+            "global_surface_overrides": copy.deepcopy(self.global_surface_overrides),
         }
 
 
