@@ -449,6 +449,26 @@ def _shingle(text: str) -> frozenset[str]:
     return frozenset(out)
 
 
+def param_window_hashes(param_text: str) -> frozenset[str]:
+    """
+    Every window hash `param_text` could contribute to a tail match, at stride 1.
+
+    The parameter side is hashed at stride 1 because a fragment may be pasted at any offset,
+    whereas `_shingle` samples the tail at a stride; a tail window and the parameter window that
+    reproduces it agree only if one of the two sides is exhaustive. These hashes depend solely on
+    the parameter text, so a caller comparing one parameter against many tracked entries computes
+    them ONCE and intersects, rather than rehashing the same windows per entry.
+    """
+    norm = _norm(param_text)
+    if len(norm) < _SHINGLE_WIDTH:
+        return frozenset()
+    digest = hashlib.sha256
+    return frozenset(
+        digest(norm[i : i + _SHINGLE_WIDTH].encode()).hexdigest()[:16]
+        for i in range(0, len(norm) - _SHINGLE_WIDTH + 1)
+    )
+
+
 def derives_from_tail(tail_shingles: frozenset[str], param_text: str) -> bool:
     """
     True if `param_text` contains a window that was present in a discarded content tail.
@@ -458,17 +478,27 @@ def derives_from_tail(tail_shingles: frozenset[str], param_text: str) -> bool:
     hash can be recomputed from the parameter side. One matching window is sufficient — it is
     16 normalized characters of the attacker's document reappearing in a tool parameter, which is
     the same evidence `derives_from`'s own window signal acts on.
+
+    Checking one parameter against several tails rehashes the parameter once per tail. Hoist
+    `param_window_hashes` out of that loop and use `derives_from_tail_hashes` instead.
     """
     if not tail_shingles:
         return False
-    norm = _norm(param_text)
-    if len(norm) < _SHINGLE_WIDTH:
+    return derives_from_tail_hashes(tail_shingles, param_window_hashes(param_text))
+
+
+def derives_from_tail_hashes(tail_shingles: frozenset[str], param_hashes: frozenset[str]) -> bool:
+    """
+    `derives_from_tail` with the parameter side already hashed by `param_window_hashes`.
+
+    Separated so that the parameter hashing — which depends only on the parameter text — can be
+    computed once per tool call and reused across every tracked entry, instead of being repeated
+    for each one. A set intersection decides the same question the per-window loop did: the two
+    agree exactly, because the loop tested membership of those same hashes in this same set.
+    """
+    if not tail_shingles or not param_hashes:
         return False
-    for i in range(0, len(norm) - _SHINGLE_WIDTH + 1):
-        window = norm[i : i + _SHINGLE_WIDTH]
-        if hashlib.sha256(window.encode()).hexdigest()[:16] in tail_shingles:
-            return True
-    return False
+    return not tail_shingles.isdisjoint(param_hashes)
 
 
 class TaintTracker:
@@ -760,12 +790,24 @@ class TaintTracker:
         # retained head is matched directly; the discarded tail of an over-long document is matched
         # through its shingles, so where the payload sits in the attacker's own text cannot decide
         # whether the flow is seen.
-        value_taints = [
-            e
-            for e in self._taint_registry.values()
-            if (e.content and derives_from(e.content, all_param_text))
-            or derives_from_tail(e.tail_shingles, all_param_text)
-        ]
+        #
+        # The parameter's window hashes depend only on the parameter text, so they are computed at
+        # most once for the whole call and intersected against each tail. Recomputing them per
+        # entry made the cost the product of the registry size and the parameter length, which a
+        # document-sized write against a full registry pays on EVERY guarded tool call. The
+        # computation stays lazy: a registry with no capped entries never hashes the parameter.
+        param_hashes: Optional[frozenset[str]] = None
+        value_taints = []
+        for e in self._taint_registry.values():
+            if e.content and derives_from(e.content, all_param_text):
+                value_taints.append(e)
+                continue
+            if not e.tail_shingles:
+                continue
+            if param_hashes is None:
+                param_hashes = param_window_hashes(all_param_text)
+            if derives_from_tail_hashes(e.tail_shingles, param_hashes):
+                value_taints.append(e)
 
         # Retired entries whose content capacity pressure released. We can no longer prove a
         # parameter derives from them, so we must not claim a value match — but we must not report
