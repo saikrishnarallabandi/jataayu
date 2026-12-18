@@ -444,6 +444,27 @@ def derives_from(tainted_content: str, param_text: str) -> bool:
     return len(ta & tb) >= 3
 
 
+def _content_digest(text: str) -> str:
+    """
+    The 16-hex content hash used for identity, tombstones and eviction checks.
+
+    Every site that hashes caller-supplied text goes through here so the encoding cannot drift
+    between them. Identity only holds if the string tracked and the string later queried hash
+    identically, and these sites are compared against each other across calls — `mark_tainted`
+    writes the digest, `_tombstones_matching` and `was_evicted` read it back — so a single
+    divergent `encode()` silently breaks the match rather than raising anywhere visible.
+
+    `surrogatepass` for the same reason `_shingle` needs it, and with a sharper consequence.
+    Content arriving from the filesystem carries undecodable bytes as surrogate escapes inside a
+    `str` (`os.fsdecode(b"export-\\xff.csv")`), and strict UTF-8 raises on those. This digest is
+    computed on the first line of `mark_tainted`, before the entry exists, so the exception
+    propagated out of the tracking call and left the registry with NO entry — not a document
+    scored as untainted, a document never tracked at all, at any size. A single attacker-chosen
+    byte in a filename therefore disabled taint tracking for everything it appeared in.
+    """
+    return hashlib.sha256(text.encode(errors="surrogatepass")).hexdigest()[:16]
+
+
 def _shingle(text: str) -> frozenset[str]:
     """
     Rolling window hashes of `text`, normalized the same way `derives_from` normalizes.
@@ -451,6 +472,16 @@ def _shingle(text: str) -> frozenset[str]:
     Window width and stride match `derives_from`'s substring signal so the two cannot disagree
     about what counts as a derived fragment. Returns an empty set for text shorter than one
     window — the same floor `derives_from` applies before trying that signal.
+
+    Windows encode with `surrogatepass`, matching the parameter side exactly. Both halves of the
+    capped-content check must agree byte-for-byte on a window's digest or the tail it indexes is
+    unmatchable, so the encoding is part of the hash contract and not a local detail. Strict UTF-8
+    here was worse than a disagreement: this side runs inside `mark_tainted`, before any verdict
+    exists, so an undecodable filename anywhere in a discarded tail
+    (`os.fsdecode(b"export-\\xff.csv")`, which reaches us as surrogate escapes inside a `str`)
+    raised `UnicodeEncodeError` out of the tracking call itself and left the registry with NO
+    entry for that content — the document was not scored as untainted, it was never tracked at
+    all. One attacker-chosen byte in a filename disabled tracking for the whole document.
     """
     norm = _norm(text)
     if len(norm) < _SHINGLE_WIDTH:
@@ -468,7 +499,11 @@ def _shingle(text: str) -> frozenset[str]:
 
     out: set[str] = set()
     for i in range(0, last_start + 1, stride):
-        out.add(hashlib.sha256(norm[i : i + _SHINGLE_WIDTH].encode()).hexdigest()[:16])
+        out.add(
+            hashlib.sha256(norm[i : i + _SHINGLE_WIDTH].encode(errors="surrogatepass")).hexdigest()[
+                :16
+            ]
+        )
     return frozenset(out)
 
 
@@ -802,7 +837,7 @@ class TaintTracker:
         Returns:
             taint_id: Unique ID for this taint entry (use in check_tool_call).
         """
-        content_hash = hashlib.sha256(content.encode()).hexdigest()[:16]
+        content_hash = _content_digest(content)
         taint_id = f"taint_{content_hash}_{int(time.time() * 1000) % 100000}"
 
         entry = TaintEntry(
@@ -924,14 +959,14 @@ class TaintTracker:
         """
         if not self._evicted_hashes:
             return []
-        digest = hashlib.sha256(param_text.encode()).hexdigest()[:16]
+        digest = _content_digest(param_text)
         if digest not in self._evicted_hashes:
             return []
         return [e for e in self._taint_registry.values() if e.retired and e.content_hash == digest]
 
     def was_evicted(self, content: str) -> bool:
         """True if content with this exact hash was previously tracked and then evicted."""
-        return hashlib.sha256(content.encode()).hexdigest()[:16] in self._evicted_hashes
+        return _content_digest(content) in self._evicted_hashes
 
     def mark_tainted_from_surface(
         self,

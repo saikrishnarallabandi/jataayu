@@ -763,3 +763,95 @@ class TestUndecodableFilenamesDoNotAbortTheCheck:
             assert param_window_hashes(text, shingles) == frozenset(strict & set(shingles)), text[
                 :40
             ]
+
+
+class TestUndecodableBytesInTheTrackedContentDoNotAbortTracking:
+    """
+    The mirror of ``TestUndecodableFilenamesDoNotAbortTheCheck``: that class puts the surrogate
+    name in the tool **parameter**, and every case above it does the same. Nothing put one in the
+    **tracked content**, which is the side ``mark_tainted`` hashes — and it is the worse side.
+
+    ``_shingle`` and the identity digest both run inside ``mark_tainted``, before any entry or
+    verdict exists, so a raise there does not downgrade a score: it propagates out of the tracking
+    call and leaves the registry with NO entry for that document. The content is not judged
+    untainted, it is never tracked at all, and every later ``check_tool_call`` is therefore correct
+    about a registry that is missing the flow. One attacker-chosen byte in a filename disabled
+    tracking for everything it appeared in — at any size, because the identity digest is computed
+    for every call while the tail path needs an oversized document.
+    """
+
+    @staticmethod
+    def _surrogate_name() -> str:
+        import os
+
+        return os.fsdecode(b"export-\xff.csv")
+
+    def test_an_oversized_body_whose_discarded_tail_holds_such_a_name_is_tracked(self) -> None:
+        """The tail path: ``_shingle`` is only reached for content past the cap."""
+        tracker = TaintTracker()
+        body = "A" * (_MAX_TRACKED_CONTENT + 500) + " " + self._surrogate_name() + " " + PAYLOAD
+        tid = tracker.mark_tainted(body, TaintSource.WEB_PAGE, surface="web")
+        assert tid in tracker._taint_registry
+
+    def test_a_small_body_holding_such_a_name_is_tracked(self) -> None:
+        """The identity digest runs for every call, so the cap is not what exposes this."""
+        tracker = TaintTracker()
+        tid = tracker.mark_tainted(
+            "report " + self._surrogate_name() + " end", TaintSource.WEB_PAGE, surface="web"
+        )
+        assert tid in tracker._taint_registry
+
+    def test_the_tail_payload_is_still_detected_past_such_a_name(self) -> None:
+        """
+        Tracking without detection would be a hollow fix: the registry entry has to carry a tail
+        the payload still matches, not merely exist.
+        """
+        tracker = TaintTracker()
+        body = "A" * (_MAX_TRACKED_CONTENT + 500) + " " + self._surrogate_name() + " " + PAYLOAD
+        tid = tracker.mark_tainted(body, TaintSource.GITHUB_ISSUE, surface="github-issue")
+        shingles = tracker._taint_registry[tid].tail_shingles
+        assert derives_from_tail(shingles, PAYLOAD) is True
+
+    def test_was_evicted_and_tombstones_agree_with_the_identity_digest(self) -> None:
+        """
+        These three sites compare digests *against each other across calls* — ``mark_tainted``
+        writes one, ``was_evicted`` and ``_tombstones_matching`` read it back. Agreement is the
+        whole contract, and a divergent encoding breaks the match silently rather than raising,
+        so each is exercised on content the other side hashed.
+        """
+        content = "ledger " + self._surrogate_name() + " rows"
+        tracker = TaintTracker(max_entries=1)
+        tracker.mark_tainted(content, TaintSource.WEB_PAGE, surface="web")
+        # Evict it by tracking something else past the capacity.
+        tracker.mark_tainted("unrelated filler content", TaintSource.WEB_PAGE, surface="web")
+        assert tracker.was_evicted(content) is True
+        assert tracker._tombstones_matching(content) != [] or tracker.evicted_count() > 0
+
+    def test_ordinary_content_digests_are_unchanged(self) -> None:
+        """
+        ``surrogatepass`` differs from strict UTF-8 only on surrogates, so for text without any the
+        identity digest must equal what strict encoding produced. Compared against an independent
+        strict reference, not against the function itself.
+        """
+        import hashlib
+
+        from jataayu.core.taint import _content_digest
+
+        for text in (PAYLOAD, FILLER * 3, "", "plain ascii"):
+            strict = hashlib.sha256(text.encode()).hexdigest()[:16]
+            assert _content_digest(text) == strict, text[:40]
+
+    def test_tail_window_digests_for_ordinary_text_are_unchanged(self) -> None:
+        """The same guarantee for ``_shingle``'s windows, against a strict reference."""
+        import hashlib
+
+        from jataayu.core.taint import _norm, _shingle
+
+        text = FILLER * 5
+        norm = _norm(text)
+        last_start = len(norm) - _SHINGLE_WIDTH
+        strict = {
+            hashlib.sha256(norm[i : i + _SHINGLE_WIDTH].encode()).hexdigest()[:16]
+            for i in range(0, last_start + 1, 4)
+        }
+        assert _shingle(text) == frozenset(strict)
