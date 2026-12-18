@@ -37,7 +37,7 @@ import re
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 from jataayu.core.normalize import normalize_surface, reject_non_str_tool_name
 from jataayu.core.threat import (
@@ -352,12 +352,34 @@ class TaintEntry:
     # that an untracked flow from this source exists — which is what lets the check fail closed
     # instead of reporting clean. See TaintTracker._enforce_capacity.
     retired: bool = False
-    # Rolling hashes of the content BEYOND `_MAX_TRACKED_CONTENT`, for documents too long to hold.
+    # Whether this entry's content was capped, i.e. whether a discarded tail exists for it at all.
     # `content` is capped to bound memory, which leaves the tail undetectable by `derives_from` —
-    # and the attacker chooses where in his own document the payload sits. These shingles keep the
-    # tail *detectable* without keeping its bytes, on the same principle as a tombstone: losing
-    # fidelity is acceptable, reporting clean is not. See TaintTracker._shingle_tail.
-    tail_shingles: frozenset[str] = frozenset()
+    # and the attacker chooses where in his own document the payload sits. The tail's window hashes
+    # keep it *detectable* without keeping its bytes, on the same principle as a tombstone: losing
+    # fidelity is acceptable, reporting clean is not.
+    #
+    # The hashes themselves live in the owning tracker's `_tail_index`, keyed by digest, because a
+    # tool call must answer "which tails does this window belong to" for every window of a parameter
+    # — a question a per-entry set answers only by being rescanned once per entry. This flag is what
+    # `check_tool_call` reads to decide an entry is tail-matchable; `tail_shingles` reconstructs the
+    # digests from the index for callers that want them.
+    has_tail: bool = False
+    # Set by the tracker that owns this entry, so `tail_shingles` can read the shared index. An
+    # entry constructed outside a tracker simply has no tail.
+    _tracker: Optional[TaintTracker] = field(default=None, repr=False, compare=False)
+
+    @property
+    def tail_shingles(self) -> frozenset[str]:
+        """
+        This entry's discarded-tail window hashes, reconstructed from the owning tracker's index.
+
+        Materializing them costs a walk of the index, so nothing on the hot path uses this — a tool
+        call queries the index by digest instead. It exists for callers and tests that reason about
+        one entry's tail directly.
+        """
+        if not self.has_tail or self._tracker is None:
+            return frozenset()
+        return self._tracker._tail_shingles_for(self.taint_id)
 
     def touch(self, seq: int) -> None:
         """Record this entry as relevant as of `seq`, protecting it from imminent eviction."""
@@ -548,6 +570,12 @@ def tails_matching_param(tails: Sequence[tuple[Any, frozenset[str]]], param_text
     Keys are returned unordered; the caller decides precedence, since a set cannot carry registry
     order. Every matching key is returned, not just the first, so a caller collecting all matches
     and one taking the earliest both get what they need.
+
+    NOT the tracker's path. `TaintTracker` keys its tails by digest in one index
+    (`_tail_ids_matching_param`), because batching still rechecks every pending tail once per batch:
+    a 748 KB write against 150 tracked documents ran 182 drains x 150 tails = 27,300 intersections
+    for a verdict none of those tails could change. This remains for a caller holding tails that are
+    not in a tracker — correct, and linear in the tails for a parameter that matches none of them.
     """
     if not tails:
         return set()
@@ -629,10 +657,131 @@ class TaintTracker:
         # Monotonic access clock backing TaintEntry.access_seq. See that field for why a counter
         # and not time.time().
         self._seq = 0
+        # digest -> the taint ids whose discarded tail contains that window. This REPLACES per-entry
+        # tail storage (see `_tail_index_add`); `TaintEntry.tail_shingles` reads back out of it.
+        #
+        # One dict lookup per parameter window answers every capped entry at once. The batched
+        # intersection this replaced rechecked every pending tail once per batch, so a large write
+        # unrelated to anything tracked paid the registry size again on each: 150 tracked documents
+        # against a 748 KB write cost 182 drains x 150 tails = 27,300 set intersections, none of
+        # which could contribute to the verdict. A lookup keyed by the digest cannot do that work —
+        # a window either names tainted ids or it does not.
+        #
+        # Replacing rather than duplicating is the whole constraint. Holding both forms for the
+        # fixture above measured 56 MiB of frozensets plus 176 MiB of index; as the sole storage the
+        # index costs 20.0 MiB against the frozensets' 18.8 MiB, 1.07x. A second index over the
+        # tracker is what the previous two fixes each removed, and it must not come back here.
+        self._tail_index: dict[str, Union[str, set[str]]] = {}
+        # Live window count per taint id: what `tail_shingles` reconstructs from, and the refcount
+        # that makes shared tails safe. `propagate_taint` hands parent and child the SAME digests,
+        # so retiring one must not strip the other's windows out of the index.
+        self._tail_counts: dict[str, int] = {}
 
     def _next_seq(self) -> int:
         self._seq += 1
         return self._seq
+
+    def _tail_index_add(self, taint_id: str, shingles: frozenset[str]) -> None:
+        """
+        Record `taint_id` under each of `shingles` in the reverse index.
+
+        A digest maps to a bare id while only one entry holds it, and widens to a set on the second.
+        Two entries sharing a tail is the ordinary case, not the exception — `propagate_taint`
+        carries the parent's digests to the child, and identical content tainted from two surfaces
+        shingles identically — so the shared case must keep EVERY id. Collapsing to one would make
+        the second taint unmatchable, which is the silent downgrade this whole mechanism exists to
+        prevent. The bare-id form is what keeps replacement at 1.07x the frozensets it replaces; a
+        one-element set per digest is several times the dict entry holding it.
+        """
+        if not shingles:
+            return
+        entry = self._taint_registry.get(taint_id)
+        if entry is not None:
+            entry.has_tail = True
+            entry._tracker = self
+        index = self._tail_index
+        for h in shingles:
+            current = index.get(h)
+            if current is None:
+                index[h] = taint_id
+            elif type(current) is str:
+                if current != taint_id:
+                    index[h] = {current, taint_id}
+            else:
+                current.add(taint_id)  # type: ignore[union-attr]
+        self._tail_counts[taint_id] = len(shingles)
+
+    def _tail_index_remove(self, taint_id: str) -> None:
+        """
+        Drop `taint_id` from the reverse index, leaving any co-holder's windows intact.
+
+        Removal walks the index rather than a stored digest list, because storing that list per
+        entry is the duplicate storage the index replaced. Retirement and tombstone pruning are
+        both rare next to lookup — a tool call hits the index on every guarded parameter — so the
+        asymmetry is deliberate: pay O(index) on the rare mutation to keep the hot path at one
+        lookup per window.
+
+        A digest shared with a live entry keeps that entry's id. Removing the digest outright
+        would strip a tail the tracker still holds, so a propagated child's retirement would make
+        its parent silently unmatchable.
+        """
+        entry = self._taint_registry.get(taint_id)
+        if entry is not None:
+            entry.has_tail = False
+        if self._tail_counts.pop(taint_id, None) is None:
+            return
+        index = self._tail_index
+        emptied: list[str] = []
+        for h, current in index.items():
+            if type(current) is str:
+                if current == taint_id:
+                    emptied.append(h)
+            elif taint_id in current:  # type: ignore[operator]
+                current.discard(taint_id)  # type: ignore[union-attr]
+                if len(current) == 1:  # type: ignore[arg-type]
+                    index[h] = next(iter(current))  # type: ignore[arg-type]
+                elif not current:
+                    emptied.append(h)
+        for h in emptied:
+            del index[h]
+
+    def _tail_shingles_for(self, taint_id: str) -> frozenset[str]:
+        """Rebuild one entry's tail digests by walking the index. Backs `TaintEntry.tail_shingles`."""
+        if taint_id not in self._tail_counts:
+            return frozenset()
+        return frozenset(
+            h
+            for h, current in self._tail_index.items()
+            if (current == taint_id if type(current) is str else taint_id in current)  # type: ignore[operator]
+        )
+
+    def _tail_ids_matching_param(self, param_text: str) -> set[str]:
+        """
+        Which tracked tails the stride-1 window hashes of `param_text` reproduce, by taint id.
+
+        One dict lookup per parameter window, and nothing is allocated over the tracker: the index
+        is already the storage. A parameter shorter than one window returns before hashing anything,
+        and an empty index returns before normalizing — a registry with no capped entry never pays
+        for the parameter at all.
+        """
+        index = self._tail_index
+        if not index:
+            return set()
+        norm = _norm(param_text)
+        if len(norm) < _SHINGLE_WIDTH:
+            return set()
+        digest = hashlib.sha256
+        matched: set[str] = set()
+        for i in range(0, len(norm) - _SHINGLE_WIDTH + 1):
+            hit = index.get(
+                digest(norm[i : i + _SHINGLE_WIDTH].encode(errors="surrogatepass")).hexdigest()[:16]
+            )
+            if hit is not None:
+                if type(hit) is str:
+                    matched.add(hit)
+                else:
+                    matched |= hit  # type: ignore[arg-type]
+        return matched
 
     def mark_tainted(
         self,
@@ -664,15 +813,16 @@ class TaintTracker:
             propagation_path=[surface or source.value],
             metadata=metadata or {},
             content=content[:_MAX_TRACKED_CONTENT],
-            # Only the part we are about to discard needs shingling; the retained head is matched
-            # directly by `derives_from`. Overlap one window back from the cut so a fragment
-            # straddling the boundary belongs to one side or the other, never to neither.
-            tail_shingles=_shingle(content[max(0, _MAX_TRACKED_CONTENT - _SHINGLE_WIDTH) :])
-            if len(content) > _MAX_TRACKED_CONTENT
-            else frozenset(),
             access_seq=self._next_seq(),
         )
         self._taint_registry[taint_id] = entry
+        # Only the part we are about to discard needs shingling; the retained head is matched
+        # directly by `derives_from`. Overlap one window back from the cut so a fragment
+        # straddling the boundary belongs to one side or the other, never to neither.
+        if len(content) > _MAX_TRACKED_CONTENT:
+            self._tail_index_add(
+                taint_id, _shingle(content[max(0, _MAX_TRACKED_CONTENT - _SHINGLE_WIDTH) :])
+            )
         self._enforce_capacity(protect=taint_id)
 
         return taint_id
@@ -715,10 +865,11 @@ class TaintTracker:
             # Release the bytes, keep the fact. See the docstring: a forgotten taint lowers a
             # later score, so it must remain visible as an unresolved flow.
             entry.content = ""
-            # The tail shingles go with the bytes. Retirement's contract is that a retired entry is
+            # The tail windows go with the bytes. Retirement's contract is that a retired entry is
             # *detectable* (via tombstone/hash), not that it is still matchable fragment-by-fragment
-            # — keeping a per-entry shingle set here would grow the tombstone it exists to shrink.
-            entry.tail_shingles = frozenset()
+            # — leaving its windows in the index would grow the tombstone it exists to shrink. A
+            # window shared with a live entry survives, keyed to that entry alone.
+            self._tail_index_remove(entry.taint_id)
             entry.retired = True
             self._evicted_count += 1
             self._evicted_hashes.add(entry.content_hash)
@@ -744,6 +895,10 @@ class TaintTracker:
             return
         tombstones.sort(key=lambda e: e.access_seq)
         for entry in tombstones[:excess]:
+            # Retirement already dropped this entry's windows, so this is normally a no-op. It stays
+            # because the invariant — no index entry outlives its registry entry — belongs to
+            # whoever removes the entry, not to the assumption that retirement always ran first.
+            self._tail_index_remove(entry.taint_id)
             del self._taint_registry[entry.taint_id]
 
     @property
@@ -883,23 +1038,30 @@ class TaintTracker:
         # against a full registry paid on EVERY guarded tool call. The scan stays lazy: a registry
         # with no capped entries never hashes the parameter at all.
         #
-        # The pass is batched and intersected against the tails directly, holding no index over the
-        # tracker and no set of the parameter's own hashes. Both of those grew without bound: keeping
-        # every parameter window made memory grow with the REQUEST (a 746 KB write retained 763,676
-        # digests, ~98 MiB), and the union of every tail that replaced it was allocated before the
-        # parameter's length was even known, so 150 tracked documents made a four-character
-        # `content="done"` copy 24 MiB. Retention is now the batch plus the ids that matched.
+        # The pass is a lookup per window into the tracker's own tail index, so nothing is allocated
+        # over the tracker or over the parameter. Three forms were tried and each fixed the last
+        # one's blow-up: keeping every parameter window made memory grow with the REQUEST (a 746 KB
+        # write retained 763,676 digests, ~98 MiB); the union of every tail that replaced it was
+        # allocated before the parameter's length was known, so 150 tracked documents made a
+        # four-character `content="done"` copy 24 MiB; batching against each tail in turn removed
+        # that index but recharged the registry size per batch, so a 748 KB write unrelated to
+        # anything tracked paid 182 x 150 = 27,300 intersections for a verdict none could change.
+        # Keying by digest answers all of them at once, and retention is the ids that matched.
         #
         # The retained head is checked first, so an entry already decided by its content never costs
         # a tail scan — the same work the per-entry `continue` saved before the scan was hoisted.
         content_matched: set[Any] = set()
-        tail_entries: list[tuple[Any, frozenset[str]]] = []
+        any_tail = False
         for tid, e in self._taint_registry.items():
             if e.content and derives_from(e.content, all_param_text):
                 content_matched.add(tid)
-            elif e.tail_shingles:
-                tail_entries.append((tid, e.tail_shingles))
-        tail_matched = tails_matching_param(tail_entries, all_param_text) if tail_entries else set()
+            elif e.has_tail:
+                any_tail = True
+        tail_matched = self._tail_ids_matching_param(all_param_text) if any_tail else set()
+        # An entry decided by its retained head needs no tail verdict, and the index cannot exclude
+        # it on the way in — it is keyed by digest, not by entry. Dropping it here keeps the two
+        # paths from double-counting while leaving precedence to the registry walk below.
+        tail_matched -= content_matched
 
         # Registry order decides precedence below, so the matches are reapplied in that order — the
         # scan returns a set, which cannot carry it.
@@ -1045,14 +1207,17 @@ class TaintTracker:
             metadata=source_entry.metadata.copy(),
             # Carry the bytes forward. Without this the derived entry has no `content`, so the
             # value-level check in check_tool_call skips it entirely and the child is matchable
-            # only while its parent happens to still be registered. The tail shingles travel for
-            # the same reason: a derived entry that kept only the head would reopen the truncation
-            # blind spot one hop downstream.
+            # only while its parent happens to still be registered.
             content=source_entry.content,
-            tail_shingles=source_entry.tail_shingles,
             access_seq=self._next_seq(),
         )
         self._taint_registry[new_id] = new_entry
+        # The tail travels for the same reason the bytes do: a derived entry that kept only the head
+        # would reopen the truncation blind spot one hop downstream. Both ids are registered under
+        # the same digests, and the index keeps both — retiring either one leaves the other's
+        # windows in place, which a single shared set could not have done.
+        if source_entry.has_tail:
+            self._tail_index_add(new_id, self._tail_shingles_for(taint_id))
         # Propagating from an entry proves it is still in play.
         source_entry.touch(self._next_seq())
         self._enforce_capacity(protect=new_id)
@@ -1068,6 +1233,11 @@ class TaintTracker:
         self._evicted_count = 0
         self._evicted_hashes.clear()
         self._seq = 0
+        # The tail index is storage for the entries just dropped, so it clears with them. Leaving it
+        # would strand every window of every cleared entry and keep matching against taints the
+        # caller asked us to forget.
+        self._tail_index.clear()
+        self._tail_counts.clear()
 
     def _flatten_params(self, params: dict[str, Any]) -> str:
         """Flatten all parameter values to a single string for pattern matching."""

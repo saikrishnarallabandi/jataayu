@@ -20,8 +20,6 @@ keeping its bytes — the same trade retirement already makes with tombstones.
 """
 
 import random
-from collections.abc import Sequence
-from typing import Any
 
 import pytest
 
@@ -200,6 +198,164 @@ class TestRetirementDropsShingles:
         assert all(e.tail_shingles == frozenset() for e in retired)
 
 
+class TestTheTailIndexIsTheStorageNotASecondCopy:
+    """
+    The tails live in one reverse index keyed by digest, which is what lets a tool call answer every
+    capped entry with one lookup per parameter window. Three properties make that safe, and each one
+    is a way the index could silently stop matching a taint the tracker still holds.
+    """
+
+    @staticmethod
+    def _capped(tracker: TaintTracker, marker: str, source: TaintSource) -> str:
+        return tracker.mark_tainted(
+            _body_with_payload_at(9000) + f" {marker}", source, surface="web"
+        )
+
+    def test_a_shared_tail_keeps_every_id_not_just_the_last(self) -> None:
+        """
+        Identical content from two surfaces shingles identically. A digest that kept only one id
+        would make the other unmatchable — the silent downgrade the tail mechanism exists to stop.
+        """
+        body = _body_with_payload_at(9000)
+        tracker = TaintTracker()
+        a = tracker.mark_tainted(body, TaintSource.WEB_PAGE, surface="web")
+        b = tracker.mark_tainted(body, TaintSource.EMAIL, surface="email")
+        assert tracker._tail_ids_matching_param(PAYLOAD) == {a, b}
+
+    def test_retiring_one_holder_leaves_the_other_matchable(self) -> None:
+        """
+        A propagated child shares its parent's digests. Removing the child's windows outright would
+        strip a tail the tracker still holds and still reports on.
+        """
+        body = _body_with_payload_at(9000)
+        tracker = TaintTracker()
+        parent = tracker.mark_tainted(body, TaintSource.GITHUB_ISSUE, surface="github-issue")
+        child = tracker.propagate(parent, "summarizer")
+        assert tracker._tail_ids_matching_param(PAYLOAD) == {parent, child}
+
+        tracker._tail_index_remove(child)
+        assert tracker._tail_ids_matching_param(PAYLOAD) == {parent}, (
+            "retiring the child stripped the parent's tail out of the index"
+        )
+        assert tracker._taint_registry[parent].tail_shingles, "parent lost its reconstructed tail"
+
+    def test_capacity_retiring_the_parent_leaves_the_live_child_matchable(self) -> None:
+        """
+        The shared-tail case as capacity pressure actually produces it, rather than by calling the
+        removal helper directly: a child outlives the parent it was propagated from. Dropping the
+        shared digests with the parent would make a live taint silently unmatchable.
+        """
+        tracker = TaintTracker(max_entries=1)
+        parent = tracker.mark_tainted(
+            _body_with_payload_at(9000), TaintSource.GITHUB_ISSUE, surface="github-issue"
+        )
+        child = tracker.propagate(parent, "summarizer")
+        assert tracker._taint_registry[parent].retired, "premise: parent must have been retired"
+        assert not tracker._taint_registry[child].retired, "premise: child must still be live"
+
+        assert tracker._tail_ids_matching_param(PAYLOAD) == {child}
+        assert tracker._taint_registry[child].tail_shingles, "live child lost its tail"
+        assert tracker._taint_registry[parent].tail_shingles == frozenset()
+        assert tracker.check_tool_call("shell_exec", {"command": PAYLOAD}, taint_ids=[]).blocked
+
+    def test_clear_drops_the_index_with_the_entries(self) -> None:
+        """A window left behind would keep matching a taint the caller asked us to forget."""
+        tracker = TaintTracker()
+        self._capped(tracker, "doc", TaintSource.WEB_PAGE)
+        assert tracker._tail_ids_matching_param(PAYLOAD)
+
+        tracker.clear()
+        assert tracker._tail_index == {}
+        assert tracker._tail_counts == {}
+        assert tracker._tail_ids_matching_param(PAYLOAD) == set()
+
+    def test_retirement_empties_the_index_for_the_retired_entry(self) -> None:
+        """Retirement's contract: detectable via tombstone, not matchable fragment-by-fragment."""
+        tracker = TaintTracker(max_entries=2)
+        for i in range(5):
+            self._capped(tracker, f"marker{i}", TaintSource.WEB_PAGE)
+        retired = [e for e in tracker._taint_registry.values() if e.retired]
+        assert retired, "premise: capacity pressure must have retired something"
+        for e in retired:
+            assert e.has_tail is False
+            assert e.tail_shingles == frozenset()
+            assert e.taint_id not in tracker._tail_counts
+            assert e.taint_id not in tracker._tail_ids_matching_param(PAYLOAD)
+
+    def test_a_large_unrelated_write_scans_no_tail_per_entry(self) -> None:
+        """
+        The finding: with 150 tracked documents, an unrelated 748 KB write rechecked every tail on
+        every batch — 182 drains x 150 tails = 27,300 intersections, none able to change the
+        verdict. A digest-keyed lookup cannot do per-entry work, so the tails are never read.
+
+        Pins reads of the tails themselves rather than a wall clock, which is flaky under CI load.
+        """
+        tracker = TaintTracker()
+        for i in range(150):
+            self._capped(tracker, f"doc{i}", TaintSource.WEB_PAGE)
+
+        # A set that raises if anything compares or iterates it, substituted for every tail in the
+        # index. The batched predecessor called `isdisjoint` on each pending tail once per batch;
+        # the eager union before it iterated them. Either would trip this; a digest keyed lookup
+        # never touches the value side at all.
+        class Exploding(frozenset):  # type: ignore[type-arg]
+            def isdisjoint(self, other: object) -> bool:  # pragma: no cover - must not run
+                raise AssertionError("a tail was read for a write unrelated to it")
+
+            def __iter__(self):  # type: ignore[no-untyped-def]  # pragma: no cover - must not run
+                raise AssertionError("a tail was iterated for a write unrelated to it")
+
+        for digest, holders in list(tracker._tail_index.items()):
+            if type(holders) is not str:
+                tracker._tail_index[digest] = Exploding(holders)  # type: ignore[assignment]
+
+        big = _UNRELATED * 40_000
+        assert len(big) > 700_000, "premise: a document-sized unrelated write"
+        assert tracker._tail_ids_matching_param(big) == set(), "unrelated write matched a tail"
+
+    def test_a_short_write_against_many_tails_allocates_nothing(self) -> None:
+        """
+        The other half of the pair the review asked to measure together: latency and peak memory.
+        A sub-window write must still return before hashing, with the index already in place.
+        """
+        tracker = TaintTracker()
+        for i in range(150):
+            self._capped(tracker, f"doc{i}", TaintSource.WEB_PAGE)
+
+        import tracemalloc
+
+        tracemalloc.start()
+        try:
+            tracker.check_tool_call(
+                "write_file", {"path": "log.txt", "content": "done"}, taint_ids=[]
+            )
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert peak < 256 * 1024, f"short call peaked at {peak} bytes against 150 tracked tails"
+
+    def test_detection_is_unchanged_with_the_index_as_storage(self) -> None:
+        """Cost changed, verdicts did not: the payload is still caught in a crowded tracker."""
+        tracker = TaintTracker()
+        for i in range(60):
+            self._capped(tracker, f"doc{i}", TaintSource.WEB_PAGE)
+        tracker.mark_tainted(
+            _body_with_payload_at(9000), TaintSource.GITHUB_ISSUE, surface="github-issue"
+        )
+        assert tracker.check_tool_call("shell_exec", {"command": PAYLOAD}, taint_ids=[]).blocked
+
+    def test_the_index_agrees_with_the_per_entry_form(self) -> None:
+        """The index must decide exactly what reading each tail in turn decided."""
+        tracker = TaintTracker()
+        ids = [self._capped(tracker, f"doc{i}", TaintSource.WEB_PAGE) for i in range(6)]
+        tails = [(tid, tracker._taint_registry[tid].tail_shingles) for tid in ids]
+        assert all(t for _, t in tails), "fixture must produce capped entries"
+
+        for text in (PAYLOAD, _UNRELATED * 40, _body_with_payload_at(9000), "done", ""):
+            expected = {tid for tid, t in tails if derives_from_tail(t, text)}
+            assert tracker._tail_ids_matching_param(text) == expected, text[:40]
+
+
 class TestNoFalsePositives:
     """D99-a: the FP controls decide whether the design survives. All pass on base too."""
 
@@ -291,13 +447,13 @@ class TestTailMatchingCostIsPerCallNotPerEntry:
     ) -> None:
         """One call, many capped entries, no match: the parameter is scanned exactly once."""
         calls: list[int] = []
-        real = tails_matching_param
+        real = TaintTracker._tail_ids_matching_param
 
-        def counting(tails: Sequence[tuple[Any, frozenset[str]]], param_text: str) -> set[Any]:
+        def counting(self: TaintTracker, param_text: str) -> set[str]:
             calls.append(len(param_text))
-            return real(tails, param_text)
+            return real(self, param_text)
 
-        monkeypatch.setattr("jataayu.core.taint.tails_matching_param", counting)
+        monkeypatch.setattr(TaintTracker, "_tail_ids_matching_param", counting)
 
         tracker = TaintTracker()
         for i in range(25):
@@ -318,12 +474,13 @@ class TestTailMatchingCostIsPerCallNotPerEntry:
     ) -> None:
         """Short documents carry no tail, so the parameter scan is never paid at all."""
         calls: list[int] = []
+        real = TaintTracker._tail_ids_matching_param
 
-        def counting(tails: Sequence[tuple[Any, frozenset[str]]], param_text: str) -> set[Any]:
+        def counting(self: TaintTracker, param_text: str) -> set[str]:
             calls.append(len(param_text))
-            return tails_matching_param(tails, param_text)
+            return real(self, param_text)
 
-        monkeypatch.setattr("jataayu.core.taint.tails_matching_param", counting)
+        monkeypatch.setattr(TaintTracker, "_tail_ids_matching_param", counting)
 
         tracker = TaintTracker()
         for i in range(10):
