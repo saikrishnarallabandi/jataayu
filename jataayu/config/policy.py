@@ -275,6 +275,52 @@ def _make_unique_key_loader() -> type:
         # replaces it with the referenced mapping's pairs.
         _MERGE_TAG = "tag:yaml.org,2002:merge"
 
+        # Tag PyYAML resolves a bare `=` key to. It has no SafeConstructor entry, so
+        # construct_object() raises on it; flatten_mapping() is what normally rewrites the
+        # tag to a plain string first. The duplicate check runs before that, so it has to
+        # do the same normalization itself or a bare `=` becomes a parse error.
+        _VALUE_TAG = "tag:yaml.org,2002:value"
+
+        def _key_of(self, key_node, deep):  # type: ignore[no-untyped-def]
+            """The comparable form of a key node, without tripping on the `=` tag."""
+            if key_node.tag == self._VALUE_TAG:
+                return key_node.value
+            return self.construct_object(key_node, deep=deep)
+
+        def _check_own_keys(self, node, deep):  # type: ignore[no-untyped-def]
+            """Reject a key written twice in this mapping, and in anything it merges in.
+
+            Each merge operand is a mapping a human wrote, so a key repeated *inside* one
+            is the same authoring mistake as a key repeated in the containing block —
+            and it is invisible from the outside. flatten_mapping() copies an operand's
+            pairs into the parent without ever constructing it, so `construct_mapping` is
+            never called on the operand and its own duplicates are never seen. That is
+            how `<<: {forbidden_capabilities: [exec], forbidden_capabilities: []}` dropped
+            a capability ban while loading clean through the very check added to stop
+            exactly that. Descend explicitly.
+
+            Merge operands are checked INDEPENDENTLY of the parent, never pooled with it:
+            an operand supplying `mode` and the parent overriding `mode` is the normal
+            merge, and YAML's own precedence (explicit wins over merged) resolves it.
+            Pooling them would reject that, which is the regression the pre-flatten check
+            was ordered this way to avoid in the first place.
+            """
+            own_keys = []
+            for key_node, value_node in node.value:
+                if key_node.tag == self._MERGE_TAG:
+                    # `<<: *a` is one mapping; `<<: [*a, *b]` is a sequence of them.
+                    operands = (
+                        value_node.value
+                        if isinstance(value_node, yaml.nodes.SequenceNode)
+                        else [value_node]
+                    )
+                    for operand in operands:
+                        if isinstance(operand, yaml.nodes.MappingNode):
+                            self._check_own_keys(operand, deep)
+                    continue
+                own_keys.append(self._key_of(key_node, deep))
+            _no_duplicate_pairs([(key, None) for key in own_keys])
+
         def construct_mapping(self, node, deep=False):  # type: ignore[no-untyped-def]
             # Check the node's OWN keys, BEFORE flatten_mapping() runs.
             #
@@ -287,12 +333,11 @@ def _make_unique_key_loader() -> type:
             # leaves exactly the duplicates a human wrote twice in one block. YAML's
             # own merge semantics (explicit key wins over merged) are then applied by
             # the parent, unchanged.
-            own_keys = [
-                self.construct_object(key_node, deep=deep)
-                for key_node, _ in node.value
-                if key_node.tag != self._MERGE_TAG
-            ]
-            _no_duplicate_pairs([(key, None) for key in own_keys])
+            #
+            # "Skipping the `<<` pairs" means not pooling an operand's keys with the
+            # parent's — not declining to look inside the operand at all; see
+            # _check_own_keys.
+            self._check_own_keys(node, deep)
             return super().construct_mapping(node, deep=deep)
 
     return _UniqueKeySafeLoader

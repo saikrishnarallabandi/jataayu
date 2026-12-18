@@ -347,3 +347,115 @@ def test_cross_file_agent_replacement_still_only_warns(tmp_path, caplog):
         policy = PolicyLoader.from_dir(tmp_path)
     assert policy.get_agent_policy("prod").mode == "observe"
     assert any("multiple files" in record.getMessage() for record in caplog.records)
+
+
+# --------------------------------------------------------------------------------------
+# Inside a merge operand: the same silence, one level down
+# --------------------------------------------------------------------------------------
+#
+# The check above runs on a mapping's own keys and skips the `<<` pairs, so the normal
+# overlay keeps working. But flatten_mapping() copies an operand's pairs into the parent
+# WITHOUT ever constructing the operand, so construct_mapping() is never called on it and
+# a key repeated inside it was never seen — the exact silent drop this module exists to
+# stop, surviving inside the construct added to stop it. "Skip the `<<` pair" has to mean
+# "do not pool the operand's keys with the parent's", not "do not look inside it".
+
+
+def test_duplicate_inside_an_inline_merge_operand_raises(tmp_path):
+    """`<<: {k: [exec], k: []}` dropped the ban and loaded clean."""
+    with pytest.raises(ValueError) as excinfo:
+        _load(
+            tmp_path,
+            "version: 1\n"
+            "agents:\n"
+            "  prod:\n"
+            "    <<: {forbidden_capabilities: [exec], forbidden_capabilities: []}\n",
+        )
+    assert "'forbidden_capabilities'" in str(excinfo.value)
+
+
+def test_duplicate_inside_an_anchored_merge_operand_raises(tmp_path):
+    """Same drop when the operand is an anchor defined elsewhere in the file."""
+    with pytest.raises(ValueError) as excinfo:
+        _load(
+            tmp_path,
+            "version: 1\n"
+            "agents:\n"
+            "  base: &base\n"
+            "    forbidden_capabilities: [exec]\n"
+            "    forbidden_capabilities: []\n"
+            "  prod:\n"
+            "    <<: *base\n",
+        )
+    assert "'forbidden_capabilities'" in str(excinfo.value)
+
+
+def test_duplicate_inside_one_operand_of_a_merge_sequence_raises(tmp_path):
+    """`<<: [*a, *b]` is a sequence of mappings; every member is a human-written block."""
+    with pytest.raises(ValueError) as excinfo:
+        _load(
+            tmp_path,
+            "version: 1\n"
+            "agents:\n"
+            "  a: &a\n"
+            "    mode: enforce\n"
+            "  b: &b\n"
+            "    forbidden_capabilities: [exec]\n"
+            "    forbidden_capabilities: []\n"
+            "  prod:\n"
+            "    <<: [*a, *b]\n",
+        )
+    assert "'forbidden_capabilities'" in str(excinfo.value)
+
+
+def test_merge_sequence_with_an_override_still_works(tmp_path):
+    """The widened check must not start rejecting a multi-source overlay.
+
+    This is the false-positive guard for the three tests above: descending into each
+    operand must not pool its keys with the parent's, or the normal `<<: [*a, *b]` plus
+    an explicit override becomes a parse error.
+    """
+    policy = _load(
+        tmp_path,
+        "version: 1\n"
+        "agents:\n"
+        "  a: &a\n"
+        "    mode: enforce\n"
+        "  b: &b\n"
+        "    forbidden_capabilities: [exec]\n"
+        "  prod:\n"
+        "    <<: [*a, *b]\n"
+        "    mode: observe\n",
+    )
+    prod = policy.get_agent_policy("prod")
+    assert prod.mode == "observe"
+    assert prod.forbidden_capabilities == ["exec"]
+
+
+# --------------------------------------------------------------------------------------
+# The `=` key: a tag the check has to normalize because it runs before the flatten
+# --------------------------------------------------------------------------------------
+#
+# PyYAML resolves a bare `=` to tag:yaml.org,2002:value, which SafeConstructor has no
+# constructor for; flatten_mapping() is what rewrites the tag to a plain string. Checking
+# before the flatten means construct_object() meets the raw tag and raises — so a policy
+# naming a tool `=` stopped loading at all. That is a parse error standing in for a
+# duplicate, which is a worse failure than the one being fixed.
+
+
+def test_bare_equals_key_still_loads(tmp_path):
+    policy = _load(
+        tmp_path,
+        "version: 1\nagents:\n  prod:\n    tool_effects: {=: shell}\n",
+    )
+    assert policy.get_agent_policy("prod").tool_effects == {"=": "shell"}
+
+
+def test_bare_equals_written_twice_is_still_a_duplicate(tmp_path):
+    """Normalizing the tag must not exempt the key from the check."""
+    with pytest.raises(ValueError) as excinfo:
+        _load(
+            tmp_path,
+            "version: 1\nagents:\n  prod:\n    tool_effects: {=: shell, =: write}\n",
+        )
+    assert "'='" in str(excinfo.value)
