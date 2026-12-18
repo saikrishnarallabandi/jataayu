@@ -266,7 +266,7 @@ class TestTheTailIndexIsTheStorageNotASecondCopy:
 
         tracker.clear()
         assert tracker._tail_index == {}
-        assert tracker._tail_counts == {}
+        assert tracker._tail_owned == {}
         assert tracker._tail_ids_matching_param(PAYLOAD) == set()
 
     def test_retirement_empties_the_index_for_the_retired_entry(self) -> None:
@@ -279,7 +279,7 @@ class TestTheTailIndexIsTheStorageNotASecondCopy:
         for e in retired:
             assert e.has_tail is False
             assert e.tail_shingles == frozenset()
-            assert e.taint_id not in tracker._tail_counts
+            assert e.taint_id not in tracker._tail_owned
             assert e.taint_id not in tracker._tail_ids_matching_param(PAYLOAD)
 
     def test_a_large_unrelated_write_scans_no_tail_per_entry(self) -> None:
@@ -855,3 +855,188 @@ class TestUndecodableBytesInTheTrackedContentDoNotAbortTracking:
             for i in range(0, last_start + 1, 4)
         }
         assert _shingle(text) == frozenset(strict)
+
+
+class _CountingIndex(dict):
+    """
+    An index that counts every digest it is asked about, by either access path.
+
+    Counting only ``get`` would be a harness bug, not a test: the pre-fix removal reached digests by
+    iterating ``items()`` and never called ``get`` at all, so a get-only counter reported 0 visits
+    for the very walk under test and the assertion passed vacuously (D109: a probe whose harness is
+    wrong produces believable numbers for every row). Sweeps are charged their full length, because
+    that length is the work being bounded.
+
+    It subclasses ``dict`` so the tracker's own ``index[h] = ...`` and ``del index[h]`` still work,
+    and it holds the entries itself rather than proxying a second dict — a proxy that recounts on
+    construction or teardown measures the harness, not the code under test.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.visits = 0
+
+    def get(self, key, default=None):  # type: ignore[override]
+        self.visits += 1
+        return super().get(key, default)
+
+    def items(self):  # type: ignore[override]
+        self.visits += len(self)
+        return super().items()
+
+    def keys(self):  # type: ignore[override]
+        self.visits += len(self)
+        return super().keys()
+
+
+class TestRetirementVisitsOnlyTheDepartingEntry:
+    """
+    Retirement is not rare, so it must not cost the whole index.
+
+    ``mark_tainted`` calls ``_enforce_capacity`` on every registration, so once the tracker holds
+    ``max_entries`` live documents each new one retires a live entry. Retirement is therefore a
+    steady-state per-document cost under sustained ingest, not a one-time cost at the cap.
+
+    ``_tail_index_remove`` used to find the departing entry's windows by scanning every digest in
+    the shared index. Measured on 150 live 24 KB varied documents (563,990 digests), that scan was
+    135 ms of a 156 ms registration, to drop one entry's 3,998 windows: 0.7% of the index read to
+    delete it, 99.3% walked for nothing.
+
+    These tests pin the *work done* — digests visited, and the structure left behind — rather than
+    a wall-clock number, which is flaky under CI load (D108).
+    """
+
+    @staticmethod
+    def _varied(seed: int, length: int = _MAX_TRACKED_CONTENT + 16000) -> str:
+        """A document whose tail shingles are distinct, so the index cannot dedupe them away."""
+        rnd = random.Random(seed)
+        alphabet = "abcdefghijklmnopqrstuvwxyz0123456789 "
+        return f"doc{seed:05d}-" + "".join(rnd.choice(alphabet) for _ in range(length))
+
+    def test_removal_touches_only_the_digests_the_entry_owns(self) -> None:
+        """
+        The invariant the fix exists for: dropping one entry reads its own windows, not the index.
+
+        Counted by instrumenting ``dict.get`` through a proxy over the index, so it measures real
+        lookups rather than trusting the implementation's shape.
+        """
+        tracker = TaintTracker(max_entries=40)
+        ids = [
+            tracker.mark_tainted(self._varied(i), TaintSource.WEB_PAGE, surface=f"e{i}")
+            for i in range(40)
+        ]
+        index_size = len(tracker._tail_index)
+        owned = len(tracker._tail_shingles_for(ids[0]))
+        assert owned > 0, "fixture must produce a capped entry with a tail"
+        assert index_size > 10 * owned, (
+            f"fixture must make the index much larger than one entry's share "
+            f"(index={index_size}, owned={owned}); otherwise this test cannot distinguish "
+            f"an O(owned) removal from an O(index) walk"
+        )
+
+        counting = _CountingIndex(tracker._tail_index)
+        tracker._tail_index = counting  # type: ignore[assignment]
+        tracker._tail_index_remove(ids[0])
+        visits = counting.visits
+
+        assert visits <= owned, (
+            f"removal visited {visits} digests to drop an entry owning {owned}; "
+            f"the index holds {index_size}"
+        )
+
+    def test_tail_shingles_does_not_scan_the_index(self) -> None:
+        """
+        ``propagate`` reads ``_tail_shingles_for`` to hand the child its parent's tail, so the same
+        walk was paid on every propagation off a capped document (112 ms on the fixture above).
+        """
+        tracker = TaintTracker(max_entries=40)
+        ids = [
+            tracker.mark_tainted(self._varied(i), TaintSource.WEB_PAGE, surface=f"e{i}")
+            for i in range(40)
+        ]
+        owned = len(tracker._tail_shingles_for(ids[0]))
+        counting = _CountingIndex(tracker._tail_index)
+        tracker._tail_index = counting  # type: ignore[assignment]
+        shingles = tracker._tail_shingles_for(ids[0])
+        assert shingles, "the entry must still report its tail"
+        assert counting.visits <= owned, (
+            f"reading one entry's tail touched {counting.visits} digests "
+            f"for an entry owning {owned}"
+        )
+
+    def test_steady_state_ingest_does_not_degrade_with_index_size(self) -> None:
+        """
+        The end-to-end shape of the defect: registering past the cap must not get dramatically
+        more expensive as the index grows, since every such registration retires an entry.
+
+        Expressed as a ratio of digest visits between a small and a large index rather than as a
+        time, so it fails on the algorithmic regression and not on a slow runner.
+        """
+        visits: list[int] = []
+        for capacity in (10, 80):
+            tracker = TaintTracker(max_entries=capacity)
+            for i in range(capacity):
+                tracker.mark_tainted(self._varied(i), TaintSource.WEB_PAGE, surface=f"e{i}")
+
+            counting = _CountingIndex(tracker._tail_index)
+            tracker._tail_index = counting  # type: ignore[assignment]
+            tracker.mark_tainted(
+                self._varied(capacity + 1), TaintSource.WEB_PAGE, surface="overflow"
+            )
+            visits.append(counting.visits)
+
+        small, large = visits
+        assert large <= 3 * max(small, 1), (
+            f"retirement cost grew with the index ({small} -> {large} digest visits for an 8x "
+            f"larger tracker); it must depend on the retiring entry, not on what else is tracked"
+        )
+
+    def test_a_propagated_child_retiring_leaves_its_parent_matchable(self) -> None:
+        """
+        The safety property the per-entry store must not break. ``propagate`` registers the child
+        under the parent's digests, so removal keyed on an owned-digest set has to drop only the
+        child's membership and leave every shared digest pointing at the parent.
+        """
+        tracker = TaintTracker(max_entries=40)
+        doc = self._varied(7)
+        parent = tracker.mark_tainted(doc, TaintSource.GITHUB_ISSUE, surface="github-issue")
+        child = tracker.propagate(parent, "child-surface")
+        before = tracker._tail_shingles_for(parent)
+        assert before, "parent must have a tail for this test to mean anything"
+        assert tracker._tail_shingles_for(child) == before
+
+        tracker._tail_index_remove(child)
+
+        assert tracker._tail_shingles_for(parent) == before, (
+            "retiring the child stripped windows the parent still owns"
+        )
+        tail = doc[_MAX_TRACKED_CONTENT - _SHINGLE_WIDTH :]
+        assert parent in tracker._tail_ids_matching_param(tail[4000:4400]), (
+            "parent became unmatchable by its own tail text after the child retired"
+        )
+
+    def test_removal_leaves_no_digest_of_the_departed_entry_behind(self) -> None:
+        """
+        Visiting fewer digests must not mean missing some. An unshared entry's windows must be
+        gone from the index entirely, or they would keep matching a taint the tracker dropped.
+        """
+        tracker = TaintTracker(max_entries=40)
+        ids = [
+            tracker.mark_tainted(self._varied(i), TaintSource.WEB_PAGE, surface=f"e{i}")
+            for i in range(40)
+        ]
+        victim = ids[0]
+        owned = tracker._tail_shingles_for(victim)
+        assert owned
+
+        tracker._tail_index_remove(victim)
+
+        assert tracker._tail_shingles_for(victim) == frozenset()
+        stranded = [
+            h
+            for h, holders in tracker._tail_index.items()
+            if (holders == victim if type(holders) is str else victim in holders)
+        ]
+        assert stranded == [], f"{len(stranded)} digests still name the retired entry"
+        survivors = {h for tid in ids[1:] for h in tracker._tail_shingles_for(tid)}
+        assert all(h in tracker._tail_index for h in survivors), "a live entry lost windows"

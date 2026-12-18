@@ -707,10 +707,18 @@ class TaintTracker:
         # index costs 20.0 MiB against the frozensets' 18.8 MiB, 1.07x. A second index over the
         # tracker is what the previous two fixes each removed, and it must not come back here.
         self._tail_index: dict[str, Union[str, set[str]]] = {}
-        # Live window count per taint id: what `tail_shingles` reconstructs from, and the refcount
-        # that makes shared tails safe. `propagate_taint` hands parent and child the SAME digests,
-        # so retiring one must not strip the other's windows out of the index.
-        self._tail_counts: dict[str, int] = {}
+        # taint id -> the digests its tail owns. What `tail_shingles` reads, and the refcount that
+        # makes shared tails safe: `propagate_taint` hands parent and child the SAME digests, so
+        # retiring one must not strip the other's windows out of the index.
+        #
+        # These frozensets hold REFERENCES to the digest strings the index already keys on, not
+        # copies, so the cost is the set tables alone. That distinction is the whole reason this is
+        # affordable: the 4.1x blowup recorded above (56 MiB of frozensets plus 176 MiB of index)
+        # was duplicated digest *strings*. Measured on the same 150x24 KB varied fixture, references
+        # cost 18.8 MiB against the index's 56.2 MiB — 1.33x, and it buys back an O(index) walk on
+        # every registration at capacity. Never rebuild these from `_shingle`; always from the
+        # frozenset `_tail_index_add` was handed, which is where the index's own keys come from.
+        self._tail_owned: dict[str, frozenset[str]] = {}
 
     def _next_seq(self) -> int:
         self._seq += 1
@@ -744,51 +752,57 @@ class TaintTracker:
                     index[h] = {current, taint_id}
             else:
                 current.add(taint_id)  # type: ignore[union-attr]
-        self._tail_counts[taint_id] = len(shingles)
+        # Store the same frozenset the index keyed on, so the digests are shared objects. A caller
+        # adding to an id twice replaces rather than unions: `_tail_index_add` is only ever called
+        # once per id (registration, or `propagate_taint` for a fresh id).
+        self._tail_owned[taint_id] = shingles
 
     def _tail_index_remove(self, taint_id: str) -> None:
         """
         Drop `taint_id` from the reverse index, leaving any co-holder's windows intact.
 
-        Removal walks the index rather than a stored digest list, because storing that list per
-        entry is the duplicate storage the index replaced. Retirement and tombstone pruning are
-        both rare next to lookup — a tool call hits the index on every guarded parameter — so the
-        asymmetry is deliberate: pay O(index) on the rare mutation to keep the hot path at one
-        lookup per window.
+        Removal visits only the digests this entry owns, read from `_tail_owned`. It used to walk
+        the whole index instead, on the reasoning that retirement is rare next to lookup — but
+        retirement is NOT rare: `mark_tainted` calls `_enforce_capacity` on every registration, so
+        once the tracker is full each new document retires one, and the walk recurs for the rest of
+        the session. Measured on 150 live 24 KB varied documents (a 563,990-digest index), that walk
+        cost 135 ms of a 156 ms registration to drop one entry's 3,998 windows — 0.7% of the index
+        read to delete, 99.3% skipped. Steady-state ingest paid it per document.
 
-        A digest shared with a live entry keeps that entry's id. Removing the digest outright
-        would strip a tail the tracker still holds, so a propagated child's retirement would make
-        its parent silently unmatchable.
+        A digest shared with a live entry keeps that entry's id. Removing the digest outright would
+        strip a tail the tracker still holds, so a propagated child's retirement would make its
+        parent silently unmatchable.
         """
         entry = self._taint_registry.get(taint_id)
         if entry is not None:
             entry.has_tail = False
-        if self._tail_counts.pop(taint_id, None) is None:
+        owned = self._tail_owned.pop(taint_id, None)
+        if owned is None:
             return
         index = self._tail_index
-        emptied: list[str] = []
-        for h, current in index.items():
+        for h in owned:
+            current = index.get(h)
+            if current is None:
+                continue
             if type(current) is str:
                 if current == taint_id:
-                    emptied.append(h)
-            elif taint_id in current:  # type: ignore[operator]
+                    del index[h]
+            else:
                 current.discard(taint_id)  # type: ignore[union-attr]
                 if len(current) == 1:  # type: ignore[arg-type]
                     index[h] = next(iter(current))  # type: ignore[arg-type]
                 elif not current:
-                    emptied.append(h)
-        for h in emptied:
-            del index[h]
+                    del index[h]
 
     def _tail_shingles_for(self, taint_id: str) -> frozenset[str]:
-        """Rebuild one entry's tail digests by walking the index. Backs `TaintEntry.tail_shingles`."""
-        if taint_id not in self._tail_counts:
-            return frozenset()
-        return frozenset(
-            h
-            for h, current in self._tail_index.items()
-            if (current == taint_id if type(current) is str else taint_id in current)  # type: ignore[operator]
-        )
+        """
+        One entry's tail digests. Backs `TaintEntry.tail_shingles`.
+
+        A dict lookup, not a reconstruction: this walked the whole index too (112 ms on the fixture
+        in `_tail_index_remove`), which `propagate_taint` paid on every propagation off a capped
+        document.
+        """
+        return self._tail_owned.get(taint_id, frozenset())
 
     def _tail_ids_matching_param(self, param_text: str) -> set[str]:
         """
@@ -1272,7 +1286,7 @@ class TaintTracker:
         # would strand every window of every cleared entry and keep matching against taints the
         # caller asked us to forget.
         self._tail_index.clear()
-        self._tail_counts.clear()
+        self._tail_owned.clear()
 
     def _flatten_params(self, params: dict[str, Any]) -> str:
         """Flatten all parameter values to a single string for pattern matching."""
