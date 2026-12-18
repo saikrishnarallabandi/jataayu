@@ -238,6 +238,14 @@ def _collapse_shattered_spans(text: str) -> str:
     Within a region the *global* path's chunk rule is applied verbatim — split on runs of 2+
     whitespace, join each chunk tight — so a region reconstructs exactly as the same text would
     have if it had arrived unpadded. Text outside a region is returned byte-for-byte.
+
+    The join must consume the *same* separators the region matched on. `_SHATTER_REGION` accepts
+    a tab between characters, and `_region_is_shattered` counts the letters either way, so a
+    tab-separated payload enters this function as a region the pass has agreed to rewrite. A join
+    that only split on `" "` then handed it back with the tabs still inside: the region was judged
+    shattered, was not reconstructed, and the attack survived in every view — "i\tg\tn\to\tr\te
+    a l l   p r e v i o u s" passed where the all-spaces spelling of the same sentence blocked.
+    Splitting each chunk on any whitespace keeps the two tests speaking about one string.
     """
 
     def _join(match: re.Match[str]) -> str:
@@ -245,7 +253,7 @@ def _collapse_shattered_spans(text: str) -> str:
         if not _region_is_shattered(region):
             return region  # prose that merely spells something out — leave it alone
         chunks = re.split(r"\s{2,}|\n", region)
-        return " ".join("".join(chunk.split(" ")) for chunk in chunks if chunk.strip())
+        return " ".join("".join(chunk.split()) for chunk in chunks if chunk.strip())
 
     return _SHATTER_REGION.sub(_join, text)
 
