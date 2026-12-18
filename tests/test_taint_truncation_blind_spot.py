@@ -1015,6 +1015,65 @@ class TestRetirementVisitsOnlyTheDepartingEntry:
             "parent became unmatchable by its own tail text after the child retired"
         )
 
+    def test_a_propagated_child_stores_its_parents_set_rather_than_a_copy(self) -> None:
+        """
+        Canonicalizing the strings left the SET duplicated. A child needs its own owner id in the
+        index, not its own table over the parent's own retained objects: rebuilding the frozenset
+        per child allocated one table each, which exhausts a memory-limited tracker before capacity.
+        """
+        tracker = TaintTracker(max_entries=200)
+        parent = tracker.mark_tainted(
+            self._varied(21), TaintSource.GITHUB_ISSUE, surface="github-issue"
+        )
+        owned = tracker._tail_shingles_for(parent)
+        assert owned, "parent must have a tail for this test to mean anything"
+
+        children = [tracker.propagate(parent, f"surface-{k}") for k in range(12)]
+        assert all(children)
+        for child in children:
+            assert tracker._tail_shingles_for(child) is owned, (
+                "propagation rebuilt the digest set instead of storing the parent's own object"
+            )
+        live = {id(tracker._tail_shingles_for(i)) for i in [parent, *children]}
+        assert len(live) == 1, f"{len(live)} distinct set objects over one document's tail"
+
+    def test_sharing_one_set_object_does_not_collapse_ownership(self) -> None:
+        """
+        The safety property the shared object must not break. Ownership lives in the `_tail_owned`
+        KEY and in the index values, never in the set, so retiring any one owner must leave every
+        other owner matched by the same tail -- in both directions, child before parent and parent
+        before child.
+        """
+        doc = self._varied(22)
+        tail = doc[_MAX_TRACKED_CONTENT - _SHINGLE_WIDTH :]
+        probe = tail[4000:4400]
+
+        for retire_parent_first in (False, True):
+            tracker = TaintTracker(max_entries=200)
+            parent = tracker.mark_tainted(doc, TaintSource.GITHUB_ISSUE, surface="github-issue")
+            owned = tracker._tail_shingles_for(parent)
+            children = [tracker.propagate(parent, f"surface-{k}") for k in range(4)]
+            assert all(children)
+            matched = tracker._tail_ids_matching_param(probe)
+            assert {parent, *children} <= matched, "an owner was unmatchable before any retirement"
+
+            first, rest = (
+                (parent, children)
+                if retire_parent_first
+                else (children[0], [parent, *children[1:]])
+            )
+            tracker._tail_index_remove(first)
+            matched = tracker._tail_ids_matching_param(probe)
+            assert first not in matched, "a retired owner still matched its tail"
+            assert set(rest) <= matched, (
+                f"retiring {'the parent' if retire_parent_first else 'a child'} stripped windows "
+                "its co-owners still hold"
+            )
+            for survivor in rest:
+                assert tracker._tail_shingles_for(survivor) is owned, (
+                    "a survivor's set object was replaced by another owner's retirement"
+                )
+
     def test_removal_leaves_no_digest_of_the_departed_entry_behind(self) -> None:
         """
         Visiting fewer digests must not mean missing some. An unshared entry's windows must be

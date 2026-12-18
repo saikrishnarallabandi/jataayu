@@ -740,7 +740,9 @@ class TaintTracker:
         self._seq += 1
         return self._seq
 
-    def _tail_index_add(self, taint_id: str, shingles: frozenset[str]) -> None:
+    def _tail_index_add(
+        self, taint_id: str, shingles: frozenset[str], *, already_canonical: bool = False
+    ) -> None:
         """
         Record `taint_id` under each of `shingles` in the reverse index.
 
@@ -777,6 +779,21 @@ class TaintTracker:
           `dict.keys() & other` has the same trap; a key view's intersection does not return the
           dict's key objects either. CPython exposes no O(1) way to retrieve an existing key object,
           which is why a structure that stores it is required rather than merely convenient.
+
+        `already_canonical` says the caller's `shingles` IS a frozenset this tracker already holds,
+        every element of it the retained object — true only of `propagate`, which passes the
+        parent's own `_tail_owned` entry. Canonicalizing per string fixed the strings and left the
+        SET duplicated: the loop rebuilds `owned` and `frozenset(owned)` allocates a fresh table per
+        child, each a distinct object over identical shared strings. Six varied 24 KB documents
+        propagated to 30 contexts each held 186 live entries as 186 distinct frozensets — 23.3 MiB
+        of tables, peak RSS 102.9 MiB — exhausting a memory-limited tracker well before capacity.
+        The child needs its own owner id in the index, not its own copy of the set, so this path
+        registers the ownership and stores the parent's existing object.
+
+        Sharing the object cannot collapse ownership, because ownership does not live in it:
+        `_tail_owned` keys on the taint id, so retiring a child pops that KEY and the parent's
+        entry — the same object under a different key — is untouched. Removal then walks the
+        digests and discards only the retiring id from each index value.
         """
         if not shingles:
             return
@@ -786,6 +803,22 @@ class TaintTracker:
             entry._tracker = self
         index = self._tail_index
         shared = self._shared_digests
+        if already_canonical:
+            for h in shingles:
+                current = index.get(h)
+                if current is None:
+                    index[h] = taint_id
+                elif type(current) is str:
+                    if current != taint_id:
+                        index[h] = {current, taint_id}
+                        # Widened to a second owner: pool the retained object, so the paths that DO
+                        # rebuild a set (an independently hashed document over the same text) take
+                        # this one instead of adding a duplicate string.
+                        shared.setdefault(h, h)
+                else:
+                    current.add(taint_id)  # type: ignore[union-attr]
+            self._tail_owned[taint_id] = shingles
+            return
         owned = []
         for h in shingles:
             current = index.get(h)
@@ -1328,7 +1361,10 @@ class TaintTracker:
         # the same digests, and the index keeps both — retiring either one leaves the other's
         # windows in place, which a single shared set could not have done.
         if source_entry.has_tail:
-            self._tail_index_add(new_id, self._tail_shingles_for(taint_id))
+            # The parent's own set, stored rather than rebuilt: its elements are already this
+            # tracker's retained objects, so a per-child copy is a duplicate table over identical
+            # strings. See `_tail_index_add`'s `already_canonical`.
+            self._tail_index_add(new_id, self._tail_shingles_for(taint_id), already_canonical=True)
         # Propagating from an entry proves it is still in play.
         source_entry.touch(self._next_seq())
         self._enforce_capacity(protect=new_id)
