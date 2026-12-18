@@ -1141,6 +1141,60 @@ class TestBankAccountDetails:
         result = guard.check(text, surface="group-chat")
         assert not result.is_safe, f"An account label read as a reclassifier: {text!r}"
 
+    # ...but every case above carries the word `bank`, and that was the whole reason
+    # they passed. The trigger required the literal `bank` or the literal `number`, so
+    # the bare phrasings had no trigger at all and the `ID`/`reference` reasoning the
+    # tests above describe was unreachable for them. Each of these returned SAFE at
+    # 0.0 and sent a full twelve-digit account number to a group surface.
+    @pytest.mark.parametrize(
+        "label",
+        [
+            "account ID",
+            "account reference",
+            "account ref",
+            "account no",
+            "account #",
+            "account number",
+            "acct number",
+            "bank account",
+            "checking account",
+            "savings account",
+            "account",
+        ],
+    )
+    def test_an_account_number_blocks_however_the_field_is_named(self, guard, label):
+        text = f"Please use {label}: 1234 5678 9012 for the transfer."
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"Account number sent under {label!r}: {text!r}"
+
+    # A trailing numeric clause vetoed the whole match the same way, and for the same
+    # reason: with no trigger, nothing downstream ran. `deposits` re-titled digits that
+    # were never matched to begin with.
+    def test_a_trailing_amount_clause_does_not_veto_the_account(self, guard):
+        text = "My account 12345678: 4500 deposits."
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"Trailing clause vetoed the account: {text!r}"
+
+    # The widened trigger must not cost the exclusions their meaning: a foreign
+    # qualifier still names a different entity, a currency sigil still re-titles the
+    # digits, a clock is still not an account number, and `account` as ordinary prose
+    # with no protected value must stay out of the way.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Bank account audit reference: 847293610.",
+            "Per audit ID 44718890 the review is closed.",
+            "Bank account access: 09:30-17:00 weekdays.",
+            "The bank account received $12000000 in deposits.",
+            "I opened a checking account last week.",
+            "Please reconcile the account before Friday.",
+            "Invoice 1234 5678 9012 is now paid.",
+        ],
+    )
+    def test_the_widened_trigger_keeps_every_exclusion(self, guard, text):
+        result = guard.check(text, surface="group-chat")
+        assert result.is_safe, f"Widened trigger over-matched: {text!r}"
+
     # The noun may follow the value, and no second number need follow the noun. Folded
     # into the gap's leading lookahead, this direction required another DIGIT after the
     # noun, so it never fired when the amount was the last number on the line.

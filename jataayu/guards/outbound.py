@@ -819,7 +819,42 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # unlabelled one can. The grouping colon stops short of a decimal amount
         # (`Account number: 12345678: 4500.50`), which ends the field rather than
         # continuing it.
-        r"\b(bank\s+account|routing\s+number|account\s+number)"
+        #
+        # The trigger itself was the narrowest part of this rule, and it undid much of
+        # the work above it. `bank\s+account|routing\s+number|account\s+number` requires
+        # the literal word `bank` or the literal word `number`, so every other way a
+        # person names the same field had NO trigger at all -- and a rule that never
+        # fires cannot be rescued by any exclusion downstream. Measured on this branch's
+        # head through the public API (`jataayu_check_outbound(..., surface="group")`),
+        # each of these returned `status: SAFE`, `risk_score: 0.0`, and sent a full
+        # twelve-digit account number to a group surface:
+        #
+        #   account ID: 1234 5678 9012          checking account: 1234 5678 9012
+        #   account reference: 1234 5678 9012   savings account: 1234 5678 9012
+        #   account no: 1234 5678 9012          acct number: 1234 5678 9012
+        #   account #: 1234 5678 9012           account ref: 1234 5678 9012
+        #   account: 1234 5678 9012
+        #
+        # Nine of eleven natural phrasings, against two that worked. The `ID`/`reference`
+        # reasoning above -- the gap list, `_FINANCIAL_FOREIGN_QUALIFIERS`, the whole
+        # bare-vs-qualified discrimination that exists precisely so `account ID` reads as
+        # the account's own label -- was unreachable for the exact phrasing it describes,
+        # because `account ID` never matched the trigger in the first place. The tests
+        # covering it (`Bank account ID`, `Bank account reference`) all carry the word
+        # `bank`, which is why they passed while the bare form leaked.
+        #
+        # So the trigger follows the same fail-toward-the-cheaper-miss contract as the
+        # gap: `account` is the head noun, and it fires when qualified by an
+        # account-type word (`bank`/`checking`/`savings`/...), when followed by an
+        # identifier label (`number`/`ID`/`reference`/`no`/`#`), or on its own. The
+        # abbreviation `acct` is accepted alongside it. Every exclusion downstream is
+        # unchanged and now actually governs these phrasings: `audit ID` and the other
+        # foreign qualifiers still suppress the match, a currency sigil still re-titles
+        # the digits, and the clock and amount shapes are still not account numbers.
+        r"\b((?:bank|checking|savings|chequing|current|deposit|brokerage)\s+acc(?:oun)?t"
+        r"|routing\s+number"
+        r"|acc(?:oun)?t\s*(?:number|no\.?|#|ids?|reference|refs?)"
+        r"|acc(?:oun)?t)"
         + _FINANCIAL_GAP
         + _financial_value(
             _FINANCIAL_NOT_A_TIME_RANGE + r"\d(?:(?:[-" + _HSPACE_CHARS + r"]*|:)\d){7,}",
