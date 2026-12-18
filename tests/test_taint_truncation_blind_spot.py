@@ -1040,3 +1040,189 @@ class TestRetirementVisitsOnlyTheDepartingEntry:
         assert stranded == [], f"{len(stranded)} digests still name the retired entry"
         survivors = {h for tid in ids[1:] for h in tracker._tail_shingles_for(tid)}
         assert all(h in tracker._tail_index for h in survivors), "a live entry lost windows"
+
+
+class TestSharedTailDigestsAreRetainedOnce:
+    """
+    Documents sharing a tail must not each retain their own copy of the shared digest strings.
+
+    ``_tail_owned`` stores the digests an entry's tail owns. Storing the frozenset ``_shingle``
+    produced shared objects wherever documents did NOT overlap -- the new digest becomes the index
+    key, so the set holds the key itself -- and duplicated them wherever they DID, because
+    ``index[h] = taint_id`` on a digest already present keeps the original key and discards ``h``.
+    The duplication therefore fell on exactly the case the reverse index exists to serve. Measured
+    on 150 documents of 24 KB differing only in their headers: 472,017 of 481,650 memberships
+    (98.0%) were duplicate string objects, 481,650 distinct objects for 9,633 distinct digest
+    values (50.0x), and peak RSS ran 113.7 MiB against the 96 MiB cited for constrained
+    deployments. Canonicalizing shared digests brings the same fixture to 19,266 objects (2.0x)
+    and 81.0 MiB, and leaves a varied-tail tracker byte-for-byte alone.
+
+    These tests pin *object retention* -- how many distinct strings the tracker holds for a given
+    set of digest values -- not RSS, which is allocator- and load-dependent.
+    """
+
+    @staticmethod
+    def _shared_tail(length: int = _MAX_TRACKED_CONTENT + 16000) -> str:
+        rnd = random.Random(11)
+        alphabet = "abcdefghijklmnopqrstuvwxyz0123456789 "
+        return "".join(rnd.choice(alphabet) for _ in range(length))
+
+    @classmethod
+    def _docs_sharing_a_tail(cls, count: int) -> list[str]:
+        """Documents that differ only in their headers, so every tail digest is shared."""
+        tail = cls._shared_tail()
+        return [f"=== report {i:04d} unique header marker {i} ===\n" + tail for i in range(count)]
+
+    @staticmethod
+    def _retained(tracker: TaintTracker) -> tuple[int, int]:
+        """(distinct digest values, distinct string OBJECTS) held across every owner."""
+        values: set[str] = set()
+        objects: set[int] = set()
+        for owned in tracker._tail_owned.values():
+            for digest in owned:
+                values.add(digest)
+                objects.add(id(digest))
+        return len(values), len(objects)
+
+    def test_documents_sharing_a_tail_do_not_each_retain_its_digests(self) -> None:
+        """
+        The defect, stated as a ratio: objects retained per distinct digest value.
+
+        Independent registrations are the case that matters -- ``propagate`` hands the child the
+        parent's own frozenset, so it shares objects however this is implemented and cannot
+        exercise the bug.
+        """
+        tracker = TaintTracker(max_entries=200)
+        for i, doc in enumerate(self._docs_sharing_a_tail(40)):
+            tracker.mark_tainted(doc, TaintSource.WEB_PAGE, surface=f"web:{i}")
+
+        values, objects = self._retained(tracker)
+        assert values > 1000, "fixture must produce a substantial shared tail"
+        assert objects <= 2 * values, (
+            f"{objects} distinct strings retained for {values} distinct digests "
+            f"({objects / values:.1f}x): each owner is keeping its own copy of a shared tail"
+        )
+
+    def test_partially_overlapping_tails_retain_the_overlap_once(self) -> None:
+        """
+        The realistic shape: documents sharing a middle section, not an identical tail. Only the
+        overlapping windows may be deduplicated, and the rest must still be held.
+        """
+        rnd = random.Random(23)
+        alphabet = "abcdefghijklmnopqrstuvwxyz0123456789 "
+        common = "".join(rnd.choice(alphabet) for _ in range(12000))
+        tracker = TaintTracker(max_entries=200)
+        for i in range(30):
+            unique = "".join(random.Random(900 + i).choice(alphabet) for _ in range(12000))
+            tracker.mark_tainted(
+                f"head {i:03d}\n" + unique + common, TaintSource.WEB_PAGE, surface=f"web:{i}"
+            )
+
+        values, objects = self._retained(tracker)
+        assert objects <= 2 * values, (
+            f"{objects} strings retained for {values} digests ({objects / values:.1f}x) with a "
+            f"shared middle section"
+        )
+
+    def test_a_tracker_of_distinct_tails_pools_nothing(self) -> None:
+        """
+        The bound that stops the canonicalizer becoming a second index over the tracker.
+
+        A digest with one owner has no duplicate to collapse, so it must never be pooled. A pool
+        populated on first sight was measured fixing the shared fixture (113.7 -> 79.8 MiB) while
+        taxing a varied one (98.4 -> 118.8 MiB) -- an entry per digest that could never dedupe
+        anything, which is precisely what the two preceding fixes each removed.
+        """
+        tracker = TaintTracker(max_entries=200)
+        for i in range(25):
+            tracker.mark_tainted(
+                TestRetirementVisitsOnlyTheDepartingEntry._varied(5000 + i),
+                TaintSource.WEB_PAGE,
+                surface=f"web:{i}",
+            )
+
+        assert tracker._tail_index, "fixture must populate the index"
+        assert tracker._shared_digests == {}, (
+            f"{len(tracker._shared_digests)} digests pooled for a tracker whose tails do not "
+            f"overlap; nothing there can ever deduplicate a string"
+        )
+
+    def test_the_pool_never_outlives_the_index(self) -> None:
+        """
+        The other bound: a pooled digest whose index key is gone would retain that string for the
+        life of the tracker. Retirement must release both together, and dropping back to a single
+        owner must unpool -- one owner has no duplicate left to collapse.
+        """
+        tracker = TaintTracker(max_entries=200)
+        ids = [
+            tracker.mark_tainted(doc, TaintSource.WEB_PAGE, surface=f"web:{i}")
+            for i, doc in enumerate(self._docs_sharing_a_tail(6))
+        ]
+        assert tracker._shared_digests, "a shared tail must populate the pool"
+
+        for taint_id in ids:
+            tracker._tail_index_remove(taint_id)
+            orphaned = [h for h in tracker._shared_digests if h not in tracker._tail_index]
+            assert orphaned == [], (
+                f"{len(orphaned)} digests pooled with no index key after retiring {taint_id}"
+            )
+
+        assert tracker._tail_index == {}
+        assert tracker._shared_digests == {}, "the pool outlived every digest it canonicalized"
+
+    def test_clear_releases_the_pool(self) -> None:
+        """``clear`` forgets the entries, so it must forget what was retained for them."""
+        tracker = TaintTracker(max_entries=200)
+        for i, doc in enumerate(self._docs_sharing_a_tail(5)):
+            tracker.mark_tainted(doc, TaintSource.WEB_PAGE, surface=f"web:{i}")
+        assert tracker._shared_digests
+
+        tracker.clear()
+
+        assert tracker._shared_digests == {}
+        assert tracker._tail_owned == {}
+        assert tracker._tail_index == {}
+
+    def test_a_shared_tail_still_matches_every_owner(self) -> None:
+        """
+        The safety property canonicalizing must not break. Collapsing duplicate strings must not
+        collapse OWNERSHIP: every document sharing the tail has to stay matchable by it, or the
+        second taint silently becomes undetectable -- the downgrade this index exists to prevent.
+        """
+        docs = self._docs_sharing_a_tail(5)
+        tracker = TaintTracker(max_entries=200)
+        ids = [
+            tracker.mark_tainted(doc, TaintSource.WEB_PAGE, surface=f"web:{i}")
+            for i, doc in enumerate(docs)
+        ]
+        tail_text = docs[0][_MAX_TRACKED_CONTENT - _SHINGLE_WIDTH :]
+        matched = tracker._tail_ids_matching_param(tail_text[4000:4400])
+
+        for taint_id in ids:
+            assert taint_id in matched, "an owner of the shared tail became unmatchable by it"
+
+    def test_retiring_one_owner_leaves_the_others_matchable(self) -> None:
+        """
+        Canonicalized digests are shared objects across owners, so removal must still be keyed on
+        ownership rather than on the string. Retiring one document must not strip the tail out
+        from under the others.
+        """
+        docs = self._docs_sharing_a_tail(4)
+        tracker = TaintTracker(max_entries=200)
+        ids = [
+            tracker.mark_tainted(doc, TaintSource.WEB_PAGE, surface=f"web:{i}")
+            for i, doc in enumerate(docs)
+        ]
+        survivors = ids[1:]
+        before = {tid: tracker._tail_shingles_for(tid) for tid in survivors}
+
+        tracker._tail_index_remove(ids[0])
+
+        tail_text = docs[0][_MAX_TRACKED_CONTENT - _SHINGLE_WIDTH :]
+        matched = tracker._tail_ids_matching_param(tail_text[4000:4400])
+        for tid in survivors:
+            assert tracker._tail_shingles_for(tid) == before[tid], (
+                "a surviving owner lost windows when a co-owner retired"
+            )
+            assert tid in matched, "a surviving owner became unmatchable by the shared tail"
+        assert ids[0] not in matched, "the retired owner is still matched by the tail"

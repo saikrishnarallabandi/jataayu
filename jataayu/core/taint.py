@@ -714,11 +714,27 @@ class TaintTracker:
         # These frozensets hold REFERENCES to the digest strings the index already keys on, not
         # copies, so the cost is the set tables alone. That distinction is the whole reason this is
         # affordable: the 4.1x blowup recorded above (56 MiB of frozensets plus 176 MiB of index)
-        # was duplicated digest *strings*. Measured on the same 150x24 KB varied fixture, references
-        # cost 18.8 MiB against the index's 56.2 MiB — 1.33x, and it buys back an O(index) walk on
-        # every registration at capacity. Never rebuild these from `_shingle`; always from the
-        # frozenset `_tail_index_add` was handed, which is where the index's own keys come from.
+        # was duplicated digest *strings*.
+        #
+        # Sharing is NOT automatic, and assuming it was is how this store first shipped a leak.
+        # `_shingle` mints fresh 16-char strings per document; `index[h] = taint_id` only inserts
+        # `h` as a key when the digest is NEW, and on a digest already present Python keeps the
+        # ORIGINAL key and discards `h`. So storing the handed-in frozenset verbatim shared objects
+        # exactly where documents did not overlap and duplicated them exactly where they did — the
+        # shared-tail case this index exists to serve. 150 documents differing only in their headers
+        # held 472,017 of 481,650 memberships (98.0%) as non-canonical duplicates, and peak RSS ran
+        # 114.2 MiB against the 96 MiB cited for constrained deployments. `_tail_index_add` now
+        # resolves each overlapping digest to the object a co-owner already holds, so the frozenset
+        # stored here retains no string the tracker was not retaining regardless. Never rebuild
+        # these from `_shingle`; always from the canonical digests `_tail_index_add` resolved.
         self._tail_owned: dict[str, frozenset[str]] = {}
+        # digest -> that same digest, for SHARED digests only, so `setdefault` hands every owner
+        # after the first the one object. Bounded by the shared subset of `_tail_index`, never by
+        # the tracker: a digest with a single owner is never inserted, which is what stops this
+        # from becoming the second whole-tracker index the two preceding fixes each removed.
+        # `_tail_index_remove` drops a digest here exactly when the index loses it, so the pool can
+        # never outlive what it canonicalizes. Both invariants are asserted in the tests.
+        self._shared_digests: dict[str, str] = {}
 
     def _next_seq(self) -> int:
         self._seq += 1
@@ -735,6 +751,32 @@ class TaintTracker:
         the second taint unmatchable, which is the silent downgrade this whole mechanism exists to
         prevent. The bare-id form is what keeps replacement at 1.07x the frozensets it replaces; a
         one-element set per digest is several times the dict entry holding it.
+
+        The loop also resolves each digest to ONE retained string object, which is what
+        `_tail_owned` stores. `index[h] = taint_id` inserts `h` as a key only on a digest the index
+        has never seen; for a digest it already has, Python keeps the original key and drops `h`,
+        so storing the handed-in frozenset verbatim duplicates the string on exactly the
+        overlapping windows — the shared-tail case this index exists to serve.
+
+        `_shared_digests` holds the canonical object for a digest, and ONLY for digests proven to
+        have more than one owner. A digest seen once never enters it, so a tracker of wholly
+        distinct tails carries no pool at all; a digest shared by N owners costs one dict entry and
+        saves N-1 duplicate strings. That asymmetry is the whole design, and the alternatives each
+        broke it:
+
+        - A pool populated on first sight (every digest) fixed a shared-tail fixture
+          (114.2 -> 79.8 MiB) but taxed a varied-tail one (98.4 -> 118.8 MiB) with an entry per
+          digest that could never deduplicate anything — the second index over the tracker that the
+          two preceding fixes each removed.
+        - `sys.intern` was the same fault in worse form: it never frees, so `clear()` could not
+          release a digest and the retention outlived the tracker.
+        - Reading the object back out of a co-owner's `_tail_owned` set via `prior & {h}` LOOKS free
+          and silently does nothing: set intersection yields elements of whichever operand CPython
+          iterated, which for a one-element right side is `h` itself — the duplicate being
+          discarded. It left the fixture at 98.0% duplicates and 114.0 MiB, identical to the defect.
+          `dict.keys() & other` has the same trap; a key view's intersection does not return the
+          dict's key objects either. CPython exposes no O(1) way to retrieve an existing key object,
+          which is why a structure that stores it is required rather than merely convenient.
         """
         if not shingles:
             return
@@ -743,19 +785,28 @@ class TaintTracker:
             entry.has_tail = True
             entry._tracker = self
         index = self._tail_index
+        shared = self._shared_digests
+        owned = []
         for h in shingles:
             current = index.get(h)
             if current is None:
+                # Unseen digest: `h` becomes the key, so `h` IS the retained object. Nothing is
+                # pooled — a digest with one owner has no duplicate to collapse.
                 index[h] = taint_id
-            elif type(current) is str:
+                owned.append(h)
+                continue
+            if type(current) is str:
                 if current != taint_id:
                     index[h] = {current, taint_id}
             else:
                 current.add(taint_id)  # type: ignore[union-attr]
-        # Store the same frozenset the index keyed on, so the digests are shared objects. A caller
-        # adding to an id twice replaces rather than unions: `_tail_index_add` is only ever called
-        # once per id (registration, or `propagate_taint` for a fresh id).
-        self._tail_owned[taint_id] = shingles
+            # Second owner onward: pool it, and take whichever object got there first.
+            h = shared.setdefault(h, h)
+            owned.append(h)
+        # Store the canonical digests, so a shared tail is held once rather than once per owner. A
+        # caller adding to an id twice replaces rather than unions: `_tail_index_add` is only ever
+        # called once per id (registration, or `propagate_taint` for a fresh id).
+        self._tail_owned[taint_id] = frozenset(owned)
 
     def _tail_index_remove(self, taint_id: str) -> None:
         """
@@ -772,6 +823,12 @@ class TaintTracker:
         A digest shared with a live entry keeps that entry's id. Removing the digest outright would
         strip a tail the tracker still holds, so a propagated child's retirement would make its
         parent silently unmatchable.
+
+        `_shared_digests` is released in lockstep with the index, never separately: a digest left
+        pooled after its index key is gone would retain that string for the life of the tracker and
+        turn the canonicalizer into the unbounded second index it is built to avoid. Dropping back
+        to a single owner also unpools — one owner has no duplicate to collapse, so the entry would
+        be pure overhead from then on.
         """
         entry = self._taint_registry.get(taint_id)
         if entry is not None:
@@ -780,19 +837,24 @@ class TaintTracker:
         if owned is None:
             return
         index = self._tail_index
+        shared = self._shared_digests
         for h in owned:
             current = index.get(h)
             if current is None:
+                shared.pop(h, None)
                 continue
             if type(current) is str:
                 if current == taint_id:
                     del index[h]
+                    shared.pop(h, None)
             else:
                 current.discard(taint_id)  # type: ignore[union-attr]
                 if len(current) == 1:  # type: ignore[arg-type]
                     index[h] = next(iter(current))  # type: ignore[arg-type]
+                    shared.pop(h, None)
                 elif not current:
                     del index[h]
+                    shared.pop(h, None)
 
     def _tail_shingles_for(self, taint_id: str) -> frozenset[str]:
         """
@@ -1287,6 +1349,7 @@ class TaintTracker:
         # caller asked us to forget.
         self._tail_index.clear()
         self._tail_owned.clear()
+        self._shared_digests.clear()
 
     def _flatten_params(self, params: dict[str, Any]) -> str:
         """Flatten all parameter values to a single string for pattern matching."""
