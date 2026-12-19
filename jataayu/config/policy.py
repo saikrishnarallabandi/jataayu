@@ -204,14 +204,32 @@ class AgentPolicy:
         diffs or edits the export silently rewrite enforcement —
         `to_dict()["forbidden_capabilities"].clear()` un-forbids every capability, and
         `to_dict()["protected_names"].remove(name)` un-redacts a person.
+
+        The exported keys are exactly the settings an agent block accepts at load, so
+        this export re-loads. Two ways that can break, both of which it is this method's
+        job not to do:
+
+        * **Emitting a key the loader refuses.** `name` is not a setting — it is the key
+          this block is filed under in `agents:`, and `_reject_dead_keys` refuses it
+          inside the block because no guard reads it. Exporting it made the whole policy
+          unloadable rather than merely lossy: `PolicyLoader.from_dict(p.to_dict())`
+          raised `ValueError`. The caller already has the name; it is the dict key.
+        * **Omitting a key the loader accepts.** A setting left out of the export takes
+          its default on reload. `check_high_entropy` was missing, so round-tripping a
+          policy that enabled it returned one with the check *off* — a security setting
+          quietly dropped by an operation that reads like a copy.
+
+        Both are the same drift in opposite directions, so they share one guard: these
+        keys must equal `_RECOGNIZED_AGENT_KEYS`, asserted in `test_policy_export_
+        roundtrip.py` against the loader's own table rather than a re-typed list.
         """
         return {
-            "name": self.name,
             "protected_names": list(self.protected_names),
             "internal_codenames": list(self.internal_codenames),
             "gtm_codenames": list(self.gtm_codenames),
             "check_credentials": self.check_credentials,
             "disabled_cred_rules": list(self.disabled_cred_rules),
+            "check_high_entropy": self.check_high_entropy,
             "allowed_capabilities": list(self.allowed_capabilities),
             "forbidden_capabilities": list(self.forbidden_capabilities),
             "mode": self.mode,

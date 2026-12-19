@@ -204,12 +204,18 @@ def test_raw_input_list_is_not_aliased_by_the_loader():
 
 
 def test_scalar_fields_are_unaffected(policy):
-    """Only mutable containers needed copying; scalars must still export as-is."""
-    exported = policy.agents["a1"].to_dict()
-    assert exported["name"] == "a1"
+    """Only mutable containers needed copying; scalars must still export as-is.
+
+    `name` is no longer among them — it is the key the block is filed under in
+    `agents:`, and exporting it inside the block made the export unloadable. See
+    `test_policy_export_roundtrip.py`.
+    """
+    agent = policy.agents["a1"]
+    exported = agent.to_dict()
     assert exported["check_credentials"] is True
-    assert exported["mode"] == policy.agents["a1"].mode
-    assert exported["strict_unknown_tools"] == policy.agents["a1"].strict_unknown_tools
+    assert exported["check_high_entropy"] == agent.check_high_entropy
+    assert exported["mode"] == agent.mode
+    assert exported["strict_unknown_tools"] == agent.strict_unknown_tools
 
 
 def test_export_contents_are_equal_even_though_identity_differs(policy):

@@ -191,11 +191,15 @@ class TestPolicyToDict:
     def test_agent_policy_to_dict(self, policy):
         agent = policy.get_agent_policy("github-bot")
         d = agent.to_dict()
-        assert d["name"] == "github-bot"
         assert "protected_names" in d
         assert "forbidden_capabilities" in d
         # A rejected key must not reappear on the way out.
         assert not (_DEAD_KEYS.keys() & d.keys())
+        # `name` is one of those rejected keys: it is the key the block is filed under
+        # in `agents:`, not a setting inside it, so exporting it made the export
+        # unloadable. The name is still on the object, just not in its own block.
+        assert "name" not in d
+        assert agent.name == "github-bot"
 
 
 class TestDefaultPolicy:
@@ -761,9 +765,10 @@ class TestDefaultsFallbackInheritsEverything:
         return load_policy(str(p))
 
     def test_the_no_agent_path_matches_the_named_path_field_for_field(self, policy):
+        # No `name` to pop any more: the export carries settings only, and the two
+        # paths differ in nothing else.
         named = policy.get_agent_policy("prod").to_dict()
         unnamed = policy.get_agent_policy("").to_dict()
-        named.pop("name"), unnamed.pop("name")
         assert named == unnamed
 
     def test_codenames_are_inherited_on_the_fallback_path(self, policy):
