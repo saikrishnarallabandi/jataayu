@@ -176,6 +176,34 @@ def test_policy_to_dict_round_trips(policy):
     )
 
 
+# `check_high_entropy` is the one security field to_dict() left out, and leaving it out
+# fails OPEN: the export reloads clean and scanning is off. Every other test here is
+# about a mutation of the export reaching the policy; this one is about the export not
+# carrying the setting at all — which the round-trip test above cannot see, because it
+# compares only the two list fields.
+BOOL_SECURITY_FIELDS = [
+    ("check_high_entropy", True),
+    ("check_credentials", False),
+    ("strict_unknown_tools", True),
+]
+
+
+@pytest.mark.parametrize("field,non_default", BOOL_SECURITY_FIELDS)
+def test_a_bool_security_field_survives_a_round_trip(field, non_default):
+    """A setting flipped off its default must come back set, not silently revert."""
+    raw = _raw()
+    raw["agents"]["a1"] = {field: non_default}
+    policy = PolicyLoader.from_dict(raw)
+    assert getattr(policy.agents["a1"], field) == non_default, "fixture did not apply the setting"
+
+    reloaded = PolicyLoader.from_dict(policy.to_dict())
+    assert getattr(reloaded.agents["a1"], field) == non_default, (
+        f"{field} was set to {non_default!r} but came back "
+        f"{getattr(reloaded.agents['a1'], field)!r}: to_dict() does not export it, so an "
+        f"export/reload silently reverts it to the default"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Negative controls — the parse-time copy this fix must not regress
 # ---------------------------------------------------------------------------

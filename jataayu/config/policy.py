@@ -205,6 +205,12 @@ class AgentPolicy:
             "gtm_codenames": list(self.gtm_codenames),
             "check_credentials": self.check_credentials,
             "disabled_cred_rules": list(self.disabled_cred_rules),
+            # Emitted because omitting it fails OPEN. Every other security field is
+            # exported, so an export/reload reads as lossless; this one silently fell
+            # back to its False default, turning high-entropy scanning off on a policy
+            # that had switched it on — no error, no warning, and nothing in
+            # policy_fingerprint, which is built from parsed fields.
+            "check_high_entropy": self.check_high_entropy,
             "allowed_capabilities": list(self.allowed_capabilities),
             "forbidden_capabilities": list(self.forbidden_capabilities),
             "mode": self.mode,
