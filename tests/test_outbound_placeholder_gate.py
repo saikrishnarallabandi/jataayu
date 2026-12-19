@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import pytest
 
-from jataayu.guards.outbound import OutboundGuard
+from jataayu.guards.outbound import OutboundGuard, ThreatType
 
 # The two rules' own spellings, taken from the patterns rather than invented.
 CRED_004_NOUNS = ["api_key", "apikey", "api-key", "api_token", "auth_token", "access_token"]
@@ -83,6 +83,24 @@ def _score(guard: OutboundGuard, text: str) -> float:
     return guard.check(text).risk_score
 
 
+def _credential_score(guard: OutboundGuard, text: str) -> float:
+    """The risk this text carries *as a credential disclosure*, and nothing else.
+
+    These two rules live in ``_CREDENTIAL_PATTERNS``, and that is the whole scope of
+    this module. A value can be inert as a credential and still be reportable for an
+    unrelated reason -- a key *file* path names the machine's directory layout, which
+    ``_INTERNAL_CONTEXT_PATTERNS`` scores as a privacy violation on its own terms and
+    is right to. Asserting ``risk_score == 0.0`` would make this module's exemptions
+    depend on every other rule in the guard staying silent about the same span, so a
+    correct widening elsewhere would land here as a failure in a file that is not
+    about it. Scope the assertion to the finding under test instead.
+    """
+    result = guard.check(text)
+    if ThreatType.CREDENTIAL_LEAK not in result.threat_types:
+        return 0.0
+    return result.risk_score
+
+
 # --------------------------------------------------------------------------
 # The defect: inert values must not score as credential leaks.
 # --------------------------------------------------------------------------
@@ -99,7 +117,7 @@ def test_placeholder_word_is_not_a_leak(guard: OutboundGuard, noun: str, value: 
 @pytest.mark.parametrize("value", PATH_VALUES)
 def test_path_value_is_not_a_leak(guard: OutboundGuard, noun: str, value: str) -> None:
     """A key noun assigned a filename names a credential without disclosing it."""
-    assert _score(guard, f"{noun} = {value}") == 0.0
+    assert _credential_score(guard, f"{noun} = {value}") == 0.0
 
 
 @pytest.mark.parametrize("noun", ALL_NOUNS)
@@ -163,7 +181,7 @@ def test_cred_004_and_cred_hmac_agree_on_inert_values(guard: OutboundGuard, valu
     CRED_004 let paths through while blocking placeholder words; CRED_hmac did the
     reverse. Either rule regressing to a partial gate fails here.
     """
-    cred_004 = {noun: _score(guard, f"{noun} = {value}") for noun in CRED_004_NOUNS}
-    cred_hmac = {noun: _score(guard, f"{noun} = {value}") for noun in CRED_HMAC_NOUNS}
+    cred_004 = {noun: _credential_score(guard, f"{noun} = {value}") for noun in CRED_004_NOUNS}
+    cred_hmac = {noun: _credential_score(guard, f"{noun} = {value}") for noun in CRED_HMAC_NOUNS}
     assert set(cred_004.values()) == {0.0}, f"CRED_004 blocked inert value: {cred_004}"
     assert set(cred_hmac.values()) == {0.0}, f"CRED_hmac blocked inert value: {cred_hmac}"
