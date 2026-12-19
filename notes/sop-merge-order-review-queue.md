@@ -232,22 +232,75 @@ Measured against today's heads, three claims no longer hold:
 | the shipped example config **fails to load** (`ValueError`) | **it loads fine** |
 | **#110, then #137** — take the incoming block | the conflict is **order-dependent and lands on whichever is second**; with #134/#135 first, #137 merges clean and **#110** conflicts. Either way the one-line resolution is wrong (cluster 2) |
 
-The #134/#135 pair is much cheaper than the SOP implies — **3 lines**, verified green:
+The #134/#135 pair is much cheaper than the SOP implies — **four edits**, verified green:
 
 1. add `"memory_read"` to `_RECOGNIZED_AGENT_KEYS`
 2. add a `NEAR_MISSES` entry for it (the parity test correctly demands one)
 3. retarget `test_it_is_not_swept_into_extra` — it asserts on the `extra` bag #135 deliberately
    deletes, so its premise is gone; the invariant is now structural
-4. at #143's `to_dict`, `memory_read` needs `copy.deepcopy`, not `dict()` — it is a nested
-   mapping, and a shallow copy still aliases the inner values, which is the exact bug #143 exists
-   to close
+4. at #143's `to_dict`, export `memory_read` as `dict(self.memory_read)` — see the correction
+   below
 
 With those: **3337 passed, 0 failed**, ruff clean.
 
+### Correction — step 4 is `dict()`, not `copy.deepcopy` (measured 2026-12-19)
+
+An earlier revision of step 4 said `memory_read` "needs `copy.deepcopy`, not `dict()` — it is a
+nested mapping, and a shallow copy still aliases the inner values." **The premise is false and the
+instruction is wrong.** `memory_read` is declared `dict[str, bool]` (`policy.py:152`), and
+`_validate_memory_read` *enforces* that every value is a `bool`, returning `dict(raw)`. A nested
+value is not merely unusual — it is rejected at load:
+
+```
+ValueError: agents.a: memory_read['tool_x'] must be true or false
+(true = this tool recalls stored memory), got {'nested': True}
+```
+
+So there is no inner container to alias. Measured on the resolved tree: after
+`dict(self.memory_read)`, `to_dict()["memory_read"] is policy.memory_read` is `False`, and
+mutating the exported mapping leaves the live policy unchanged. `copy.deepcopy(...)` and
+`dict(...)` produce equal results; deepcopy only costs more. **Use `dict(self.memory_read)`,
+matching the `dict(self.tool_effects)` immediately above it.**
+
+The count was also wrong — the list says "3 lines" and enumerates four edits. It is four.
+
+### The collision step 4 resolves is a *fourth* conflict, and the SOP's own order reaches it
+
+The conflict table lists three conflicts (#135, #137, #143) and the ascending cascade reproduces
+exactly that — but **the cascade never reaches this one**, because resolving #135 with `--theirs`
+reverts all of #134 (the trap this SOP already documents), leaving no `memory_read` key to collide.
+Following the SOP's **own** suggested order instead — #146 → #143 → #134 — surfaces it on the
+fourth merge:
+
+```
+CONFLICT (content): Merge conflict in jataayu/config/policy.py
+<<<<<<< HEAD
+            "tool_effects": dict(self.tool_effects),
+=======
+            "tool_effects": self.tool_effects,
+            "memory_read": self.memory_read,
+>>>>>>> origin/judith/memory-read-recall-detection-2026-12-15
+```
+
+**Taking both sides verbatim is silent.** It yields `"tool_effects": dict(...)` plus
+`"memory_read": self.memory_read` — #143's copy guarantee holds for the old key and is absent for
+the new one, which is precisely the aliasing bug #143 exists to close, reintroduced for
+`memory_read` only. On that resolution the policy suites give **384 passed, 0 failed**: no test
+covers the new key's copy semantics, so nothing catches it. With `dict(self.memory_read)`:
+**3375 passed, 1 skipped, 3 xfailed**, ruff 0.16.10 `check` and `format --check` clean over CI's
+directory list.
+
+**Generalisation for the queue:** a pair whose conflict is *masked* by an earlier resolution is
+invisible to a single cascade. Pairwise sequential merges in both orders found #134 × #143 (both
+orders) and #134 × #135, #135 × #143, #110 × #137; the three `outbound.py` PRs (#109, #144, #147),
+the three `taint.py` PRs (#111, #138, #141) and #139 × #145 are genuinely clean in both orders.
+
 ### Revised landing order
 
-1. **Land the 15 non-interacting PRs first** — #109, #111, #136, #138, #139, #140, #141, #142,
-   #145, #146 land clean and interact with nothing measured here.
+1. **Land the 10 non-interacting PRs first** — #109, #111, #136, #138, #139, #140, #141, #142,
+   #145, #146 land clean and interact with nothing measured here. (The text said "15" while
+   listing 10; the list is the measured set. #144 and #147 also merge clean against these in both
+   orders, but are held at step 4 for a product decision, not for a conflict.)
 2. **#134 + #135 + #143 as one reviewed change** (the 4 steps above), then fix cluster 3's
    `name` round-trip in the same change.
 3. **#137 + #110 together, with a real fix, not a conflict resolution** — report the
