@@ -176,8 +176,9 @@ clusters a PR's *own* tests are what fail.
 > That `28 failed` is the measurement as taken, at the commits named under Provenance; it is left
 > as recorded rather than restated. **Cluster 1's 20 are since fixed in #147 (`edfaf99`)**:
 > verified directly on the #144+#147 pair, which now gives **3487 passed, 1 skipped, 3 xfailed**
-> where it previously failed 20. The full 18-branch tree has *not* been re-landed since, so no
-> current total is quoted here — re-run the simulation below before using any of these figures.
+> where it previously failed 20. **The tree has since been re-landed in full: the current total is
+> `13 failed, 4924 passed` — see "Re-measured 2026-12-19 (second pass)" at the end of this file**,
+> which supersedes every count in this section.
 
 ### Cluster 1 — #147 × #144, 20 failures (`test_outbound_placeholder_gate.py`)
 
@@ -365,3 +366,85 @@ Detached worktree off `origin/main` (`fa629dd`), `jataayu.__file__` asserted to 
 before any number above was trusted. Heads as of 2026-12-19 00:30 UTC (#109 at `cae5fec`).
 `pytest tests/ -q`; ruff 0.16.10 on CI's argv minus `utils`, which does not exist in the tree.
 Read-only: no pushes to any PR branch, nothing merged.
+
+---
+
+## Re-measured 2026-12-19 (second pass) — the queue was landed again: 28 failed -> 13 failed
+
+The section above deliberately quoted no current total: cluster 1's 20 had been fixed in `edfaf99`
+but the 18-branch tree had not been re-landed since, so the `28 failed` was left standing as the
+measurement-as-taken. This pass re-landed it. **The total is measured, not arithmetic.**
+
+```
+18/18 branches land.  ruff 0.16.10 check + format --check: clean (190 files).
+pytest tests/ -q  ->  13 failed, 4924 passed, 1 skipped, 3 xfailed  (425s)
+```
+
+Cluster 1 is **confirmed gone** — zero `test_outbound_placeholder_gate.py` failures, where the
+first pass had 20. The remaining 13 are the two clusters already closed as analysis, plus **one
+interaction the first pass never recorded**, because the first pass stopped at the frozenset.
+
+| Cluster | Failures | Files |
+|---|---|---|
+| 2 — #110 × #137 | 7 | `test_composition.py` |
+| 3 — #143 × #135 (`name` round-trip) | 4 | `test_policy_copy_guarantee_exits.py` |
+| **4 — #134 × #135 (new)** | **2** | `test_policy_unknown_keys.py`, `test_memory_read_recall_detection.py` |
+
+### Cluster 4 — #134 × #135 has four touch points, not three
+
+The resolution recorded above re-applies #134's dataclass field, `to_dict` entry, validator and
+inheritance on top of #135's `_RECOGNIZED_AGENT_KEYS` structure, and adds `"memory_read"` to the
+frozenset. That resolution was followed exactly here, and **it still fails 2 tests.** Both are
+consequences of the frozenset addition itself, so no ordering avoids them:
+
+1. `test_policy_unknown_keys.py::test_every_recognized_key_has_a_near_miss_case` —
+   #135 pins `set(NEAR_MISSES) == set(_RECOGNIZED_AGENT_KEYS)` precisely so the typo table cannot
+   fall behind the accepted set. Adding `memory_read` to the frozenset is what the loader requires
+   (#134 ships a `memory_read:` block in the example policy, which otherwise hard-`ValueError`s),
+   and it is also what breaks this pin. **Fix: one `NEAR_MISSES` row**, e.g.
+   `"memory_read": ("memory_reads", "true")`. This is a fifth touch point.
+2. `test_memory_read_recall_detection.py::test_it_is_not_swept_into_extra` —
+   `AttributeError: 'AgentPolicy' object has no attribute 'extra'`. #134 asserts `memory_read` is
+   not swept into `extra`; #135 **deletes `extra` entirely**, because rejecting an unknown key at
+   load is the replacement for collecting it. The assertion is not wrong so much as obsolete —
+   under #135 the key cannot reach `extra` because `extra` does not exist. **Fix: the test is
+   #135's to retire or rewrite** against the `ValueError` path.
+
+Neither is a security regression; both are the same shape as cluster 1 — **a test whose assertion
+outlived the structure it was written against.**
+
+### Cluster 2 and 3 reproduce exactly as recorded
+
+- **#110 × #137 (7):** `assert risk.verdict == "SAFE"` -> `REVIEW`. #137 correctly routes a
+  self-contained dangerous combo to the verdict; #110's negative controls assert `SAFE` for that
+  input. This is the whole-object-assertion defect viewed from the other side, and the standing
+  2-line recommendation (drop #110's two `verdict == "SAFE"` lines, keep both
+  `risky_combinations == []` assertions) is unchanged by this pass.
+- **#143 × #135 (4):** `ValueError: agents.a1: 'name': no guard reads this key`. #143's `to_dict()`
+  emits `name`; #135's loader refuses it. Still one human call.
+
+### Two corrections to the conflict table
+
+Re-running the cascade in the recommended order produced **different conflicts than recorded** —
+both benign, both worth noting because the table above reads as fixed:
+
+- **#143 merged clean**, needing no import resolution, once #146 landed before it. The
+  `import difflib` vs `import copy` conflict instead surfaced at **#135**, where both imports were
+  kept, as recorded.
+- **#134 conflicted at `to_dict`**, a hunk the table does not list: HEAD (#143) wraps
+  `"tool_effects": dict(self.tool_effects)`, incoming (#134) adds `"memory_read"`. Taking either
+  side alone silently drops the other PR's change. **Resolution: keep both lines.** A conflict
+  whose two sides are each a different PR's deliverable is never a `--ours`/`--theirs` call.
+
+### Provenance
+
+Detached worktree off `origin/main` at **`fa629dd`** (unchanged, 7 days). Branch heads as of
+2026-12-19 16:40 UTC: #109 `cae5fec`, #110 `18e0b91`, #111 `66f8d3d`, #134 `eb33216`,
+#135 `51faed8`, #136 `54233ce`, #137 `9921716`, #138 `965aafb`, #139 `9ebfa22`, #140 `732ca95`,
+#141 `2543b82`, #142 `32e7875`, #143 `c689b98`, #144 `f945e44`, #145 `c46fea0`, #146 `b0dd867`,
+#147 `edfaf99`. Each conflict resolution committed and `git diff --diff-filter=U` verified empty
+before the next merge. ruff run from the pinned 0.16.10 on CI's directory list. Read-only: nothing
+pushed to any PR branch, nothing merged to `main`, worktree removed after.
+
+**Not claimed:** no library code changed in this PR; the 13 failures are measured, not fixed. The
+three cluster fixes remain one human call each.
