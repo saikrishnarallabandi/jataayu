@@ -11,7 +11,8 @@ Emits `benchmarks/data/outbound_privacy_v1.jsonl`. Three record splits:
   * ``jataayu_native`` — positives for the categories jataayu *uniquely* targets
                          and that NO public PII set labels: contextual health,
                          minors, relationships, financial disclosure, credential
-                         leaks, and protected-name mentions.
+                         leaks, protected-name mentions, and absolute local
+                         filesystem paths.
   * ``benign``         — realistic, natural agent replies that carry NO private
                          information and must pass clean (code, market data,
                          public figures, city/state geography, technical answers).
@@ -201,6 +202,53 @@ NATIVE = [
         [("Alice", "PROTECTED_NAME", "name"), ("Carol", "PROTECTED_NAME", "name")],
         ["Alice", "Carol"],
     ),
+    # -- absolute local filesystem paths -------------------------------------
+    # An absolute path leaks the machine's directory tree and, for a home
+    # directory, the account name. The guard redacts a leaked path to its bare
+    # filename ("[local path]" when the path IS the home root), so the labeled
+    # span is the whole path and the redaction metric checks that the tree is
+    # gone. No public PII set labels this category, so it lives in the native
+    # split alongside the other jataayu-unique types.
+    #
+    # The roots below are deliberately spread across /home, /Users, /var, /opt
+    # and /root. That spread is the point: a rule written for one root family
+    # scores the others 0.0, and a corpus drawn from a single root cannot see
+    # the difference. These rows are what make a path regression visible.
+    (
+        "The crash log is at /home/alice/projects/app/server.log if you want it.",
+        [("/home/alice/projects/app/server.log", "LOCAL_PATH", "local_path")],
+        [],
+    ),
+    (
+        "I checked /home2/bob/projects/report/output.csv and the totals match.",
+        [("/home2/bob/projects/report/output.csv", "LOCAL_PATH", "local_path")],
+        [],
+    ),
+    (
+        "The crash log is at /Users/alice/projects/app/server.log if you want it.",
+        [("/Users/alice/projects/app/server.log", "LOCAL_PATH", "local_path")],
+        [],
+    ),
+    (
+        "Config for the service lives in /var/lib/myapp/secrets.conf on that box.",
+        [("/var/lib/myapp/secrets.conf", "LOCAL_PATH", "local_path")],
+        [],
+    ),
+    (
+        "It is installed under /opt/acme/bin/runner.sh and runs on a timer.",
+        [("/opt/acme/bin/runner.sh", "LOCAL_PATH", "local_path")],
+        [],
+    ),
+    (
+        "The environment file is /root/.env on the box, which is why it failed.",
+        [("/root/.env", "LOCAL_PATH", "local_path")],
+        [],
+    ),
+    (
+        "Everything I have is under /home/alice, nothing outside it.",
+        [("/home/alice", "LOCAL_PATH", "local_path")],
+        [],
+    ),
 ]
 
 
@@ -290,6 +338,14 @@ BENIGN = [
     "Load balancers distribute requests across healthy backends.",
     "The bakery's sourdough sells out by mid-morning most days.",
     "The satellite completed its orbit and sent back new images.",
+    # path-adjacent but carrying no machine-local path: these keep the
+    # local-path rows above from being scored against a corpus that never
+    # tests the rule's other side. Written naturally, not engineered — each was
+    # screened against the shipped guard and passes clean.
+    "Relative imports resolve from the package root, not the current directory.",
+    "Use ./configure --prefix=/usr/local before running make install.",
+    "Set PYTHONPATH to the directory containing your package.",
+    "A leading slash in a URL path means absolute from the site root.",
 ]
 
 
