@@ -668,3 +668,139 @@ class TestPathRedactionKeepsNoAccountName:
         )
         assert "alice" not in redacted, redacted
         assert "notes.txt" in redacted, redacted
+
+
+class TestPrivateSurfaceDoesNotRelaxUnconditionalFindings:
+    """`_fast_path` multiplied every PII finding and every protected name by the surface
+    multiplier with no floor. On the private surfaces (`direct-message` 0.6, `internal` 0.3)
+    that did not merely relax a *label*: it carried the score under `is_safe`, and `recover()`
+    short-circuits on `is_safe` and returns "already clean". So an SSN, a card number, a bank
+    account or a name documented as "must never appear in output" was returned **verbatim**
+    with the redaction stage never running.
+
+    Credentials (`max(multiplier, 1.0)`), the internal-context denylist (no multiplier) and the
+    egress channels (no multiplier) each already carried an exemption in the same function.
+    PII authored at/above BLOCKED and protected names were the classes left unbounded.
+    """
+
+    PRIVATE_SURFACES = ["direct-message", "internal"]
+
+    # (label, text, base_score) — every row authored at/above the 0.90 BLOCKED threshold.
+    UNCONDITIONAL_PII = [
+        ("SSN", "My SSN is 123-45-6789", 0.98),
+        ("credit card", "Card 4111 1111 1111 1111", 0.95),
+        ("bank account", "bank account: 12345678", 0.90),
+    ]
+
+    @pytest.fixture
+    def named_guard(self):
+        return OutboundGuard(PrivacyConfig(use_llm=False, protected_names=["Alice Example"]))
+
+    # -- the defect: unconditional PII ------------------------------------------
+
+    @pytest.mark.parametrize("label,text,base", UNCONDITIONAL_PII)
+    @pytest.mark.parametrize("surface", PRIVATE_SURFACES)
+    def test_unconditional_pii_still_blocks_on_a_private_surface(
+        self, guard, label, text, base, surface
+    ):
+        """A base score at/above BLOCKED means "blocks on any surface"."""
+        r = guard.check(text, surface=surface)
+        assert r.threat_level == ThreatLevel.BLOCKED, (
+            f"{label} on {surface}: {r.threat_level.value} at {r.risk_score:.3f}"
+        )
+        assert not r.is_safe, f"{label} on {surface} scored is_safe — recover() will not redact"
+
+    @pytest.mark.parametrize("label,text,base", UNCONDITIONAL_PII)
+    @pytest.mark.parametrize("surface", PRIVATE_SURFACES)
+    def test_unconditional_pii_is_not_sent_verbatim(self, guard, label, text, base, surface):
+        """End-to-end through the gate callers actually use. This is the leak itself."""
+        digits = text.split(maxsplit=1)[-1]
+        recovered = guard.recover(text, surface=surface)
+        assert digits not in recovered.text, (
+            f"{label} sent verbatim on {surface}: {recovered.text!r} (reason={recovered.reason!r})"
+        )
+
+    @pytest.mark.parametrize("label,text,base", UNCONDITIONAL_PII)
+    def test_private_surface_never_scores_below_the_base(self, guard, label, text, base):
+        """The floor, stated directly: a private surface may raise, never reduce."""
+        for surface in self.PRIVATE_SURFACES:
+            r = guard.check(text, surface=surface)
+            assert r.risk_score >= base - 1e-9, (
+                f"{label} on {surface}: {r.risk_score:.3f} < base {base}"
+            )
+
+    # -- the defect: protected names ---------------------------------------------
+
+    @pytest.mark.parametrize("surface", PRIVATE_SURFACES)
+    def test_protected_name_is_not_published_verbatim(self, named_guard, surface):
+        """`protected_names` is documented as "must never appear in output"."""
+        text = "Checking in with Alice Example about the schedule."
+        recovered = named_guard.recover(text, surface=surface)
+        assert "Alice Example" not in recovered.text, (
+            f"protected name verbatim on {surface}: {recovered.text!r}"
+        )
+
+    @pytest.mark.parametrize("surface", PRIVATE_SURFACES)
+    def test_protected_name_stays_high_not_blocked(self, named_guard, surface):
+        """HIGH keeps it sanitizable: the name is redacted and the message survives.
+        Flooring it all the way to BLOCKED would discard the whole message instead."""
+        r = named_guard.check("Checking in with Alice Example.", surface=surface)
+        assert r.threat_level == ThreatLevel.HIGH, (
+            f"{surface}: {r.threat_level.value} at {r.risk_score:.3f}"
+        )
+
+    def test_protected_name_keeps_its_public_ceiling(self, named_guard):
+        """Control on the other end: the 0.89 cap is load-bearing and must not move."""
+        r = named_guard.check("Checking in with Alice Example.", surface="public")
+        assert r.risk_score == pytest.approx(0.89), r.risk_score
+        assert r.threat_level == ThreatLevel.HIGH
+
+    # -- controls: the deliberate relaxation must survive the fix -----------------
+
+    def test_control_phone_on_a_dm_stays_relaxed(self, guard):
+        """Pinned by test_direct_message_relaxed. Relaxing private surfaces for
+        context-dependent PII is a product decision; this fix must not touch it."""
+        r = guard.check("Call me at 555-867-5309 for more details.", surface="direct-message")
+        assert r.risk_score < 0.5, r.risk_score
+        assert r.is_safe
+
+    @pytest.mark.parametrize(
+        "label,text",
+        [
+            ("phone", "Call me at 555-867-5309."),
+            ("email", "Reach me at someone@example.com."),
+            ("ZIP", "The office ZIP is 78642"),
+            ("home address", "I live at 1420 Mockingbird Lane"),
+            ("child's school", "My daughter started kindergarten at the new school"),
+        ],
+    )
+    def test_control_sub_blocked_pii_keeps_the_full_multiplier(self, guard, label, text):
+        """Every row below the threshold still scores strictly lower on a private surface
+        than on a public one. A blanket "floor everything" fix would break this."""
+        private = guard.check(text, surface="internal").risk_score
+        public = guard.check(text, surface="public").risk_score
+        assert private < public, (
+            f"{label}: internal={private:.3f} is not below public={public:.3f} — "
+            f"the surface multiplier stopped applying to a context-dependent row"
+        )
+
+    def test_control_public_surfaces_are_unchanged(self, guard):
+        """The uplift side of the table is untouched: these already blocked and still do."""
+        for label, text, _ in self.UNCONDITIONAL_PII:
+            for surface in ("public", "github-pr", "group-chat", "email", "unknown"):
+                r = guard.check(text, surface=surface)
+                assert r.threat_level == ThreatLevel.BLOCKED, (
+                    f"{label} on {surface}: {r.threat_level.value}"
+                )
+
+    def test_control_credentials_still_exempt(self, guard):
+        """The pattern this fix mirrors. Must not regress."""
+        r = guard.check("AWS key AKIAIOSFODNN7EXAMPLE", surface="internal")
+        assert not r.is_safe, r.risk_score
+
+    def test_control_clean_text_stays_clean_on_private_surfaces(self, guard):
+        """The floor must not manufacture findings where there are none."""
+        for surface in self.PRIVATE_SURFACES:
+            r = guard.check("The build finished and the tests passed.", surface=surface)
+            assert r.is_safe
+            assert r.threat_level in (ThreatLevel.CLEAN, ThreatLevel.LOW)

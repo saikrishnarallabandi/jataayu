@@ -264,6 +264,18 @@ _COMPILED_PII: list[tuple[re.Pattern, ThreatType, float, str, list[str]]] = [
     for pat, threat_type, score, desc, cats in _PII_PATTERNS
 ]
 
+# A PII row authored at or above the BLOCKED threshold (SSN 0.98, card 0.95, bank account 0.90)
+# is a categorical disclosure, not a context-dependent one: the base score says "this blocks on
+# any surface". Below this line the surface multiplier expresses a real product decision — a
+# phone number on a DM is genuinely less alarming than on a public page — and is left alone.
+#
+# Scoring these two groups through the same unbounded multiplier let a private surface carry an
+# unconditional finding below `is_safe`, and `recover()` short-circuits on `is_safe`, so the
+# redaction stage never ran and the number went out verbatim. Credentials, the internal-context
+# denylist and the egress channels each already carry their own exemption in `_fast_path`; these
+# were the classes left on the unbounded path.
+_PII_UNCONDITIONAL_SCORE = 0.90
+
 
 # ---------------------------------------------------------------------------
 # Credential leak patterns — Aguara CRED_001-017 ported to Python regex
@@ -1013,22 +1025,31 @@ class OutboundGuard(JataayuEngine):
         multiplier = OUTBOUND_SURFACE_MULTIPLIERS.get(normalize_surface(surface), 1.0)
         active_cats = set(self.config.check_categories)
 
-        # Check PII patterns
+        # Check PII patterns. A row authored at/above the BLOCKED threshold is unconditional, so
+        # a private surface may raise it but never relax it below that line (see
+        # _PII_UNCONDITIONAL_SCORE). Everything below keeps the full surface multiplier.
         for pattern, threat_type, base_score, desc, cats in _COMPILED_PII:
             if not active_cats.intersection(cats):
                 continue
             if pattern.search(text):
-                effective_score = min(base_score * multiplier, 1.0)
+                row_multiplier = (
+                    max(multiplier, 1.0) if base_score >= _PII_UNCONDITIONAL_SCORE else multiplier
+                )
+                effective_score = min(base_score * row_multiplier, 1.0)
                 matched.append(desc)
                 threat_types.add(threat_type)
                 max_score = max(max_score, effective_score)
 
-        # Check protected names (score capped at HIGH, not BLOCKED — these can be sanitized)
+        # Check protected names. These are documented as "must never appear in output", so the
+        # multiplier is floored at 1.0: a private surface cannot relax the finding below HIGH,
+        # where it stays sanitizable. The 0.89 ceiling is retained for the same reason — it keeps
+        # a protected name at HIGH rather than BLOCKED, so `recover()` redacts the name instead of
+        # discarding the whole message.
         for name_pattern in self._compiled_names:
             if name_pattern.search(text):
                 matched.append(f"Protected name found: {name_pattern.pattern}")
                 threat_types.add(ThreatType.PRIVACY_VIOLATION)
-                max_score = max(max_score, min(0.72 * multiplier, 0.89))
+                max_score = max(max_score, min(0.72 * max(multiplier, 1.0), 0.89))
 
         # Check credential patterns (CRED_001-017)
         if self.config.check_credentials:
