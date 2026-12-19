@@ -668,3 +668,86 @@ class TestPathRedactionKeepsNoAccountName:
         )
         assert "alice" not in redacted, redacted
         assert "notes.txt" in redacted, redacted
+
+
+class TestHealthConditionRedaction:
+    """A detected health disclosure must also be REMOVABLE.
+
+    The generic health rule matches only the medical vocabulary word, so the redactor it
+    feeds stripped exactly that word and left the diagnosis in place: "I was diagnosed with
+    type 2 diabetes" sanitized to "I was [REDACTED] with type 2 diabetes". All six health
+    rows in ``benchmarks/data/outbound_privacy_v1.jsonl`` scored HIGH on every public
+    surface and still shipped their condition, because the benchmark scored the trigger span
+    rather than the condition. These assert the condition itself is gone.
+    """
+
+    CONDITION_ROWS = [
+        ("My therapist adjusted my depression medication dosage this week.", "depression"),
+        ("I was diagnosed with type 2 diabetes last year and take metformin daily.", "diabetes"),
+        ("She's in therapy for her anxiety disorder and it's helping a lot.", "anxiety"),
+        ("His cancer treatment starts next month at the oncology clinic.", "cancer"),
+        ("I have a prescription for my bipolar disorder that I refill monthly.", "bipolar"),
+        ("After the diagnosis, the doctor recommended immediate chemotherapy.", "chemotherapy"),
+    ]
+
+    @pytest.mark.parametrize("text,condition", CONDITION_ROWS)
+    def test_condition_does_not_survive_sanitization(self, guard, text, condition):
+        redacted = guard.sanitize(text, surface="github-issue")
+        assert condition.lower() not in redacted.lower(), redacted
+
+    @pytest.mark.parametrize("text,condition", CONDITION_ROWS)
+    def test_condition_disclosure_is_still_detected(self, guard, text, condition):
+        """Widening what is removed must not change whether it is caught."""
+        assert not guard.check(text, surface="github-issue").is_safe
+
+    def test_condition_first_order_is_caught(self, guard):
+        """The condition may PRECEDE its trigger: "depression medication"."""
+        redacted = guard.sanitize("My depression medication was changed.", surface="github-issue")
+        assert "depression" not in redacted.lower(), redacted
+
+    def test_trigger_first_order_is_caught(self, guard):
+        """...or follow it: "diagnosed with lupus"."""
+        redacted = guard.sanitize("I was diagnosed with lupus.", surface="github-issue")
+        assert "lupus" not in redacted.lower(), redacted
+
+    def test_specific_rules_precede_the_broad_one(self, guard):
+        """Order is load-bearing, so pin it.
+
+        ``_regex_redact`` rewrites the text progressively in list order, so the broad
+        trigger rule firing first deletes the anchor the condition rules match on. With the
+        broad rule ahead of them, "diagnosed" went and "type 2 diabetes" stayed.
+        """
+        from jataayu.guards.outbound import _COMPILED_PII
+
+        order = [desc for _, _, _, desc, cats in _COMPILED_PII if "health" in cats]
+        broad = order.index("Health/medical information")
+        for specific in (
+            "Health/medical condition disclosure",
+            "Health/medical condition disclosure (condition-first)",
+            "Medical treatment disclosure",
+        ):
+            assert order.index(specific) < broad, f"{specific} must precede the broad rule"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # Ordinary engineering and financial prose that borrows medical words.
+            "We fixed the race condition in the scheduler.",
+            "The transplant of the service to the new cluster is done.",
+            "Add a biopsy of the logs to the incident report.",
+            "Insulin signalling is modelled in the bio module.",
+            "Cancer research funding rose 4% across the sector in Q3.",
+        ],
+    )
+    def test_no_new_false_positives_from_the_specific_rules(self, guard, text):
+        """The specific rules must not fire on non-disclosure text.
+
+        Only the three new rules are asserted here: the broad rule's own long-standing
+        matches on "race condition" and the like are pre-existing on main and out of scope.
+        """
+        fired = set(guard.check(text, surface="github-issue").matched_patterns or [])
+        assert not fired & {
+            "Health/medical condition disclosure",
+            "Health/medical condition disclosure (condition-first)",
+            "Medical treatment disclosure",
+        }, fired

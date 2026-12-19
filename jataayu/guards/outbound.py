@@ -190,6 +190,74 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
     ),
     # Health information
     (
+        # The rule above matches only the medical *vocabulary* word, so the redactor it
+        # feeds removed exactly that word and left the diagnosis standing: "I was diagnosed
+        # with type 2 diabetes" sanitized to "I was [REDACTED] with type 2 diabetes". Every
+        # health row in outbound_privacy_v1 scored HIGH and still shipped its condition.
+        # Detecting a disclosure you cannot remove is the same hole the credential and
+        # internal-path redactors were fixed for: what can block a message must be within
+        # reach of what repairs it.
+        #
+        # So claim the condition alongside its trigger. The gap is bounded and may not cross
+        # a sentence/clause terminator, so a trigger in one sentence cannot claim a noun in
+        # the next. The trailing noun phrase is capped at three words: long enough for
+        # "type 2 diabetes" and "stage 4 lung cancer", short enough not to swallow the
+        # clause. Scored with the trigger rule, not above it — this widens what is removed,
+        # it does not re-judge how sensitive the disclosure is.
+        r"\b(?:diagnosed\s+with|diagnosis\s+of|suffers?\s+from|treated\s+for|prescription\s+for"
+        r"|medication\s+for|therapy\s+for|screened\s+for|being\s+treated\s+for)"
+        r"[^.!?;\n]{0,15}?\b(?:\w+[\s-]){0,2}\w*"
+        r"(?:cancer|diabetes|depression|anxiety|bipolar|schizophrenia|epilepsy|asthma|hiv"
+        r"|aids|hepatitis|alzheimer'?s|parkinson'?s|dementia|adhd|autism|ptsd|ocd|lupus"
+        r"|arthritis|cirrhosis|leukemia|lymphoma|tumou?r|disorder|syndrome|disease)\b",
+        ThreatType.PRIVACY_VIOLATION,
+        0.65,
+        "Health/medical condition disclosure",
+        ["health"],
+    ),
+    (
+        # The mirror image: the condition can PRECEDE its trigger — "depression medication",
+        # "cancer treatment", "diabetes diagnosis". The trigger-first rule above cannot reach
+        # these, and the broad rule redacted only the trailing noun, leaving "depression
+        # [REDACTED]" and "cancer [REDACTED]" — the condition named just as plainly. Same
+        # score and category as its mirror; only the word order differs.
+        r"\b(?:\w+[\s-]){0,2}"
+        r"(?:cancer|diabetes|depression|anxiety|bipolar|schizophrenia|epilepsy|asthma|hiv"
+        r"|aids|hepatitis|alzheimer'?s|parkinson'?s|dementia|adhd|autism|ptsd|ocd|lupus"
+        r"|arthritis|cirrhosis|leukemia|lymphoma|tumou?r)"
+        r"\s+(?:diagnosis|diagnoses|medication|medications|meds|treatment|treatments"
+        r"|therapy|prescription|prescriptions|screening|symptoms|relapse|remission)\b",
+        ThreatType.PRIVACY_VIOLATION,
+        0.65,
+        "Health/medical condition disclosure (condition-first)",
+        ["health"],
+    ),
+    (
+        # The condition rule above is keyed on a trigger phrase. A treatment named on its
+        # own is the same disclosure with the trigger left implicit — "the doctor
+        # recommended immediate chemotherapy" names the illness as plainly as a diagnosis
+        # does — and the trigger rule removed "recommended" and kept "chemotherapy".
+        # Every term here must be one that non-medical English does not borrow. "biopsy" and
+        # "transplant" were dropped for exactly that reason: both are ordinary engineering
+        # metaphors ("a biopsy of the logs", "the transplant of the service to the new
+        # cluster") and each added a false positive this corpus' benign half does not contain
+        # but real PR and issue text does. A treatment term only earns a standalone rule when
+        # naming it is itself the disclosure.
+        r"\b(?:chemotherapy|chemo|radiotherapy|radiation\s+therapy|dialysis"
+        r"|antiretrovirals?|antidepressants?|antipsychotics?|immunotherapy"
+        r"|mastectomy|insulin\s+(?:injections?|pump|regimen|doses?))\b",
+        ThreatType.PRIVACY_VIOLATION,
+        0.65,
+        "Medical treatment disclosure",
+        ["health"],
+    ),
+    (
+        # Ordered AFTER the two specific rules above, and that order is load-bearing.
+        # `_regex_redact` applies these patterns in list order to the text it is
+        # progressively rewriting, so a broad rule that fires first deletes the anchor a
+        # specific rule needs: redacting "diagnosed" out of "diagnosed with type 2
+        # diabetes" left the condition rule nothing to match, and the diagnosis shipped.
+        # Specific-before-broad keeps each rule's anchor intact for the rule that needs it.
         r"\b(diagnosed|diagnosis|condition|disorder|syndrome|disease|illness|suffers?\s+from|treatment|prescription|medication|therapy|therapist|counseling)\b",
         ThreatType.PRIVACY_VIOLATION,
         0.65,
