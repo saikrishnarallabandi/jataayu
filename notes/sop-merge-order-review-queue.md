@@ -118,9 +118,13 @@ resolution from a silenced one.
 Land the non-colliding work first so the queue shrinks without any resolution decisions, and
 keep the `policy.py` cluster last, when it can be given attention:
 
-1. **No conflicts, no shared files** — #109, #111, #136, #138, #139, #140, #141, #142, #144,
-   #145, #147 in any order. (Files are shared within this group — `outbound.py`, `taint.py`,
+1. **No conflicts, no shared files** — #109, #111, #136, #138, #139, #140, #141, #142,
+   #145 in any order. (Files are shared within this group — `outbound.py`, `taint.py`,
    `normalize.py`, `inbound.py` — but the simulated cascade produced no conflict among them.)
+   **#144 and #147 were listed here and should not have been.** They merge *textually* clean in
+   both orders — which is all the cascade measures — and then fail 20 tests. This step's evidence
+   is textual only, so "no conflicts" overstated it; the two now land under cluster 1 below,
+   where the fix is already pushed.
 2. **#110, then #137** — take the incoming block at the `composition.py` conflict.
 3. **The `policy.py` cluster last: #146, #143, then #134 + #135 together.** #146 merges clean
    against #135. #143 needs both import lines. #134 and #135 need the semantic merge above, and
@@ -169,6 +173,12 @@ not.** Git's conflict detector sees text; none of the 28 failures involve a text
 are semantic interactions between PRs that never touch the same line, and in two of the three
 clusters a PR's *own* tests are what fail.
 
+> That `28 failed` is the measurement as taken, at the commits named under Provenance; it is left
+> as recorded rather than restated. **Cluster 1's 20 are since fixed in #147 (`edfaf99`)**:
+> verified directly on the #144+#147 pair, which now gives **3487 passed, 1 skipped, 3 xfailed**
+> where it previously failed 20. The full 18-branch tree has *not* been re-landed since, so no
+> current total is quoted here — re-run the simulation below before using any of these figures.
+
 ### Cluster 1 — #147 × #144, 20 failures (`test_outbound_placeholder_gate.py`)
 
 Both edit `jataayu/guards/outbound.py` without colliding. #147 establishes that a *documented
@@ -180,11 +190,45 @@ recognised paths and score `0.95`.
 _score('api_key = /etc/secrets/service-account-key.json')  expected 0.0, got 0.95
 ```
 
-Both behaviours are correct in isolation and they contradict each other on the same input. This is
-the whole class the `MERGEABLE` label cannot see: **two guards widening in the same direction, each
-right, together wrong.** Needs a decision, not a resolution — does a documented placeholder outrank
-path detection, or does a secrets path outrank the placeholder allowance? *(Suggest: placeholder
-wins only when the path is in the documented-placeholder set; `/etc/secrets/**` should not be.)*
+Both behaviours are correct in isolation. This is still the class the `MERGEABLE` label cannot
+see — **a clean textual merge with 20 failing tests** — but the sentences that followed here were
+wrong about *why*, and the correction is the more useful finding.
+
+**They do not contradict each other. There was no product decision, and none was taken.** The two
+PRs edit different tables: #147 gates `_CREDENTIAL_PATTERNS`, #144 widens
+`_INTERNAL_CONTEXT_PATTERNS`. A credential *file path* is legitimately two findings at once —
+inert as a disclosure of a secret, reportable as a disclosure of the machine's layout — and on the
+merged tree it is scored as exactly that. Measured per rule table:
+
+```
+secret_key = /etc/secrets/service-account-key.json
+  main      CRED 0.85                          (the false positive #147 removes)
+  #147      --                                 (gated; no path rule yet)
+  #144      CRED 0.85 + INTERNAL 0.95           (#147's gate absent)
+  merged    INTERNAL 0.95, no CRED finding      <- correct on both axes
+```
+
+The merged answer is strictly better than either branch alone, and better than `main`. What failed
+was the **assertion's scope**: #147's exemptions were written
+`guard.check(...).risk_score == 0.0`, a claim about every rule in the guard, in a module whose own
+docstring scopes it to two rules in `_CREDENTIAL_PATTERNS`. On #147 alone that passes only because
+no path rule is loaded yet — by coincidence, not by meaning. The earlier suggestion here
+(*"`/etc/secrets/**` should not be in the placeholder set"*) would have **re-introduced the
+`CRED 0.85` false positive this PR exists to remove**, to satisfy a test that was asserting the
+wrong thing.
+
+**Resolved, not pending.** `edfaf99` on #147 scopes the four exemption assertions to
+`CREDENTIAL_LEAK` via a `_credential_score` helper; the negative controls keep the whole-guard
+`_score`, where "is this reportable at all" really is the claim. No library code changed. Verified:
+**420 passed** on the two branches merged where **20 failed** before, 3426 passed / 1 skipped /
+3 xfailed on #147 alone, ruff 0.16.10 clean. Step 1's ordering freedom for #144/#147 is restored
+once #147 carries that commit.
+
+**The generalisation for this SOP:** a whole-object assertion in a module scoped to one rule is a
+latent cross-PR conflict — it passes until some *other* rule correctly starts reporting the same
+span. Before calling such a pair a product decision, check whether the two PRs even write to the
+same decision surface; here they did not, and the "contradiction" was an artefact of the test, not
+of the guards.
 
 ### Cluster 2 — #137 × #110, 7 failures (`test_composition.py`) — a security regression
 
@@ -300,12 +344,15 @@ the three `taint.py` PRs (#111, #138, #141) and #139 × #145 are genuinely clean
 1. **Land the 10 non-interacting PRs first** — #109, #111, #136, #138, #139, #140, #141, #142,
    #145, #146 land clean and interact with nothing measured here. (The text said "15" while
    listing 10; the list is the measured set. #144 and #147 also merge clean against these in both
-   orders, but are held at step 4 for a product decision, not for a conflict.)
+   orders, and are no longer held — see step 4.)
 2. **#134 + #135 + #143 as one reviewed change** (the 4 steps above), then fix cluster 3's
    `name` round-trip in the same change.
 3. **#137 + #110 together, with a real fix, not a conflict resolution** — report the
    self-contained combo *and* fall through to cross-skill evaluation. Gate on #110's full suite.
-4. **#144 + #147 last — needs a product decision** on placeholder-vs-path precedence.
+4. **#144 + #147 — no longer blocked; land in either order once #147 carries `edfaf99`.** There is
+   no placeholder-vs-path precedence question: the two PRs write to different rule tables and the
+   merged tree scores the disputed input correctly on both axes. The 20 failures were an
+   over-scoped assertion in #147's own tests, fixed in that PR. Cluster 1 has the measurements.
 
 **The reusable rule: resolve every conflict, land the whole queue, then run the suite.** A queue
 where every PR is green and `MERGEABLE` told us nothing about a security regression in
