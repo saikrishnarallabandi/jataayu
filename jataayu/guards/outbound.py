@@ -189,8 +189,27 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         ["financial"],
     ),
     # Health information
+    #
+    # The medical vocabulary below is shared with ordinary technical English:
+    # "race condition", "error treatment", "memory disorder" and "strict
+    # treatment" are engineering terms, not disclosures. Matching the bare word
+    # made every one of them a HIGH finding AND let _regex_redact rewrite it,
+    # so "a race condition in the scheduler" shipped as "a race [REDACTED] in
+    # the scheduler" on public surfaces.
+    #
+    # Every genuine disclosure in outbound_privacy_v1 carries a personal
+    # anchor ("my", "I was", "she's", "his", "the doctor"); none of the
+    # technical uses do. So the vocabulary must appear near a first/third
+    # person possessive, a copula about a person, or a clinician. The
+    # unambiguously-medical words are kept anchor-free below.
     (
-        r"\b(diagnosed|diagnosis|condition|disorder|syndrome|disease|illness|suffers?\s+from|treatment|prescription|medication|therapy|therapist|counseling)\b",
+        r"\b(my|his|her|their|your)\s+(\w+\s+){0,3}"
+        r"(diagnosis|condition|disorder|syndrome|disease|illness|treatment|prescription|medication|therapy|therapist|counseling)\b"
+        r"|\b(i|he|she|they|you)\s+(was|were|am|is|are|has|have|had)\s+(\w+\s+){0,3}"
+        r"(diagnosed|suffers?\s+from|prescribed|undergoing)\b"
+        r"|\b(diagnosed\s+with|suffers?\s+from|prescription\s+for|in\s+therapy\s+for)\b"
+        r"|\b(doctor|physician|psychiatrist|psychologist|oncologist|therapist)\s+(\w+\s+){0,3}"
+        r"(recommended|prescribed|diagnosed|advised)\b",
         ThreatType.PRIVACY_VIOLATION,
         0.65,
         "Health/medical information",

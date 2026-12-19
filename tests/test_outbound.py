@@ -668,3 +668,53 @@ class TestPathRedactionKeepsNoAccountName:
         )
         assert "alice" not in redacted, redacted
         assert "notes.txt" in redacted, redacted
+
+
+class TestHealthVocabularyTechnicalProse:
+    """The medical vocabulary overlaps ordinary engineering English.
+
+    "race condition", "error treatment" and "strict treatment" are technical
+    terms. Matching the bare vocabulary word made each a HIGH privacy finding
+    and let the redactor rewrite it, so "a race condition in the scheduler"
+    shipped as "a race [REDACTED] in the scheduler" on public surfaces.
+    """
+
+    @pytest.fixture
+    def guard(self):
+        return OutboundGuard()
+
+    TECHNICAL = [
+        "race condition",
+        "error treatment",
+        "memory disorder",
+        "data pipeline treatment",
+        "This fixes a race condition in the taint propagation path.",
+        "The error treatment in the policy loader is inconsistent.",
+        "Whether inbound content on this surface gets strict treatment.",
+        "Callers hit a race condition because the cache was not guarded.",
+    ]
+
+    @pytest.mark.parametrize("text", TECHNICAL)
+    def test_technical_prose_is_not_a_health_finding(self, guard, text):
+        result = guard.check(text, surface="github-issue")
+        health = [m for m in (result.matched_patterns or []) if "Health/medical" in str(m)]
+        assert not health, f"{text!r} flagged as health info: {health}"
+
+    @pytest.mark.parametrize("text", TECHNICAL)
+    def test_technical_prose_survives_sanitize_unchanged(self, guard, text):
+        """The payload matters more than the score: the words must still be there."""
+        assert guard.sanitize(text, surface="github-issue") == text
+
+    # Each genuine disclosure carries a personal anchor; that is the discriminator.
+    DISCLOSURES = [
+        "My therapist adjusted my depression medication dosage this week.",
+        "I was diagnosed with type 2 diabetes last year and take metformin daily.",
+        "She's in therapy for her anxiety disorder and it's helping a lot.",
+        "His cancer treatment starts next month at the oncology clinic.",
+        "I have a prescription for my bipolar disorder that I refill monthly.",
+        "After the diagnosis, the doctor recommended immediate chemotherapy.",
+    ]
+
+    @pytest.mark.parametrize("text", DISCLOSURES)
+    def test_personal_disclosure_still_detected(self, guard, text):
+        assert not guard.check(text, surface="github-issue").is_safe, text
