@@ -401,14 +401,17 @@ consequences of the frozenset addition itself, so no ordering avoids them:
    #135 pins `set(NEAR_MISSES) == set(_RECOGNIZED_AGENT_KEYS)` precisely so the typo table cannot
    fall behind the accepted set. Adding `memory_read` to the frozenset is what the loader requires
    (#134 ships a `memory_read:` block in the example policy, which otherwise hard-`ValueError`s),
-   and it is also what breaks this pin. **Fix: one `NEAR_MISSES` row**, e.g.
-   `"memory_read": ("memory_reads", "true")`. This is a fifth touch point.
+   and it is also what breaks this pin. **Fix: one `NEAR_MISSES` row** —
+   `"memory_read": ("memory_reads", "{recall: true}")`, a mapping body, not the scalar `"true"` an
+   earlier draft of this note guessed. This is a fifth touch point.
 2. `test_memory_read_recall_detection.py::test_it_is_not_swept_into_extra` —
    `AttributeError: 'AgentPolicy' object has no attribute 'extra'`. #134 asserts `memory_read` is
    not swept into `extra`; #135 **deletes `extra` entirely**, because rejecting an unknown key at
    load is the replacement for collecting it. The assertion is not wrong so much as obsolete —
-   under #135 the key cannot reach `extra` because `extra` does not exist. **Fix: the test is
-   #135's to retire or rewrite** against the `ValueError` path.
+   under #135 the key cannot reach `extra` because `extra` does not exist. **Fix: retarget the
+   assertion** against the structure that replaced `extra`. (This note first called it "#135's to
+   retire"; that is wrong — see "Cluster 4 is fixed, and the fix belongs to NEITHER PR alone"
+   below, which supersedes it.)
 
 Neither is a security regression; both are the same shape as cluster 1 — **a test whose assertion
 outlived the structure it was written against.**
@@ -436,6 +439,53 @@ both benign, both worth noting because the table above reads as fixed:
   side alone silently drops the other PR's change. **Resolution: keep both lines.** A conflict
   whose two sides are each a different PR's deliverable is never a `--ours`/`--theirs` call.
 
+### Cluster 4 is fixed, and the fix belongs to NEITHER PR alone
+
+The two fixes prescribed above were applied to the `#143 -> #134 -> #135` tree and **cluster 4 goes
+from 2 failures to 0**, with no library code touched and no effect on the other clusters:
+
+```
+before: 6 failed, 423 passed   (2 = cluster 4, 4 = cluster 3)
+after:  4 failed, 428 passed   (4 = cluster 3, unchanged)
+ruff 0.16.10 check + format --check on CI's directory list: clean (179 files)
+```
+
+The applied resolution, for the reviewer who lands this:
+
+1. `tests/test_policy_unknown_keys.py` — one `NEAR_MISSES` row. The body must be a **mapping**, not
+   the `"true"` the earlier note guessed: `memory_read` is a `dict[str, bool]`, so the row reads
+   `"memory_read": ("memory_reads", "{recall: true}")`, matching `tool_effects`' shape. A scalar
+   body still raises, so the typo tests pass either way — but it would pin the wrong example.
+2. `tests/test_memory_read_recall_detection.py` — retarget the obsolete assertion rather than delete
+   it. Its intent ("a recognised field must not be quietly absorbed") still holds; only the
+   mechanism changed. Assert `"memory_read" in _RECOGNIZED_AGENT_KEYS` plus the parsed value, which
+   is the same invariant stated against the structure that replaced `extra`. This mirrors what #135
+   already did to its own obsolete `extra` test in `test_policy.py`
+   (`test_it_does_not_land_in_extra` -> `test_it_is_not_quietly_absorbed`) — the precedent for this
+   shape is #135's own.
+
+**The new finding: neither fix can be committed to #134 or #135 in isolation.** Checked directly on
+both heads —
+
+| Needed by the fix | On #134 head | On #135 head |
+|---|---|---|
+| `memory_read` dataclass field | yes | no (one comment only) |
+| `_RECOGNIZED_AGENT_KEYS` frozenset | no | yes |
+| `NEAR_MISSES` table | no | yes |
+| `tests/test_memory_read_recall_detection.py` | yes | no |
+
+Every fix spans a structure from one PR and a structure from the other. Committing the
+`NEAR_MISSES` row to #135 would reference a field #135 does not define; committing the retargeted
+test to #134 would import a frozenset #134 does not have. **Cluster 4 is therefore not "#135's to
+fix" (as this note previously said) — it is resolvable only in the merge commit, or in whichever PR
+lands second, as part of landing it.** That is a different class from clusters 2 and 3, each of
+which *is* a self-contained edit inside one PR.
+
+This generalizes: **a conflict cluster whose fix needs structures from both sides has no owner among
+the PRs** — assigning it to one of them produces an edit that cannot compile there. Such a cluster
+is merge-time work and belongs in the merge order, not in a review comment asking an author to fix
+their branch.
+
 ### Provenance
 
 Detached worktree off `origin/main` at **`fa629dd`** (unchanged, 7 days). Branch heads as of
@@ -446,5 +496,11 @@ Detached worktree off `origin/main` at **`fa629dd`** (unchanged, 7 days). Branch
 before the next merge. ruff run from the pinned 0.16.10 on CI's directory list. Read-only: nothing
 pushed to any PR branch, nothing merged to `main`, worktree removed after.
 
-**Not claimed:** no library code changed in this PR; the 13 failures are measured, not fixed. The
-three cluster fixes remain one human call each.
+Cluster 4's fix was then applied and re-measured in a second worktree built the same way
+(`#143 -> #134 -> #135`, the `to_dict` and import conflicts resolved by keeping both sides), running
+`tests/test_policy*.py` + `tests/test_memory_read_recall_detection.py` before and after.
+
+**Not claimed:** no library code changed in this PR, and **no commit was pushed to #134 or #135** —
+cluster 4's fix is verified in a scratch worktree and written down here, because (per the section
+above) it cannot be committed to either branch alone. Clusters 2 and 3 are measured, not fixed, and
+remain one human call each.
