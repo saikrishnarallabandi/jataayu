@@ -226,3 +226,79 @@ class TestExtraIsGone:
 
     def test_to_dict_has_no_extra_key(self):
         assert "extra" not in AgentPolicy(name="x").to_dict()
+
+
+class TestExportSurvivesTheLoader:
+    """The library's own export must reload. `to_dict()` emits `name` as the agent's
+    identity, and `name` is not a key any guard reads, so a loader that refuses every
+    unrecognized key refuses this library's own output — `Policy.to_dict()` -> YAML ->
+    `load_policy()` is a documented boundary and `get_agent_policy()` runs a dict back
+    through `_parse_agent()`.
+
+    Measured on the unfixed strict loader, through the public API: a policy exported with
+    `Policy.to_dict()` and dumped to YAML raised `agents.w: 'name': no guard reads this
+    key` on reload, while pristine `main` accepted the same file. The strictness was
+    right; its key set was one name short. The two tests the fix had to not break are
+    above: `extra` stays gone, and a typo stays refused.
+    """
+
+    @staticmethod
+    def _exported_yaml(tmp_path, agent="w", **fields):
+        """Round-trip an agent policy the documented way: parse, export, dump, reload."""
+        import yaml
+
+        from jataayu.config.policy import Policy
+
+        parsed = PolicyLoader._parse_agent(agent, dict(fields), {})
+        exported = Policy(version=1, defaults={}, agents={agent: parsed}).to_dict()
+        path = tmp_path / "exported.yml"
+        path.write_text(yaml.safe_dump(exported))
+        return load_policy(str(path))
+
+    def test_exported_policy_reloads(self, tmp_path):
+        reloaded = self._exported_yaml(tmp_path, protected_names=["Alice"])
+        assert reloaded.get_agent_policy("w").protected_names == ["Alice"]
+
+    def test_round_trip_preserves_enforcement(self, tmp_path):
+        """The field that matters is carried, not merely accepted."""
+        reloaded = self._exported_yaml(
+            tmp_path, forbidden_capabilities=["exec"], check_credentials=True
+        )
+        agent = reloaded.get_agent_policy("w")
+        assert agent.forbidden_capabilities == ["exec"]
+        assert agent.check_credentials is True
+
+    def test_parse_agent_accepts_its_own_to_dict(self):
+        """`get_agent_policy()` feeds a dict back through `_parse_agent()` in-process."""
+        exported = AgentPolicy(name="w", protected_names=["Alice"]).to_dict()
+        assert PolicyLoader._parse_agent("w", exported, {}).protected_names == ["Alice"]
+
+    def test_name_agreeing_with_the_block_key_is_accepted(self):
+        assert PolicyLoader._parse_agent("w", {"name": "w"}, {}).name == "w"
+
+    def test_name_contradicting_the_block_key_is_refused(self):
+        """Preferring either of two disagreeing names binds the policy to an agent the
+        file does not name — the same enforcement-you-did-not-write failure as a typo."""
+        with pytest.raises(ValueError) as exc:
+            PolicyLoader._parse_agent("w", {"name": "other"}, {})
+        assert "contradicts" in str(exc.value)
+        assert "'other'" in str(exc.value) and "'w'" in str(exc.value)
+
+    def test_name_in_defaults_block_is_still_refused(self, tmp_path):
+        """`defaults:` applies to every agent, so a name there names nobody."""
+        p = tmp_path / "jataayu-policy.yml"
+        p.write_text("version: 1\ndefaults:\n  name: w\nagents:\n  w: {}\n")
+        with pytest.raises(ValueError) as exc:
+            load_policy(str(p))
+        assert "defaults" in str(exc.value)
+
+    def test_a_typo_of_name_is_still_refused(self):
+        """Negative control: accepting `name` must not widen to anything near it."""
+        with pytest.raises(ValueError) as exc:
+            PolicyLoader._parse_agent("w", {"nmae": "w"}, {})
+        assert "no guard reads this key" in str(exc.value)
+
+    def test_name_is_not_a_recognized_settable_key(self):
+        """It is identity, not a setting; the completeness test over settable keys and
+        the `defaults:` rejection above both depend on it staying out of this set."""
+        assert "name" not in _RECOGNIZED_AGENT_KEYS
