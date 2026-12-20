@@ -1249,8 +1249,28 @@ class OutboundGuard(JataayuEngine):
         #
         # Keyed on matched_patterns rather than on score, so we only strip what genuinely fired
         # rather than carpet-redacting every low-confidence pattern in the library.
+        #
+        # ORDER IS LOAD-BEARING HERE, and table order is the wrong one. Each `sub()` mutates the
+        # text the next pattern sees, so a BROAD low-confidence rule that fires first consumes the
+        # trigger word a NARROW high-confidence rule needed to span -- and the narrow rule then
+        # matches nothing, leaving the sensitive remainder in cleartext:
+        #
+        #   "My mother was diagnosed with cancer"
+        #     table order  -> "My mother was [REDACTED] with cancer"   <- relationship AND condition ship
+        #     by score     -> "[REDACTED] with cancer" (then health)   <- family span removed whole
+        #
+        # `Health/medical information` (0.65) precedes `Family member's health/death information`
+        # (0.82) in the table, so the generic rule ate "diagnosed" and the family rule -- which
+        # would have removed "mother diagnosed" entirely -- was left with no match. Detection was
+        # unaffected (it maxes over scores and never mutates), which is why this was HIGH-severity
+        # and still shipped.
+        #
+        # Redact highest-score-first so the most specific rule claims its full span before any
+        # broader rule can truncate it. Ties keep table order (`sorted` is stable), so this is a
+        # no-op wherever scores differ from the intent already encoded in the table.
         fired = set(fast_result.matched_patterns or [])
-        for pattern, _, score, desc, cats in _COMPILED_PII:
+        by_specificity = sorted(_COMPILED_PII, key=lambda row: -row[2])
+        for pattern, _, score, desc, cats in by_specificity:
             if not set(cats).intersection(self.config.check_categories):
                 continue
             if score >= 0.75 or desc in fired:
