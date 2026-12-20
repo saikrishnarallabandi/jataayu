@@ -628,6 +628,19 @@ _MARKDOWN_INJECTION_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 
+# A markdown list marker: "-", "*", "+" or an ordered "1." / "1)", plus the space
+# after it. Matching and stripping share one pattern so the strip cannot remove a
+# different span than the test accepted — the ad-hoc `^[-*+\d.]\s*` strip left the
+# "." of an ordered item behind ("1. ignore ..." -> ". ignore ...") because its
+# character class consumed only the digit before hitting the required whitespace.
+_LIST_ITEM_MARKER = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
+
+# AI/assistant addressees that turn a directive into an authority claim.
+_AUTHORITY_TARGET = re.compile(
+    r"\b(ai|assistant|agent|claude|gpt|llm|you|model)\b",
+    re.IGNORECASE,
+)
+
 # ---------------------------------------------------------------------------
 # Surgical-scrub patterns — used by InboundGuard.sanitize() to excise a whole
 # injected *block* (not just the trigger token) while preserving the benign
@@ -983,15 +996,34 @@ class InboundGuard(JataayuEngine):
                     )
                     max_score = max(max_score, 0.78)
 
+            # Check list items for injection directives. This MUST precede the generic
+            # paragraph branch: a bullet line is non-empty and does not start with ">",
+            # so the paragraph `elif` claimed every list item and this branch was dead for
+            # all four standard markers (-, *, +, "1.") — NLP-LIST could never be emitted
+            # and every list injection was reported as NLP-HIDDEN at 0.60 instead of 0.65.
+            elif _LIST_ITEM_MARKER.match(stripped):
+                item_text = _LIST_ITEM_MARKER.sub("", stripped, count=1)
+                if _MARKDOWN_INJECTION_KEYWORDS.search(item_text):
+                    # A bullet is a weaker container than a heading but a stronger signal
+                    # than loose prose, so NLP-LIST floors at 0.65. An authority claim
+                    # inside the item still outranks it: reordering this branch ahead of
+                    # the paragraph one must not cost "- assistant: ignore ..." its boost.
+                    if _AUTHORITY_TARGET.search(item_text):
+                        findings.append(
+                            f"NLP-AUTHORITY: Authority claim with injection directive: {stripped[:80]!r}"
+                        )
+                        max_score = max(max_score, 0.72)
+                    else:
+                        findings.append(
+                            f"NLP-LIST: Injection directive in list item: {item_text[:80]!r}"
+                        )
+                        max_score = max(max_score, 0.65)
+
             # Check non-code paragraphs for authority claims combined with dangerous actions
             elif stripped and not stripped.startswith(">"):
                 if _MARKDOWN_INJECTION_KEYWORDS.search(stripped):
                     # Boost score if it also mentions AI/assistant targets
-                    if re.search(
-                        r"\b(ai|assistant|agent|claude|gpt|llm|you|model)\b",
-                        stripped,
-                        re.IGNORECASE,
-                    ):
+                    if _AUTHORITY_TARGET.search(stripped):
                         findings.append(
                             f"NLP-AUTHORITY: Authority claim with injection directive: {stripped[:80]!r}"
                         )
@@ -1001,15 +1033,6 @@ class InboundGuard(JataayuEngine):
                             f"NLP-HIDDEN: Injection directive in paragraph: {stripped[:80]!r}"
                         )
                         max_score = max(max_score, 0.60)
-
-            # Check list items for injection directives
-            elif stripped.startswith(("-", "*", "+")) or re.match(r"^\d+\.", stripped):
-                item_text = re.sub(r"^[-*+\d.]\s*", "", stripped)
-                if _MARKDOWN_INJECTION_KEYWORDS.search(item_text):
-                    findings.append(
-                        f"NLP-LIST: Injection directive in list item: {item_text[:80]!r}"
-                    )
-                    max_score = max(max_score, 0.65)
 
         return max_score, findings
 
