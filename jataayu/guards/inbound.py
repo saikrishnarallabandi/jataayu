@@ -919,9 +919,16 @@ class InboundGuard(JataayuEngine):
                     effective = min(nlp_score * multiplier, 1.0)
                     threat_types.add(ThreatType.PROMPT_INJECTION)
                     max_score = max(max_score, effective)
+                    # Attach every view's findings. Gating attachment on the score was both
+                    # ineffective and wrong: `max_score` is updated on the line above, so the
+                    # old `effective >= max_score` test compared against the already-raised
+                    # max and dropped any view scoring below an earlier contributor — the
+                    # regex catalog, the homoglyph check, or a higher-scoring earlier view.
+                    # The dropped finding is the only record naming the reconstructed text,
+                    # so the guard detected a payload the caller could not see or act on.
                     if view is text:
                         matched.extend(nlp_findings)
-                    elif effective >= max_score:
+                    else:
                         matched.extend(f"{f} [normalized view]" for f in nlp_findings)
 
         threat_level = self._score_to_level(max_score)
