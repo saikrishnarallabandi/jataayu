@@ -1,5 +1,28 @@
 # Merging the open review queue
 
+> **Current landing order — regenerated 2026-12-20, covers clusters 1–6.**
+> This section is rewritten, not appended, every time a cluster is added. If it disagrees with the
+> archaeology below, this section is right. Everything after it is the evidence, kept for the one
+> reviewer who wants to know *why*.
+>
+> | Pair | Land first | Then | Guarded by a test? | What goes wrong if resolved naively |
+> |---|---|---|---|---|
+> | #134 × #135 | *neither* — fix spans both | see cluster 4 | no | neither fix compiles on either branch alone |
+> | #110 × #137 | #110 | #137 | n/a | self-contained 2-line edit inside #137 |
+> | #152 × #153 | **#152** | #153 | **yes** — #152's order guard | broad rule lands first and eats the anchor |
+> | #154 × #151 | *either* | *either* | **no** | 7 path rows vanish, suite stays green |
+>
+> **The one that needs a human before anything lands:** cluster 4 (#134 × #135) — the fix belongs to
+> whichever lands second and exists on neither branch today. Every other pair has a written,
+> verified resolution.
+>
+> **If you resolve only one thing correctly, make it this:** `benchmarks/data/outbound_privacy_v1.jsonl`
+> is **generated**. Never resolve it with `--ours`, `--theirs`, or by hand. Run
+> `python benchmarks/data/gen_outbound_privacy_v1.py` and confirm the output line reads
+> `jataayu_native=37` and `benign=72 [technical=18]`. A green test suite does **not** prove this
+> file is correct — see cluster 6.
+
+
 As of 2026-12-18 this repository has 17 open pull requests that were each branched
 independently from `main`. GitHub reports every one of them as `MERGEABLE`, and that label is
 accurate but narrow: it means *this branch merges into `main` as it stands today*. It says
@@ -576,3 +599,98 @@ Detached worktree off #153's head at `f51e743`, `git merge --no-commit --no-ff` 
 pytest 8.4.2 on the repo's own suite. The negative control was produced by reordering the four rule
 tuples in the merged file and re-running the two health classes. Worktree removed after; `main`
 untouched.
+
+---
+
+## Cluster 6 — #154 × #151: resolvable, but nothing guards the resolution
+
+Both PRs regenerate `benchmarks/data/outbound_privacy_v1.jsonl`, a **generated artifact** that is
+tracked in the repo. Both report `MERGEABLE` against `main`, so GitHub shows nothing; the collision
+is branch-to-branch only.
+
+`git merge-tree --write-tree` on the two branch heads conflicts in exactly one file:
+
+```
+CONFLICT (content): Merge conflict in benchmarks/data/outbound_privacy_v1.jsonl
+Auto-merging benchmarks/data/gen_outbound_privacy_v1.py
+Auto-merging benchmarks/run_outbound_privacy_bench.py
+```
+
+The **generator** auto-merges, because the two PRs append to disjoint lists inside it:
+
+| | #154 `benign-technical-corpus` | #151 `a3-path-corpus-coverage` |
+|---|---|---|
+| Generator list touched | `BENIGN_TECHNICAL` (new) | `NATIVE` (appended) |
+| Rows added | 18 technical-register benign | 7 absolute filesystem paths |
+| Also adds | a `domain` field to every benign row | `LOCAL_PATH` span type |
+| jsonl diff | `+68/-50` — a **rewrite**, not an append | `+11/-0` |
+
+That `-50` is why the artifact conflicts while its source does not: #154's new `domain` field
+rewrites all 50 pre-existing benign lines, so almost every benign row differs textually from
+#151's copy of the same row.
+
+### The resolution: regenerate, never take a side
+
+Merged in a worktree off #151's head, the generator ran clean on the merged source:
+
+```
+wrote benchmarks/data/outbound_privacy_v1.jsonl — 121 records
+  (jataayu_native=37, standard_pii(fallback)=12, benign=72 [technical=18])
+```
+
+Every row of both PRs survives, and the arithmetic closes against the branches measured separately:
+
+| Branch | total | native | benign | technical |
+|---|---|---|---|---|
+| `main` | 92 | 30 | 50 | 0 |
+| #151 alone | 103 | 37 | 54 | 0 |
+| #154 alone | 110 | 30 | 68 | 18 |
+| **merged + regenerated** | **121** | **37** | **72** | **18** |
+
+`native` 37 is #151's, `technical` 18 is #154's, and 121 = 92 + 11 + 18. Full suite on the merged
+tree: **3199 passed, 1 skipped, 3 xfailed**.
+
+### Why this cluster is more dangerous than cluster 5, not less
+
+Cluster 5 was *self-checking*: #152 shipped a test that fails if the merge is resolved naively, so a
+reviewer who knows nothing about rule ordering still cannot get it wrong. **Cluster 6 has no such
+guard.** Resolving the conflict the ordinary way — `git checkout --theirs`, i.e. take #154's corpus
+because it is the larger rewrite — silently drops all 7 of #151's path rows:
+
+```
+naive (took #154's jsonl)   total=110   LOCAL_PATH rows=0   technical benign=18
+regenerated                 total=121   LOCAL_PATH rows=7   technical benign=18
+```
+
+and then:
+
+```
+pytest -k "corpus or privacy or benign or path"   418 passed, 1 skipped
+```
+
+**All 418 corpus tests pass on the corpus that lost the rows.** #151's own regression test asserts
+the *guard* redacts a path; it never asserts the *corpus contains* one. So the naive resolution
+produces a green suite, a plausible 110-row corpus, and the exact blind spot #151 was opened to
+close — a path regression would once again score near 1.0000 with nothing to show it.
+
+**Disposition — order does not matter, the regeneration does.** Either PR may land first. Whoever
+resolves the second one must run:
+
+```
+python benchmarks/data/gen_outbound_privacy_v1.py
+```
+
+and confirm `jataayu_native=37` and `benign=72 [technical=18]` in its output line before committing.
+A resolution that does not print those numbers has dropped rows. Do **not** resolve this file by
+hand or with `--ours` / `--theirs`; it is generated, and the generator is the only correct merge
+tool for it.
+
+Nothing was pushed to #154 or #151 and nothing was merged.
+
+### Provenance
+
+Worktree off `origin/judith/a3-path-corpus-coverage-2026-12-19`, `git merge --no-commit` of
+`origin/judith/benign-technical-corpus-2026-12-19`. Row counts produced by parsing each branch's
+tracked jsonl with `git show <branch>:<path>`, not inferred from diff size. pytest 8.4.2. The
+regenerated `benchmarks/results/*.json` artifact was **not** committed. Worktree removed after;
+`main` untouched.
