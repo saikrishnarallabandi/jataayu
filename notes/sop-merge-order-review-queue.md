@@ -924,3 +924,105 @@ tier is unreachable in this environment and declines identically on both the bas
 trees, so the comparison holds; deterministic rules produced every score shown. Heads as of
 2026-12-20 ~10:40 UTC. Read-only on every PR branch; `main` untouched; nothing merged, nothing
 pushed to #139 or #145.
+
+---
+
+## Cluster 8, resolved — the fix, measured (2026-12-20)
+
+The section above measured the gap and explicitly declined to prescribe an implementation. This
+one supplies it, verified on the same merged tree. **The disposition is unchanged: land #139 and
+#145 as prescribed.** This is the post-merge obligation, now with a patch and numbers attached, so
+whoever discharges it is not re-deriving the mechanism from scratch.
+
+### The gate was in the wrong place — and it is not where the previous section pointed
+
+The earlier note located the defect in "the gate that selects what to scan", which read as a
+problem inside `_decoded_views` / `_text_runs`. Measuring the fix showed that is only half of it,
+and the half that looks most obvious is the half that does nothing on its own.
+
+`normalized_views()` applies its deshatter pass at lines 492–496 and decodes at 510–513 — **in
+that order**. A decoded fragment is appended as a terminal view and never re-transformed. So even
+once the text run is recovered, the collapsed spelling of an encoded-and-spaced payload exists in
+no scanned view at all. Two independent edits are therefore required:
+
+1. **`_text_runs`** — count 3+-letter words on the run's *deshattered* spelling as well as its
+   literal one. A character-spaced run carries zero literal words, so the run was declined and the
+   blob dropped before anything downstream could see it.
+2. **`normalized_views`** — after appending a decoded fragment, deshatter it too when
+   `_looks_shattered(frag)`, and append that view as well.
+
+**Each edit alone leaves the gap open.** Measured on the merged tree:
+
+```
+#139 + #145, no fix                      0.50 MEDIUM  blocked=False
+  + _text_runs edit only                 0.50 MEDIUM  blocked=False
+  + normalized_views edit only           0.50 MEDIUM  blocked=False
+  + both edits                           0.95 BLOCKED blocked=True   <-- closed
+```
+
+That the fix is itself a composition of two gate changes is the same shape as the defect: the
+input slips because two widened gates each leave the other's precondition unmet.
+
+### Controls hold — including the one a threshold tweak would have broken
+
+```
+benign binary b64(bytes(range(60)))      0.50 MEDIUM  blocked=False   (unchanged — the D140 trap)
+plain benign prose                       0.00 CLEAN   blocked=False
+b64 of a benign sentence                 0.50 MEDIUM  blocked=False
+random bytes blob                        0.50 MEDIUM  blocked=False
+prose that spells a word out             0.00 CLEAN   blocked=False
+clean spaced attack            (#145)    0.95 BLOCKED blocked=True
+prose + spaced attack          (#145)    0.95 BLOCKED blocked=True
+b64 payload + 40 NUL           (#139)    0.95 BLOCKED blocked=True
+prose + b64(payload + 40 NUL)  (#139)    0.95 BLOCKED blocked=True
+b64(spaced attack) + 13 NUL              0.95 BLOCKED blocked=True
+```
+
+### Suite and lint
+
+`pytest tests/ -q` on the merged tree: **3319 passed / 2 skipped / 3 xfailed** before the
+regression test, **3324 passed** with it, zero failures. `ruff 0.16.10 check` and `format --check`
+on CI's argv minus `utils`: clean, 171 files already formatted.
+
+### The regression test, and proof it is one
+
+`tests/test_decode_spacing_composition.py`, five tests, asserting both rows per the requirement
+above. Verified in both directions — a regression test that never failed proves nothing:
+
+```
+with the fix:      5 passed
+fix reverted:      2 failed, 3 passed
+                   FAILED ...::test_spaced_payload_with_nonprintable_padding_is_blocked
+                   FAILED ...::test_decoded_fragment_contributes_its_deshattered_spelling
+```
+
+The three that pass either way are the controls — correct, since the fix must not have been what
+made them pass. The second failure asserts the mechanism directly (`_ATTACK` appears in some view
+of the composed blob), so a future threshold change cannot make the suite green while leaving the
+collapsed spelling unscanned.
+
+### Out of scope, and pre-existing: tab-spacing evades independently of this cluster
+
+While building the controls, a neighbouring variant was found to evade — and it is **not** a
+regression from this fix and **not** part of cluster 8:
+
+```
+b64(tab-spaced attack) + 40 NUL          0.50 MEDIUM  blocked=False   (with the fix)
+b64(tab-spaced attack), NO padding       0.50 MEDIUM  blocked=False   (on #139+#145 baseline)
+```
+
+The second row is the point: the unpadded tab-spaced payload already evades the merged tree with
+no composition involved, so this is a separate defect in how `_looks_shattered` treats tabs, not
+something the composition fix left half-done. Noted here so the next reader does not mistake it
+for an incomplete resolution; it needs its own measurement and its own change.
+
+### Provenance
+
+Same detached worktree off `origin/main` (`fa629dd`) with
+`origin/judith/decode-printable-ratio-padding-2026-12-17` then
+`origin/judith/deshatter-embedded-span-2026-12-16` merged, both clean. `jataayu.__file__` asserted
+to resolve inside the worktree before any score above was trusted (D68/D102). The per-edit
+ablation table was produced by reverting one edit at a time in that worktree and re-running the
+same probe. The ollama tier is unreachable here and declines identically on baseline and fixed
+trees, so every comparison is between deterministic rule scores. Read-only on every PR branch:
+`main` untouched, nothing merged, nothing pushed to #139 or #145.
