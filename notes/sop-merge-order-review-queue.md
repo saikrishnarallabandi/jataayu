@@ -1,20 +1,27 @@
 # Merging the open review queue
 
 > **Current landing order — regenerated 2026-12-20, covers clusters 1–8 (all of them).**
-> This section is rewritten, not appended, every time a cluster is added. If it disagrees with the
-> archaeology below, this section is right. Everything after it is the evidence, kept for the one
-> reviewer who wants to know *why*.
+> **7 of the 8 are open; cluster 1 is resolved and needs nothing.**
+> This section is rewritten, not appended, every time a cluster is added **or resolved**. If it
+> disagrees with the archaeology below, this section is right. Everything after it is the evidence,
+> kept for the one reviewer who wants to know *why*.
 >
-> | Pair | Land first | Then | Guarded by a test? | What goes wrong if resolved naively |
-> |---|---|---|---|---|
-> | #147 × #144 | *either* | *either* | **no** | 20 failures in `test_outbound_placeholder_gate.py`; cluster 1 |
-> | #110 × #137 | #110 | #137 | n/a | self-contained 2-line edit inside #137 |
-> | #143 × #134/#135 | resolve cluster 4 first | #143 | partial | `to_dict()` output stops loading |
-> | #134 × #135 | *neither* — fix spans both | see cluster 4 | no | neither fix compiles on either branch alone |
-> | #152 × #153 | **#152** | #153 | **yes** — #152's order guard | broad rule lands first and eats the anchor |
-> | #154 × #151 | *either* | *either* | **no** | 7 path rows vanish, suite stays green |
-> | **#135 × #150** | **#135 — mandatory** | #150 | **no** | #150 *carries #135's commits*: landing it first merges #135's change under #150's number and review |
-> | #139 × #145 | *either* | *either* | **no** | nothing to resolve — the **merged tree is weaker than either PR alone**; post-merge fix required, cluster 8 |
+> | Pair | State | Land first | Then | Guarded by a test? | What goes wrong if resolved naively |
+> |---|---|---|---|---|---|
+> | #147 × #144 | **RESOLVED** — `edfaf99` on #147 | *either* | *either* | **yes**, now | *was* 20 failures in `test_outbound_placeholder_gate.py`; re-measured on the merged pair **3487 passed, 1 skipped, 3 xfailed, 0 failed** (2026-12-20). Nothing to do; cluster 1 |
+> | #110 × #137 | open | #110 | #137 | n/a | self-contained 2-line edit inside #137 |
+> | #143 × #134/#135 | open | resolve cluster 4 first | #143 | partial | `to_dict()` output stops loading |
+> | #134 × #135 | open — **needs a human** | *neither* — fix spans both | see cluster 4 | no | neither fix compiles on either branch alone |
+> | #152 × #153 | open | **#152** | #153 | **yes** — #152's order guard | broad rule lands first and eats the anchor |
+> | #154 × #151 | open | *either* | *either* | **no** | 7 path rows vanish, suite stays green |
+> | **#135 × #150** | open — **mandatory order** | **#135 — mandatory** | #150 | **no** | #150 *carries #135's commits*: landing it first merges #135's change under #150's number and review |
+> | #139 × #145 | open — **needs a human** | *either* | *either* | **no** | nothing to resolve — the **merged tree is weaker than either PR alone**; post-merge fix required, cluster 8 |
+>
+> **The `State` column exists because a resolved cluster otherwise advertises its original failure
+> forever.** Cluster 1 was fixed in #147 on 2026-12-19 and this table still told reviewers to expect
+> 20 failures a day later, because a row could record a *hazard* but not a *resolution*. When a
+> cluster is fixed, set its state here in the same commit as the fix — the archaeology below already
+> self-corrects, and the summary must too.
 >
 > **The two that need a human before anything lands:**
 > 1. **Cluster 4 (#134 × #135)** — the fix belongs to whichever lands second and exists on neither
