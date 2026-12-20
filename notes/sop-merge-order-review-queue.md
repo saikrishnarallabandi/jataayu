@@ -694,3 +694,123 @@ Worktree off `origin/judith/a3-path-corpus-coverage-2026-12-19`, `git merge --no
 tracked jsonl with `git show <branch>:<path>`, not inferred from diff size. pytest 8.4.2. The
 regenerated `benchmarks/results/*.json` artifact was **not** committed. Worktree removed after;
 `main` untouched.
+
+---
+
+## Cluster 7 — #150 is stacked on #135, and the landing order above never places it
+
+Measured 2026-12-20. The queue has grown from 17 open PRs to **24** (#150–#155 opened after the
+second pass). Clusters 5 and 6 above already cover #152 × #153 and #151 × #154. **#150 appears
+nowhere in this document** — not in the conflict table, not in any cluster, not in the revised
+landing order. This section closes that gap.
+
+### #150 is not a sibling of #135 — it is stacked on it
+
+Every other PR in this queue is branched from `main`, which is why `MERGEABLE` is uninformative
+about sibling interactions. #150 is the exception:
+
+```
+git merge-base --is-ancestor \
+  origin/judith/policy-unknown-key-rejection-2026-12-15 \
+  origin/judith/policy-export-name-roundtrip-2026-12-19   -> exit 0
+```
+
+**#135 is an ancestor of #150.** Its PR body says so ("Stacked on #135 — base is that PR's branch
+... Merge #135 first"). Consequences for the order above:
+
+- The two cannot land independently, and **#150 must not land before #135** — it carries #135's
+  commits, so merging #150 first lands #135's change under #150's number and review.
+- A whole-queue simulation in ascending PR order replays #135's content at #150 and reports a
+  `jataayu/config/policy.py` conflict that is **not** a genuine sibling collision. Counting it as a
+  seventh conflict overstates the queue; the step-2 bundle is where it resolves.
+
+### What #150 changes, and why it collides with cluster 4's fix
+
+#135 introduces `_RECOGNIZED_AGENT_KEYS` holding the **eleven** settable agent-block keys. #150's
+finding is that `AgentPolicy.to_dict()` emits a **twelfth**, `name`, so the loader refuses this
+library's own export. Its fix deliberately keeps `name` **out** of the frozenset and accepts it only
+inside an agent block whose own key it repeats, adding a keyword-only `agent_name` parameter to
+`_reject_dead_keys()`.
+
+Cluster 4's prescribed fix edits **the same frozenset**, to add `memory_read`. Both edits are
+correct and they are not alternatives — but #135, #150 and #134 each hold only part of the
+structure, so this is cluster 4's "no owner among the PRs" shape with a third PR attached:
+
+| Needed | #134 head | #135 head | #150 head |
+|---|---|---|---|
+| `memory_read` dataclass field + validator | yes | no | **no** (inherited absence) |
+| `_RECOGNIZED_AGENT_KEYS` frozenset | no | yes | yes (+ `name` handling) |
+| `agent_name` parameter on `_reject_dead_keys` | no | no | yes |
+
+#150 inherits #135's gap verbatim: its own copy of the frozenset lists `strict_unknown_tools` and
+**not** `memory_read`, because the key did not exist on the branch it was cut from.
+
+### Measured: git merges #150 cleanly over the fix, and that is the trap
+
+The sequence a reviewer following step 2 would actually run — `#134`, then `#135`, apply cluster 4's
+`memory_read` frozenset line, then `#150`:
+
+```
+fix present before #150            : "memory_read", x1
+git merge #150                     : clean merge, no conflict
+fix present after  #150            : "memory_read", x1   <- survives
+```
+
+So the frozenset line is **not** reverted, and an earlier hypothesis that #150 would overwrite it is
+wrong — recorded here because the measurement, not the expectation, is what governs. The tree is
+still broken, for the reason cluster 4 already names:
+
+```
+memory_read in _RECOGNIZED_AGENT_KEYS : True
+memory_read is a dataclass field      : False
+examples/jataayu-policy.example.yml   : LOADED OK
+pytest test_policy_unknown_keys.py test_memory_read_recall_detection.py test_policy.py
+                                      : 14 failed, 357 passed
+```
+
+This is precisely the trap the `#135 / #134` section documents — the frozenset line silences the
+`ValueError` and leaves the setting non-functional — reproduced here with #150 in the chain to
+confirm the stack does not change it. **The shipped example config loading OK is the misleading
+signal**, not evidence of a good merge: the loader now accepts a key no field will store.
+
+Resolving the `#134 × #135` conflict with `--theirs` is what drops the field. Taken to the end of
+the full 24-PR queue, the same chain yields:
+
+```
+memory_read is a dataclass field      : False
+load_policy('examples/jataayu-policy.example.yml')
+  ValueError: agents.prod-agent: 'memory_read': no guard reads this key, so the
+  loader refuses it rather than parse a value nothing would enforce.
+```
+
+A hard `ValueError` on the example config the project ships — the failure the `#135 / #134` section
+predicts, now confirmed end-to-end with all 24 PRs landed.
+
+### Disposition
+
+**#150 joins step 2 as part of the same single reviewed change**, landing after #135 within it, and
+cluster 4's fix must satisfy all three PRs at once:
+
+1. Merge `#146`, `#143`, `#134`, `#135` as the section above prescribes — resolving `#134 × #135` by
+   **re-applying all four of #134's touch points** on #135's structure, never `--ours` / `--theirs`.
+2. Merge `#150` on top (clean), keeping its `name` handling and `agent_name` parameter.
+3. `memory_read` belongs in the frozenset **and** as a dataclass field with its validator and
+   per-key inheritance. The frozenset line alone is the trap, not the fix.
+4. Gate on the field actually existing, not on the config loading:
+   `'memory_read' in {f.name for f in dataclasses.fields(AgentPolicy)}` must be `True`, and
+   `test_memory_read_recall_detection.py` must pass in full. A green example-config load with that
+   assertion `False` is the broken state above.
+
+The revised landing order's step 2 should read **#134 + #135 + #143 + #146 + #150 as one reviewed
+change**. Steps 1, 3 and 4 are unaffected; #151–#155 are covered by clusters 5 and 6.
+
+Nothing was pushed to any PR branch and nothing was merged.
+
+### Provenance
+
+Detached worktrees off `origin/main` (`fa629dd`) and off
+`origin/judith/memory-read-recall-detection-2026-12-15`; `jataayu.config.policy.__file__` asserted
+to resolve inside the worktree before any result above was trusted. Stacking established with
+`git merge-base --is-ancestor`; conflicts enumerated with `git diff --name-only --diff-filter=U`,
+never by grepping merge output. Heads as of 2026-12-20 ~07:50 UTC. Full queue = the 24 PRs open at
+that time. pytest 8.4.2 via the repo `.venv`. Read-only on every PR branch; `main` untouched.
