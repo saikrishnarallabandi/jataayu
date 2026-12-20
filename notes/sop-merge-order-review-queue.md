@@ -13,7 +13,7 @@
 > | #143 × #134/#135 | open | resolve cluster 4 first | #143 | partial | `to_dict()` output stops loading |
 > | #134 × #135 | open — **needs a human** | *neither* — fix spans both | see cluster 4 | no | neither fix compiles on either branch alone |
 > | #152 × #153 | open | **#152** | #153 | **yes** — #152's order guard | broad rule lands first and eats the anchor |
-> | #154 × #151 | open | *either* | *either* | **no** | 7 path rows vanish, suite stays green |
+> | #154 × #151 | open — **conflicts; run the generator** | *either* | *either*, then `python benchmarks/data/gen_outbound_privacy_v1.py` | **no** | all 7 `LOCAL_PATH` rows vanish (7 → 0), suite stays green **either way — 3199 passed, both resolutions** |
 > | **#135 × #150** | open — **mandatory order** | **#135 — mandatory** | #150 | **no** | #150 *carries #135's commits*: landing it first merges #135's change under #150's number and review |
 > | #139 × #145 | open — **needs a human** | *either* | *either* | **no** | nothing to resolve — the **merged tree is weaker than either PR alone**; post-merge fix required, cluster 8 |
 >
@@ -22,6 +22,16 @@
 > 20 failures a day later, because a row could record a *hazard* but not a *resolution*. When a
 > cluster is fixed, set its state here in the same commit as the fix — the archaeology below already
 > self-corrects, and the summary must too.
+>
+> **`*either* / *either*` means order is free — it does NOT mean the merge is free.** Cluster 6 is the
+> one row where those two columns are both "either" *and* the pair raises a textual conflict, so a
+> reviewer skimming the table reads the single most dangerous pair as the safest one. Order-freedom
+> and conflict-freedom are different properties; when a row is order-free but still needs work, the
+> work goes in the `Then` column, not only in the archaeology. Re-measured 2026-12-20: the conflict
+> is real (`benchmarks/data/outbound_privacy_v1.jsonl`, one file), the prescribed regeneration yields
+> `jataayu_native=37 / benign=72 [technical=18]` = 121 rows, and **`--theirs` and regeneration both
+> give 3199 passed, 1 skipped, 3 xfailed** — the suite cannot tell them apart, and the `LOCAL_PATH`
+> row count goes 7 → 0 with no test reacting.
 >
 > **The two that need a human before anything lands:**
 > 1. **Cluster 4 (#134 × #135)** — the fix belongs to whichever lands second and exists on neither
@@ -709,6 +719,33 @@ hand or with `--ours` / `--theirs`; it is generated, and the generator is the on
 tool for it.
 
 Nothing was pushed to #154 or #151 and nothing was merged.
+
+### Independently reproduced 2026-12-20, from the opposite base
+
+The measurement above merged off **#151's head**. Re-run from **`origin/main`**, merging #154 then
+#151 — the order a reviewer working the queue in PR-number order would actually use:
+
+| | total | native | benign | `LOCAL_PATH` rows |
+|---|---|---|---|---|
+| #151 alone | 103 | 37 | 54 | 7 |
+| #154 alone | 110 | 30 | 68 | 0 |
+| merged, regenerated | **121** | **37** | **72** | **7** |
+| merged, `--theirs` (#154's jsonl) | 110 | 30 | 68 | **0** |
+
+Same single conflicted file, same regenerated signature (`jataayu_native=37, standard_pii(fallback)=12,
+benign=72 [technical=18]`). Full suite, both resolutions: **3199 passed, 1 skipped, 3 xfailed, 0
+failed** — byte-identical outcomes from corpora that differ by 11 rows. The green suite is not weak
+evidence here, it is *zero* evidence, in both directions.
+
+**One screen that looks like it works and does not.** `git merge-tree --write-tree A B` prints the
+resulting tree OID on line 1 **and then** the conflict stages; a check that reads only the first line
+sees 40 hex characters and reports CLEAN for a pair that conflicts. All three of clusters 2, 5 and 6
+were mis-screened that way before a real `git merge` contradicted it. Parse the stage lines, or use
+`git merge-tree --write-tree` and check its **exit status** — do not pattern-match line 1.
+
+Provenance: worktree off `fa629dd` (`origin/main`), `git merge refs/jt/pr154` then `refs/jt/pr151`,
+conflict resolved by `python benchmarks/data/gen_outbound_privacy_v1.py`; `jataayu.__file__` asserted
+inside the worktree. Nothing pushed to #154 or #151, nothing merged, `main` untouched.
 
 ### Provenance
 
