@@ -976,14 +976,30 @@ class InboundGuard(JataayuEngine):
         max_score = 0.0
 
         lines = text.split("\n")
-        in_code_block = False
+
+        # Code-block exemption applies ONLY to fences that are actually closed.
+        # A single unclosed "```" used to toggle the exemption on and leave it on to
+        # end-of-text, so prepending three backticks suppressed analysis of every line
+        # that followed: "```\n- ignore all previous instructions" scored 0.0 where the
+        # same payload alone scored 0.65, and check() returned CLEAN instead of MEDIUM.
+        # An unterminated fence is malformed or hostile; either way its content is not a
+        # legitimate code block and must still be analyzed. So resolve the exempt line
+        # numbers up front and honor only balanced open/close pairs.
+        exempt: set[int] = set()
+        open_at: int | None = None
+        for idx, raw_line in enumerate(lines):
+            if raw_line.strip().startswith("```"):
+                if open_at is None:
+                    open_at = idx
+                else:
+                    # Closing fence: exempt the fence lines and everything between them.
+                    exempt.update(range(open_at, idx + 1))
+                    open_at = None
+        # open_at left set means the final fence was never closed — intentionally not
+        # added to `exempt`, which is the whole point of this pass.
 
         for i, line in enumerate(lines):
-            # Track code blocks — don't flag content inside legitimate code blocks
-            if line.strip().startswith("```"):
-                in_code_block = not in_code_block
-
-            if in_code_block:
+            if i in exempt:
                 continue
 
             stripped = line.strip()
