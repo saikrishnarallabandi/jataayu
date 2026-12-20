@@ -799,9 +799,7 @@ class InboundGuard(JataayuEngine):
         # override trigger — they score ~0 and would otherwise pass as clean. Escalate to the
         # LLM triage regardless of the low fast-path score. Other surfaces keep the threshold.
         effective_threshold = (
-            0.0
-            if (surface or "").strip().lower() in INDIRECT_INJECTION_SURFACES
-            else self.llm_threshold
+            0.0 if normalize_surface(surface) in INDIRECT_INJECTION_SURFACES else self.llm_threshold
         )
         if self.use_llm and fast_result.risk_score >= effective_threshold:
             return self._slow_path(text, surface, fast_result)
@@ -892,7 +890,7 @@ class InboundGuard(JataayuEngine):
                     effective_score = min(base_score * multiplier, 1.0)
                     if (
                         threat_type == ThreatType.COMMAND_INJECTION
-                        and (surface or "").strip().lower() in _DATA_ONLY_SURFACES
+                        and normalize_surface(surface) in _DATA_ONLY_SURFACES
                     ):
                         # Data, not execution: record the finding, don't escalate.
                         effective_score = min(effective_score, _CI_DATA_SCORE_CAP)
