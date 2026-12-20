@@ -504,3 +504,75 @@ Cluster 4's fix was then applied and re-measured in a second worktree built the 
 cluster 4's fix is verified in a scratch worktree and written down here, because (per the section
 above) it cannot be committed to either branch alone. Clusters 2 and 3 are measured, not fixed, and
 remain one human call each.
+
+## Cluster 5 — #153 × #152: opposed edits to one rule, with a union resolution that satisfies both
+
+Measured 2026-12-20 against `main` at `fa629dd` (unchanged, 8 days). Heads: #152 `08d349b`,
+#153 `f51e743`. **Both report `MERGEABLE` against `main`,** so this pair is invisible in the GitHub
+UI — the collision exists only between the two branches, which is the same blind spot cluster 1 had.
+
+`git merge-tree --write-tree` reports content conflicts in `jataayu/guards/outbound.py` (one hunk)
+and `tests/test_outbound.py` (one hunk). Both land on the generic health rule in `_PII_PATTERNS`.
+
+### The two PRs edit different *roles* of the same rule, in opposite directions
+
+| | #153 (`health-vocab-technical-fp`) | #152 (`health-condition-leak`) |
+|---|---|---|
+| Goal | **Narrow** — kill FPs on technical prose | **Widen** — redact the condition, not just the trigger |
+| Broad vocabulary regex | **rewritten in place** to require a personal anchor | **kept verbatim** |
+| Rule count added | 0 | 3 specific rules, inserted **before** the broad one |
+| Position of the broad rule | unchanged (first) | **moved to last** |
+
+Stated as a disagreement this reads irreconcilable: one PR makes the broad rule stricter, the other
+depends on it staying permissive as a catch-all behind three specific rules. It is not. The two
+changes are to **different properties** of that rule — #153 changes *what it matches*, #152 changes
+*where it sits in the list* — and neither property is contested.
+
+### The union resolution, and why rule order decides it
+
+Take #152's three specific rules, then put **#153's anchored regex in the slot #152 left for the
+broad rule** (last). Both intents survive: the specific rules still precede the catch-all, and the
+catch-all still demands a personal anchor.
+
+This is not a free choice. `_regex_redact` applies patterns in list order to text it is
+progressively rewriting, so a broad rule placed first deletes the anchor a specific rule needs —
+the exact mechanism #152's own comment documents. Verified by negative control: resolving the
+conflict the naive way (leaving #153's rewritten rule in its original first position, which is what
+"keep both sides" textually suggests) **fails 3 tests**, including
+`test_specific_rules_precede_the_broad_one` — #152's own order guard —
+`test_trigger_first_order_is_caught`, and the `diabetes` case of
+`test_condition_does_not_survive_sanitization`. **#152 already ships the test that catches a wrong
+resolution of this cluster**, so the merge is self-checking; a reviewer does not have to know the
+ordering rule to be protected by it.
+
+`tests/test_outbound.py` is a pure additive union — `TestHealthVocabularyTechnicalProse` (#153) and
+`TestHealthConditionRedaction` (#152) are independent classes with their own `guard` fixtures and no
+shared state.
+
+### Measured on the union
+
+| | result |
+|---|---|
+| Both health classes (42 tests: 22 #153 + 20 #152) | **42 passed** |
+| Full suite | **3236 passed, 1 skipped, 3 xfailed** |
+| Naive resolution (broad rule left first) | **3 failed**, 39 passed |
+
+### Disposition
+
+Unlike cluster 4, this fix **has an owner**: every structure it touches exists on #152's head, and
+the resolution is "#153's regex text in the slot #152 already created". So **land #152 first, then
+rebase #153** — on rebase, #153's change becomes a one-line substitution into a slot that already
+exists, and #152's order guard fails loudly if it goes into the wrong one. The reverse order also
+works but is worse: #152 would then have to both insert its three rules *and* relocate a rule #153
+had rewritten, reintroducing the same hunk by hand.
+
+No code was pushed to #152 or #153 and nothing was merged. The resolution is verified in a detached
+worktree and written down here, as the merge-time work it is.
+
+### Provenance
+
+Detached worktree off #153's head at `f51e743`, `git merge --no-commit --no-ff` of #152 at
+`08d349b`; conflicts resolved as described, `grep -c '^<<<<<<<'` zero on both files before testing.
+pytest 8.4.2 on the repo's own suite. The negative control was produced by reordering the four rule
+tuples in the merged file and re-running the two health classes. Worktree removed after; `main`
+untouched.
