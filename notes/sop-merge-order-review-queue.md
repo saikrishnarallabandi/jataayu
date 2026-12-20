@@ -9,13 +9,13 @@
 > | Pair | State | Land first | Then | Guarded by a test? | What goes wrong if resolved naively |
 > |---|---|---|---|---|---|
 > | #147 × #144 | **RESOLVED** — `edfaf99` on #147 | *either* | *either* | **yes**, now | *was* 20 failures in `test_outbound_placeholder_gate.py`; re-measured on the merged pair **3487 passed, 1 skipped, 3 xfailed, 0 failed** (2026-12-20). Nothing to do; cluster 1 |
-> | #110 × #137 | open | #110 | #137 | n/a | self-contained 2-line edit inside #137 |
-> | #143 × #134/#135 | open | resolve cluster 4 first | #143 | partial | `to_dict()` output stops loading |
+> | #110 × #137 | open | #110 | #137 | **yes — loudly**: 3 tests in #110's `tests/test_composition.py` | **a security regression, not a 2-line edit.** #137's `continue` suppresses the cross-skill combo, reopening the endorsement-laundering path #110 closes. **Both** one-line resolutions are wrong — report, do not `continue` (cluster 2) |
+> | #143 × #134/#135 | open | resolve cluster 4 first | #143 | **no** — no round-trip assertion exists on either branch | `to_dict()` output stops loading (`ValueError` on `name`); cluster 3 |
 > | #134 × #135 | open — **needs a human** | *neither* — fix spans both | see cluster 4 | no | neither fix compiles on either branch alone |
 > | #152 × #153 | open | **#152** | #153 | **yes** — #152's order guard | broad rule lands first and eats the anchor |
 > | #154 × #151 | open — **conflicts; run the generator** | *either* | *either*, then `python benchmarks/data/gen_outbound_privacy_v1.py` | **no** | all 7 `LOCAL_PATH` rows vanish (7 → 0), suite stays green **either way — 3199 passed, both resolutions** |
-> | **#135 × #150** | open — **mandatory order** | **#135 — mandatory** | #150 | **no** | #150 *carries #135's commits*: landing it first merges #135's change under #150's number and review |
-> | #139 × #145 | open — **needs a human** | *either* | *either* | **no** | nothing to resolve — the **merged tree is weaker than either PR alone**; post-merge fix required, cluster 8 |
+> | **#135 × #150** | open — **mandatory order** | **#135 — mandatory** | #150 | **yes, but it does not guard the order**: #134's `test_memory_read_recall_detection.py` gates cluster 4's fix; nothing fails if #150 lands first | #150 *carries #135's commits*: landing it first merges #135's change under #150's number and review |
+> | #139 × #145 | open — **needs a human** | *either* | *either*, then apply cluster 8's two-edit fix | **yes, once the fix lands** — `tests/test_decode_spacing_composition.py`, written and falsification-proven (5 pass with the fix, 2 fail reverted); **it is on no branch yet** | nothing to resolve — the **merged tree is weaker than either PR alone**; post-merge fix required, cluster 8 |
 >
 > **The `State` column exists because a resolved cluster otherwise advertises its original failure
 > forever.** Cluster 1 was fixed in #147 on 2026-12-19 and this table still told reviewers to expect
@@ -32,6 +32,28 @@
 > `jataayu_native=37 / benign=72 [technical=18]` = 121 rows, and **`--theirs` and regeneration both
 > give 3199 passed, 1 skipped, 3 xfailed** — the suite cannot tell them apart, and the `LOCAL_PATH`
 > row count goes 7 → 0 with no test reacting.
+>
+> **`Guarded by a test?` answers one question only: does a test fail if this pair is resolved
+> naively?** Checked against every section 2026-12-20, and **4 of the 8 cells disagreed with their
+> own archaeology** — a worse rate than the two properties audited before it (state, conflict), each
+> of which was wrong in one row. The cell had been absorbing three different questions:
+>
+> 1. *Does a test exist?* — cluster 8 said `no` while the section below ships
+>    `tests/test_decode_spacing_composition.py`, five tests, proven by reversion.
+> 2. *Does a test exist **on a branch**?* — the distinction cluster 8 actually turns on. The test is
+>    written and measured but **lives on no branch**, so a reviewer merging today is genuinely
+>    unguarded. `no` and "written, unmerged" are not the same state and the column could not tell
+>    them apart.
+> 3. *Does the test guard **this** hazard?* — cluster 7's `no` was wrong (a gating test exists) and
+>    yet its *conclusion* was right: the test gates cluster 4's fix, not the landing order, so
+>    nothing fails if #150 lands first. A right answer for the wrong reason survives until someone
+>    relies on the reason.
+>
+> **The rule: a cell that answers "is there a test" must say which test, where it lives, and what it
+> catches — or it is an opinion.** Cluster 2's `n/a` was the most dangerous cell in the table: `n/a`
+> reads as *no test is involved here*, and the pair in fact fails three named tests and reopens a
+> security hole. Three audits, three properties, and the summary was wrong about every one — **this
+> header, not the archaeology, is where this document rots.**
 >
 > **The two that need a human before anything lands:**
 > 1. **Cluster 4 (#134 × #135)** — the fix belongs to whichever lands second and exists on neither
@@ -1047,7 +1069,11 @@ on CI's argv minus `utils`: clean, 171 files already formatted.
 ### The regression test, and proof it is one
 
 `tests/test_decode_spacing_composition.py`, five tests, asserting both rows per the requirement
-above. Verified in both directions — a regression test that never failed proves nothing:
+above. **It exists in the measurement worktree and on no branch in the repository** (checked across
+every `origin/judith/*` ref, 2026-12-20) — so cluster 8 is guarded *by a test that is written and
+proven but not yet shipped*, and a reviewer merging #139 + #145 today gets no protection from it.
+Landing the fix means landing this file with it. Verified in both directions — a regression test
+that never failed proves nothing:
 
 ```
 with the fix:      5 passed
