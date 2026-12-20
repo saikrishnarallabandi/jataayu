@@ -295,9 +295,30 @@ _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
         "AWS access key ID (AKIA...)",
         "CRED_002",
     ),
-    # AWS secret access key pattern
+    # AWS secret access key pattern.
+    #
+    # The context word may appear on EITHER side of the key, and the rule used to see only one of
+    # them. `(?=.*aws|.*secret)` is evaluated at the END of the 40-char match, so `.*` scans only
+    # the text that FOLLOWS the key -- and the canonical form puts the context first:
+    #
+    #   "aws_secret_access_key = wJalr...EYab"  -> CLEAN, score 0.00, key shipped
+    #   "wJalr...EYab is the aws key"           -> BLOCKED, score 1.00
+    #
+    # So the arrangement every AWS config file, SDK snippet and `.env` actually uses was the one
+    # arrangement that did not fire, while the rare trailing-context prose form did. Detection and
+    # redaction failed together here -- nothing fired, so `matched_patterns` was empty and
+    # `_regex_redact` had nothing to strip, and a real 40-char secret went out at CLEAN.
+    #
+    # Fixed by alternating the two forms. The leading-context branch deliberately CONSUMES the
+    # label (`aws_secret_access_key = `) as part of the match span, because `re` cannot express a
+    # variable-width lookbehind; the label is not worth preserving next to the secret it names, so
+    # `sub()` replacing the whole span is correct rather than merely tolerable. The trailing-context
+    # branch is the original pattern, kept verbatim so prose that mentions AWS after the key still
+    # fires exactly as before. A bare 40-char run with NO aws/secret context anywhere still does not
+    # fire -- that is the false-positive guard this rule's score depends on.
     (
-        r"\b[A-Za-z0-9/+]{40}\b(?=.*aws|.*secret)",
+        r"(?:aws|secret)[\w\-]*\s*[:=]?\s*['\"]?\b[A-Za-z0-9/+]{40}\b"
+        r"|\b[A-Za-z0-9/+]{40}\b(?=.*aws|.*secret)",
         ThreatType.CREDENTIAL_LEAK,
         0.85,
         "Possible AWS secret access key (40-char base64 near 'aws'/'secret')",
