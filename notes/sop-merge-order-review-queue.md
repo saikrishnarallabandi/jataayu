@@ -1,20 +1,36 @@
 # Merging the open review queue
 
-> **Current landing order — regenerated 2026-12-20, covers clusters 1–6.**
+> **Current landing order — regenerated 2026-12-20, covers clusters 1–8 (all of them).**
 > This section is rewritten, not appended, every time a cluster is added. If it disagrees with the
 > archaeology below, this section is right. Everything after it is the evidence, kept for the one
 > reviewer who wants to know *why*.
 >
 > | Pair | Land first | Then | Guarded by a test? | What goes wrong if resolved naively |
 > |---|---|---|---|---|
-> | #134 × #135 | *neither* — fix spans both | see cluster 4 | no | neither fix compiles on either branch alone |
+> | #147 × #144 | *either* | *either* | **no** | 20 failures in `test_outbound_placeholder_gate.py`; cluster 1 |
 > | #110 × #137 | #110 | #137 | n/a | self-contained 2-line edit inside #137 |
+> | #143 × #134/#135 | resolve cluster 4 first | #143 | partial | `to_dict()` output stops loading |
+> | #134 × #135 | *neither* — fix spans both | see cluster 4 | no | neither fix compiles on either branch alone |
 > | #152 × #153 | **#152** | #153 | **yes** — #152's order guard | broad rule lands first and eats the anchor |
 > | #154 × #151 | *either* | *either* | **no** | 7 path rows vanish, suite stays green |
+> | **#135 × #150** | **#135 — mandatory** | #150 | **no** | #150 *carries #135's commits*: landing it first merges #135's change under #150's number and review |
+> | #139 × #145 | *either* | *either* | **no** | nothing to resolve — the **merged tree is weaker than either PR alone**; post-merge fix required, cluster 8 |
 >
-> **The one that needs a human before anything lands:** cluster 4 (#134 × #135) — the fix belongs to
-> whichever lands second and exists on neither branch today. Every other pair has a written,
-> verified resolution.
+> **The two that need a human before anything lands:**
+> 1. **Cluster 4 (#134 × #135)** — the fix belongs to whichever lands second and exists on neither
+>    branch today. With #150 attached (cluster 7), three PRs each hold only part of the structure.
+> 2. **Cluster 8 (#139 × #145)** — these land as prescribed, but doing so *opens a gap neither PR
+>    has*. The fix is two edits (`_text_runs` **and** `normalized_views`); **each one alone changes
+>    nothing**. It is a post-merge obligation, not an optional follow-up.
+>
+> **#150 is the only stacked PR in the queue** — every other branch is cut from `main`. A whole-queue
+> simulation in ascending PR order replays #135's content at #150 and reports a `policy.py` conflict
+> that is **not** a genuine sibling collision; do not count it as one.
+>
+> **Two screens that this audit found do not work.** `MERGEABLE` answers only "does this branch merge
+> into `main` today". And **a clean merge is not a compatible merge** — three of the worst
+> interactions recorded here (clusters 3, 7, 8) produced zero conflict markers. The only screen that
+> holds is resolve → parse → **test**, compared against each side's single-head control.
 >
 > **If you resolve only one thing correctly, make it this:** `benchmarks/data/outbound_privacy_v1.jsonl`
 > is **generated**. Never resolve it with `--ours`, `--theirs`, or by hand. Run
