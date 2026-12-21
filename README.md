@@ -405,9 +405,14 @@ Reproduce with `python benchmarks/run_normalization_ablation.py`
 #### Recorded runs
 
 Generated from `RESULTS.jsonl` by `python utils/leaderboard.py --write`; CI fails if this table
-and those rows disagree. A **STALE** row's numbers are withheld rather than shown with a caveat —
-its producing code has changed since it was measured, so the figure is not a current claim. The
-hand-written tables below this one predate the spine and are being migrated into it.
+and those rows disagree. The summary line below the table states what each row state means, and
+is generated with it.
+
+**No row in this table currently reads as a number.** Both rows that were instrumented to carry
+provenance have since gone stale, and the other 52 were backfilled from legacy result files that
+record no producer — so the table is presently a record of *what we cannot currently claim*. The
+hand-written tables further down have **not** been migrated into the spine; none of their metrics
+(counterfactual accuracy, over-defense, the dtype arms, the surface matrix) has a row here.
 
 <!-- LEADERBOARD:START -->
 
