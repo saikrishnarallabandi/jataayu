@@ -336,6 +336,17 @@ fails the build if a published number stops matching its file. Only the egress r
 re-run under `--repeat`, so only it carries per-run values; the other two are single-pass numbers
 and are labelled as such rather than presented as medians.
 
+**What that check does and does not prove.** It compares the table to the artifact, so a figure
+cannot drift from the file it cites. It cannot tell you *who produced the file*: only the egress
+runner records a `RESULTS.jsonl` row, so only the egress row carries a `git_sha` and timed steps
+(`d513f20`, re-run 2026-12-06). The effect-boundary and outbound-privacy rows are
+`provenance: "unattributed"` — their runners write the artifact but record no row — and both
+artifacts are unchanged since `e3abc9c` (2026-07-19). So for two of the three figures the build
+enforces internal consistency, not reproducibility: it will catch a mistyped number, and it will
+not catch an artifact that has gone stale against the code that produced it. Treat the egress row
+as the attributable one and the other two as last-measured-in-July until they are re-run through
+the instrumented path.
+
 | Guard | mean | p99 | repeat | corpus | reproduce |
 |---|---|---|---|---|---|
 | **Effect boundary** (`jataayu_authorize_action`) | **0.0227 ms** | 0.058 ms | 1 (single pass) | 300 actions | `python benchmarks/run_effect_boundary_bench.py --dataset benchmarks/data/effect_boundary_v1.jsonl --baselines none detector effect both --out benchmarks/results/effect_boundary_v1.json` |
