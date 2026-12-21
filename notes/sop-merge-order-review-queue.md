@@ -9,12 +9,12 @@
 > | Pair | State | Land first | Then | Guarded by a test? | What goes wrong if resolved naively |
 > |---|---|---|---|---|---|
 > | #147 × #144 | **RESOLVED** — `edfaf99` on #147 | *either* | *either* | **yes**, now | *was* 20 failures in `test_outbound_placeholder_gate.py`; re-measured on the merged pair **3487 passed, 1 skipped, 3 xfailed, 0 failed** (2026-12-20). Nothing to do; cluster 1 |
-> | #110 × #137 | open | #110 | #137 | **yes — loudly**: 3 tests in #110's `tests/test_composition.py` | **a security regression, not a 2-line edit.** #137's `continue` suppresses the cross-skill combo, reopening the endorsement-laundering path #110 closes. **Both** one-line resolutions are wrong — report, do not `continue` (cluster 2) |
-> | #143 × #134/#135 | open | resolve cluster 4 first | #143 | **no** — no round-trip assertion exists on either branch | `to_dict()` output stops loading (`ValueError` on `name`); cluster 3 |
+> | #110 × #137 | open | **neither — one combined change** | land `#137 + #110` together, with the real fix (revised order, step 3) | **yes — loudly**: 3 tests in #110's `tests/test_composition.py` | **a security regression, not a 2-line edit.** #137's `continue` suppresses the cross-skill combo, reopening the endorsement-laundering path #110 closes. **Both** one-line resolutions are wrong, and the conflict lands on **whichever is second** — so no order avoids it; report, do not `continue` (cluster 2) |
+> | #143 × #134/#135 | open | **neither — one combined change** | land `#134 + #135 + #143 + #146 + #150` as a single reviewed change (revised order, step 2), fixing the `name` round-trip inside it | **no** — no round-trip assertion exists on either branch | `to_dict()` output stops loading (`ValueError` on `name`); cluster 3 |
 > | #134 × #135 | open — **needs a human** | *neither* — fix spans both | see cluster 4 | no | neither fix compiles on either branch alone |
 > | #152 × #153 | open | **#152** | #153 | **yes** — #152's order guard | broad rule lands first and eats the anchor |
 > | #154 × #151 | open — **conflicts; run the generator** | *either* | *either*, then `python benchmarks/data/gen_outbound_privacy_v1.py` | **no** | all 7 `LOCAL_PATH` rows vanish (7 → 0), suite stays green **either way — 3199 passed, both resolutions** |
-> | **#135 × #150** | open — **mandatory order** | **#135 — mandatory** | #150 | **yes, but it does not guard the order**: #134's `test_memory_read_recall_detection.py` gates cluster 4's fix; nothing fails if #150 lands first | #150 *carries #135's commits*: landing it first merges #135's change under #150's number and review |
+> | **#135 × #150** | open — **mandatory order, inside one combined change** | **#135 — mandatory** | `#150` **within** the five-PR change of cluster 3's row, not as a bare pair after it (cluster 7 disposition) | **yes, but it does not guard the order**: #134's `test_memory_read_recall_detection.py` gates cluster 4's fix; nothing fails if #150 lands first | #150 *carries #135's commits*: landing it first merges #135's change under #150's number and review |
 > | #139 × #145 | open — **needs a human** | *either* | *either*, then apply cluster 8's two-edit fix | **yes, once the fix lands** — `tests/test_decode_spacing_composition.py`, written and falsification-proven (5 pass with the fix, 2 fail reverted); **it is on no branch yet** | nothing to resolve — the **merged tree is weaker than either PR alone**; post-merge fix required, cluster 8 |
 >
 > **The `State` column exists because a resolved cluster otherwise advertises its original failure
@@ -54,6 +54,34 @@
 > reads as *no test is involved here*, and the pair in fact fails three named tests and reopens a
 > security hole. Three audits, three properties, and the summary was wrong about every one — **this
 > header, not the archaeology, is where this document rots.**
+>
+> **`Land first` / `Then` were audited fourth, 2026-12-20, and 3 of the 7 open rows prescribed an
+> order their own section says is wrong — all three the same way.** The two columns are named for a
+> *sequence*, so every row is forced to name one, including the rows whose sections conclude there is
+> no sequence:
+>
+> | Pair | Row said | Section concludes |
+> |---|---|---|
+> | #110 × #137 (c2) | `#110` then `#137` | "**the suggested order above gets it wrong**" — the conflict is order-dependent and **lands on whichever is second**, so no order avoids it. Revised order step 3: *"#137 + #110 together, with a real fix, not a conflict resolution"* |
+> | #143 × #134/#135 (c3) | "resolve cluster 4 first", then `#143` | step 2 lands **#134 + #135 + #143 + #146 + #150 as one reviewed change**, with the `name` fix inside it — #143 is not a follow-on merge |
+> | #135 × #150 (c7) | a bare pair | disposition: *"#150 joins step 2 as part of the same single reviewed change"* — five PRs, one review |
+>
+> **Root cause: the schema can express "A before B" and cannot express "A and B are one change".**
+> Every previous audit found a cell holding the *wrong value*; this one found three cells holding a
+> value from the *wrong vocabulary*. A reviewer who follows a sequenced row does real damage — in
+> cluster 2 they resolve a conflict one-line (both resolutions reopen a security hole) instead of
+> writing the report-don't-`continue` fix; in clusters 3 and 7 they merge five PRs as four separate
+> reviews, which is exactly how cluster 4's fix ends up belonging to nobody. **Fixed by vocabulary:
+> `Land first` now admits `neither — one combined change`, and the `Then` cell names the combined
+> change and the step that defines it.** `*either*` means *order-free, merge separately*; `neither`
+> means *do not merge these separately at all*. They are not the same instruction and the table had
+> only one word for both.
+>
+> **Four audits, four properties, four defects, and the pattern is now unambiguous**: every one was a
+> column that could hold fewer states than its subject can be in (`State` had no resolution slot;
+> conflict-freedom was conflated with order-freedom; `Guarded by a test?` absorbed three questions;
+> `Land first` had no word for "unsequenceable"). **Audit this header's columns against the states
+> they must represent, not its cells against the evidence** — the cells are downstream of the schema.
 >
 > **The two that need a human before anything lands:**
 > 1. **Cluster 4 (#134 × #135)** — the fix belongs to whichever lands second and exists on neither
@@ -330,6 +358,14 @@ closes is reopened by #137. **Neither one-line resolution is right:** keeping HE
 suppresses the cross-skill combo; taking the incoming block (what the order above prescribes)
 drops #137's intra-skill reporting. The combo must be reported as self-contained **and** still
 evaluated for cross-skill contributors — report, do not `continue`.
+
+**There is therefore no landing order for this pair, and the summary table said there was** (audited
+2026-12-20). The conflict is order-dependent and lands on **whichever PR is second**, so both
+sequences hit it; and because both one-line resolutions are wrong, hitting it is the point — the
+reviewer must write the report-don't-`continue` fix, not resolve a conflict. The table now reads
+`neither — one combined change`, matching revised-order step 3. A sequenced row here is the most
+expensive cell in the document: it invites exactly the one-line resolution that reopens the
+endorsement-laundering path.
 
 ### Cluster 3 — #143 × #134/#135, 1 failure — `to_dict()` output no longer loads
 
