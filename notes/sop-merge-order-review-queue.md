@@ -287,6 +287,38 @@ Two notes from running it:
 - `gh pr view --json mergeable` answers a different question than this simulation. A queue of
   all-`MERGEABLE` PRs can still contain a pair that cannot both land without a hand merge.
 
+### What a `### Provenance` block must state
+
+Audited 2026-12-21: all eight provenance blocks in this document, against one question — **does the
+block identify a tree on which its section's numbers can be reproduced?** Three defects; the
+hypothesis that every block identifies a reproducible tree is **disconfirmed**.
+
+A block is only reproducible if it names all four. Blocks below that omit one are marked; the
+omission is not retro-fixed, because a head that was not recorded at the time cannot be recovered
+now — which is the point.
+
+1. **Base SHA** of the worktree (`fa629dd` for most sections here).
+2. **Every branch head merged in**, by SHA, not by branch name. A branch name is a moving target:
+   `#151` and `#154` have both advanced since cluster 6 was measured, so cluster 6's row counts can
+   no longer be reproduced from what it recorded. Blocks that name heads (the second pass, cluster 5,
+   cluster 7) are reproducible; blocks that name only branches (cluster 6 and its inline note,
+   clusters 8 and 8-resolved) are not.
+3. **The interpreter path**, not just the tool version — see the correction under cluster 7's block.
+   `pytest 8.4.2` alone is insufficient when the repo contains a second pytest that disagrees.
+4. **Read-only confirmation**: what was not pushed, not merged.
+
+**Why the version alone is not enough, structurally.** `pyproject.toml` pins ruff deliberately
+(`ruff>=0.16,<0.17`, with a comment explaining that a release can turn CI red with no commit behind
+it) but leaves **`pytest>=7`** floating, and CI installs `.[dev]` fresh on every run rather than from
+a lock. So CI's pytest is whatever resolved that morning. A number in this document is attributable
+only to the environment that produced it — never to "the pinned version", because for pytest there
+is none.
+
+**The generalized rule, same shape as the five header audits:** a provenance block is a summary cell
+too, and it was unconstrained prose. `main` has not moved in 13 days, so every base SHA here happened
+to stay valid and the omissions never bit; that is luck, not a property. The four fields above are
+the schema that makes a wrong block detectable.
+
 ---
 
 ## Re-measured 2026-12-19 — the queue was landed in full, and a green queue is not a green tree
@@ -511,8 +543,15 @@ suite on the landed tree is the only statement about behaviour.
 
 Detached worktree off `origin/main` (`fa629dd`), `jataayu.__file__` asserted to resolve inside it
 before any number above was trusted. Heads as of 2026-12-19 00:30 UTC (#109 at `cae5fec`).
-`pytest tests/ -q`; ruff 0.16.10 on CI's argv minus `utils`, which does not exist in the tree.
+`pytest tests/ -q`; ruff 0.16.10 on CI's argv minus `utils`.
 Read-only: no pushes to any PR branch, nothing merged.
+
+> **Corrected 2026-12-21 (provenance audit).** This block originally justified the dropped `utils`
+> with "which does not exist in the tree". It does: `git ls-tree origin/main utils` returns a tree
+> at `fa629dd`, the very SHA this block names, and it holds five tracked modules. The deviation
+> from CI's argv was real but its stated reason was false, and a false reason is worse than an
+> unexplained one — it closes the question. On CI's **full** argv at this tree, ruff 0.16.10 gives
+> `All checks passed!` and `184 files already formatted`, so no verdict above changes.
 
 ---
 
@@ -840,9 +879,14 @@ inside the worktree. Nothing pushed to #154 or #151, nothing merged, `main` unto
 
 ### Provenance
 
+**Not reproducible as recorded** — branch names, no head SHAs (see "What a `### Provenance` block
+must state"). Both branches have advanced since; the row counts below cannot be re-derived from what
+this block captured.
+
 Worktree off `origin/judith/a3-path-corpus-coverage-2026-12-19`, `git merge --no-commit` of
 `origin/judith/benign-technical-corpus-2026-12-19`. Row counts produced by parsing each branch's
-tracked jsonl with `git show <branch>:<path>`, not inferred from diff size. pytest 8.4.2. The
+tracked jsonl with `git show <branch>:<path>`, not inferred from diff size. pytest 8.4.2
+(conda env `judith_env`; not `.venv` — see cluster 7's correction). The
 regenerated `benchmarks/results/*.json` artifact was **not** committed. Worktree removed after;
 `main` untouched.
 
@@ -964,7 +1008,21 @@ Detached worktrees off `origin/main` (`fa629dd`) and off
 to resolve inside the worktree before any result above was trusted. Stacking established with
 `git merge-base --is-ancestor`; conflicts enumerated with `git diff --name-only --diff-filter=U`,
 never by grepping merge output. Heads as of 2026-12-20 ~07:50 UTC. Full queue = the 24 PRs open at
-that time. pytest 8.4.2 via the repo `.venv`. Read-only on every PR branch; `main` untouched.
+that time. pytest 8.4.2 (conda env `judith_env`). Read-only on every PR branch; `main` untouched.
+
+> **Corrected 2026-12-21 (provenance audit).** This block said "pytest 8.4.2 via the repo `.venv`",
+> which names a tree that cannot produce its numbers. `.venv/bin/pytest` **does** exist — and is
+> **pytest 9.1.1**, not 8.4.2. The 8.4.2 that produced every number in this document is the conda
+> env. The two are not interchangeable: on one identical checkout, `pytest tests/ -q` gives
+> **3336 passed, 26 skipped** under conda and **3334 passed, 27 skipped** under `.venv`.
+>
+> The cause is not the pytest version but a **package missing from `.venv`**:
+> `tests/test_bench_normalization_ablation.py` skips there with `could not import 'datasets'`, and
+> contributes exactly `2 passed` under conda (`datasets` 5.0.1 installed). 3334 + 2 = 3336,
+> 27 − 1 = 26 — the delta closes exactly, and that file is the *only* difference in the skip set.
+> **An interpreter path is part of a result's identity, not a footnote**: two interpreters in one
+> repo disagreed on the headline number of every section here, and the block named the one that
+> disagrees.
 
 ## Cluster 8 — #139 × #145 merge clean, pass their own tests, and open a gap neither PR has
 
@@ -1064,6 +1122,10 @@ What this cluster adds is a **post-merge obligation**, which no landing order ca
    neither PR can carry a test for a gap that only exists once both have landed.
 
 ### Provenance
+
+**Base SHA recorded, merged heads not** — the two branches are named, not pinned (see "What a
+`### Provenance` block must state"). Scores below are reproducible only if those branches have not
+moved.
 
 Detached worktree off `origin/main` (`fa629dd`) with `origin/judith/decode-printable-ratio-padding-2026-12-17`
 and `origin/judith/deshatter-embedded-span-2026-12-16` merged in that order, both clean (`git diff
