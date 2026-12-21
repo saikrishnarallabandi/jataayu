@@ -213,6 +213,14 @@ def deshatter(text: str) -> str:
     Tokenization here splits on any whitespace, matching `_SHATTER_RUN`. Splitting on `" "` alone
     made the two disagree: the heuristic flagged a tab-shattered payload while this function
     returned it verbatim, so the scanner saw only the shattered spelling and scored it CLEAN.
+
+    Known limitation: because a single newline is an intra-word separator here (that is what lets
+    a newline-shattered payload reconstruct), a benign block of single-character lines is welded
+    into one token -- "a\\nb\\nc" -> "abc". Only inputs that trip the 0.6 singles ratio are
+    affected, so ordinary multi-character lines are untouched. This is a fidelity defect in the
+    output, not a false positive: the welded text scores CLEAN, since nothing it reconstructs
+    into matches a rule. See `tests/test_deshatter_whitespace_separators.py`, which asserts the
+    score rather than the transform so the distinction cannot silently invert.
     """
     text = _strip_invisibles(text)
     toks_all = text.split()
