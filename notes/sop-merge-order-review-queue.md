@@ -10,11 +10,11 @@
 > |---|---|---|---|---|---|
 > | #147 × #144 | **RESOLVED** — `edfaf99` on #147 | *either* | *either* | **yes**, now | *was* 20 failures in `test_outbound_placeholder_gate.py`; re-measured on the merged pair **3487 passed, 1 skipped, 3 xfailed, 0 failed** (2026-12-20). Nothing to do; cluster 1 |
 > | #110 × #137 | open | **neither — one combined change** | land `#137 + #110` together, with the real fix (revised order, step 3) | **yes — loudly**: 3 tests in #110's `tests/test_composition.py` | **a security regression, not a 2-line edit.** #137's `continue` suppresses the cross-skill combo, reopening the endorsement-laundering path #110 closes. **Both** one-line resolutions are wrong, and the conflict lands on **whichever is second** — so no order avoids it; report, do not `continue` (cluster 2) |
-> | #143 × #134/#135 | open | **neither — one combined change** | land `#134 + #135 + #143 + #146 + #150` as a single reviewed change (revised order, step 2), fixing the `name` round-trip inside it | **no** — no round-trip assertion exists on either branch | `to_dict()` output stops loading (`ValueError` on `name`); cluster 3 |
-> | #134 × #135 | open — **needs a human** | *neither* — fix spans both | see cluster 4 | no | neither fix compiles on either branch alone |
-> | #152 × #153 | open | **#152** | #153 | **yes** — #152's order guard | broad rule lands first and eats the anchor |
+> | #143 × #134/#135 | open | **neither — one combined change** | land `#134 + #135 + #143 + #146 + #150` as a single reviewed change (revised order, step 2), fixing the `name` round-trip inside it | **no** — no round-trip assertion exists on either branch | **4 failures** in `tests/test_policy_copy_guarantee_exits.py`: `to_dict()` output stops loading — `ValueError: agents.a1: 'name': no guard reads this key` (cluster 3; re-measured 2026-12-19 second pass) |
+> | #134 × #135 | open — **fix written, unowned** | *neither* — fix spans both | apply cluster 4's two test edits **in the merge commit or in whichever PR lands second** | no | **2 failures**, `test_policy_unknown_keys.py::test_every_recognized_key_has_a_near_miss_case` + `test_memory_read_recall_detection.py::test_it_is_not_swept_into_extra` — and the frozenset line alone silences the `ValueError` while leaving `memory_read` non-functional. **The fix is written and measured 2 → 0** (cluster 4); what is missing is a branch it can compile on, not the fix |
+> | #152 × #153 | open | **#152** | #153 | **yes** — #152's order guard | **3 failures** on the naive resolution (#153's rule left in first position): `test_specific_rules_precede_the_broad_one`, `test_trigger_first_order_is_caught`, and the `diabetes` case of `test_condition_does_not_survive_sanitization` — the broad rule rewrites the text before the specific rule can match its anchor (cluster 5) |
 > | #154 × #151 | open — **conflicts; run the generator** | *either* | *either*, then `python benchmarks/data/gen_outbound_privacy_v1.py` | **no** | all 7 `LOCAL_PATH` rows vanish (7 → 0), suite stays green **either way — 3199 passed, both resolutions** |
-> | **#135 × #150** | open — **mandatory order, inside one combined change** | **#135 — mandatory** | `#150` **within** the five-PR change of cluster 3's row, not as a bare pair after it (cluster 7 disposition) | **yes, but it does not guard the order**: #134's `test_memory_read_recall_detection.py` gates cluster 4's fix; nothing fails if #150 lands first | #150 *carries #135's commits*: landing it first merges #135's change under #150's number and review |
+> | **#135 × #150** | open — **mandatory order, inside one combined change** | **#135 — mandatory** | `#150` **within** the five-PR change of cluster 3's row, not as a bare pair after it (cluster 7 disposition) | **yes, but it does not guard the order**: #134's `test_memory_read_recall_detection.py` gates cluster 4's fix; nothing fails if #150 lands first | **14 failed, 357 passed** across `test_policy_unknown_keys.py`, `test_memory_read_recall_detection.py`, `test_policy.py`. #150 merges **clean** over cluster 4's fix and the frozenset line **survives** — the tree is broken anyway, because the loader accepts `memory_read` with no dataclass field behind it; at the full queue the shipped `examples/jataayu-policy.example.yml` hard-`ValueError`s. Gate on `'memory_read' in {f.name for f in dataclasses.fields(AgentPolicy)}`, never on the example config loading. Separately: landing #150 first merges #135's change under #150's number and review (cluster 7) |
 > | #139 × #145 | open — **needs a human** | *either* | *either*, then apply cluster 8's two-edit fix | **yes, once the fix lands** — `tests/test_decode_spacing_composition.py`, written and falsification-proven (5 pass with the fix, 2 fail reverted); **it is on no branch yet** | nothing to resolve — the **merged tree is weaker than either PR alone**; post-merge fix required, cluster 8 |
 >
 > **The `State` column exists because a resolved cluster otherwise advertises its original failure
@@ -77,11 +77,38 @@
 > means *do not merge these separately at all*. They are not the same instruction and the table had
 > only one word for both.
 >
-> **Four audits, four properties, four defects, and the pattern is now unambiguous**: every one was a
-> column that could hold fewer states than its subject can be in (`State` had no resolution slot;
+> **`What goes wrong if resolved naively` was audited fifth, 2026-12-21 — the last unaudited column
+> and the only free-text one. 4 of the 7 open rows named a consequence their section did not
+> measure.** This column is the reviewer's whole reason to take a row seriously, so a cell that
+> understates it is read as permission to proceed:
+>
+> | Pair | Cell said | Section measured |
+> |---|---|---|
+> | #143 × #134/#135 (c3) | "`to_dict()` output stops loading" — no count | **4 failures** in `test_policy_copy_guarantee_exits.py` (second pass, 2026-12-19). The heading still says "1 failure"; the re-measurement says 4 and was never propagated |
+> | #134 × #135 (c4) | "neither fix compiles on either branch alone" | the cluster **is fixed** — the two test edits take it **2 → 0**, verified, with the resolution written out. The cell describes the *obstacle*; the section ends in a *solution* |
+> | #152 × #153 (c5) | "broad rule lands first and eats the anchor" — a mechanism, no measurement | **3 named failures** on the naive resolution, including #152's own order guard. The cell's own `Guarded by a test?` cell says "yes"; this one never says what the test catches |
+> | #135 × #150 (c7) | "#150 carries #135's commits" — a review-attribution hazard | **14 failed, 357 passed**, and a hard `ValueError` on the shipped example config at full queue. The merge is *clean* and the fix *survives*; the damage is functional, not procedural |
+>
+> **Root cause: free text has no schema, so there is nothing to keep it in step with a
+> re-measurement.** Every other column holds a value from a small vocabulary, and when the evidence
+> moved, the mismatch was at least *visible* as a wrong value. This column holds a sentence. c3's "1
+> failure" and c4's "neither fix compiles" were both **true when written** and were falsified by
+> later sections in this same document — the second pass for c3, the "fix belongs to NEITHER PR
+> alone" section for c4 — and nothing in a prose cell goes stale loudly. c5 and c7 fail differently:
+> both name a *real* consequence that is simply not the one measured (a mechanism instead of a test
+> count; a governance risk instead of a broken field). **The rule: this cell states the measured
+> failure — count, file, and mechanism — or it is a prediction.** Where a section was re-measured,
+> this cell is part of the re-measurement, not a summary of the original.
+>
+> **Five audits, five properties, five defects. The first four were schema defects — a column that
+> could hold fewer states than its subject can be in** (`State` had no resolution slot;
 > conflict-freedom was conflated with order-freedom; `Guarded by a test?` absorbed three questions;
-> `Land first` had no word for "unsequenceable"). **Audit this header's columns against the states
-> they must represent, not its cells against the evidence** — the cells are downstream of the schema.
+> `Land first` had no word for "unsequenceable"). **The fifth is the opposite failure: a column with
+> no schema at all, which cannot go stale visibly.** Both ends are now measured, and the lesson is
+> one lesson: **a summary cell must be constrained enough that being wrong is detectable.** Too few
+> states and the right answer is unsayable; no states and a falsified answer looks exactly like a
+> current one. **Audit this header's columns against the states they must represent — and audit the
+> free-text one against the sections that came after it.**
 >
 > **The two that need a human before anything lands:**
 > 1. **Cluster 4 (#134 × #135)** — the fix belongs to whichever lands second and exists on neither
@@ -367,7 +394,13 @@ reviewer must write the report-don't-`continue` fix, not resolve a conflict. The
 expensive cell in the document: it invites exactly the one-line resolution that reopens the
 endorsement-laundering path.
 
-### Cluster 3 — #143 × #134/#135, 1 failure — `to_dict()` output no longer loads
+### Cluster 3 — #143 × #134/#135, 4 failures — `to_dict()` output no longer loads
+
+> **Count corrected 2026-12-21.** This heading read "1 failure" — the first pass's number, taken
+> before the second pass landed the queue again and recorded **4** in
+> `tests/test_policy_copy_guarantee_exits.py` ("Re-measured 2026-12-19 (second pass)", and again in
+> "Cluster 2 and 3 reproduce exactly as recorded"). One `ValueError` *mechanism* is not one *failing
+> test*; the mechanism below is unchanged and correct.
 
 #143 makes `to_dict()` export copies, including `"name"`. #135 refuses any key outside
 `_RECOGNIZED_AGENT_KEYS`, which has no `name`. So a policy exported by `to_dict()` **cannot be
