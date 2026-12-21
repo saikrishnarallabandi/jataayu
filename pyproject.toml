@@ -68,11 +68,16 @@ include = ["jataayu*"]
 line-length = 100
 target-version = "py310"
 
-# Pin the rule set explicitly. CI installs `ruff>=0.2.0`, so it picks up whatever ruff is
-# newest at job time; 0.16.0 broadened the implicit default beyond E4/E7/E9/F and turned
+# Pin the rule set explicitly. Written when CI installed `ruff>=0.2.0` and picked up whatever
+# ruff was newest at job time; 0.16.0 broadened the implicit default beyond E4/E7/E9/F and turned
 # main red with 487 errors across 12 rule families nobody opted into. These four codes are
 # exactly what the implicit default resolved to before, so this changes no verdict on any
 # current file — it just stops a ruff release from redefining the standard for us.
+#
+# The version is pinned too, now: CI installs `.[dev]`, which resolves `ruff>=0.16,<0.17` (see the
+# `dev` extra above). Both pins are load-bearing and neither subsumes the other — selecting the
+# rules bounds the LINTER, and only the version bound covers `ruff format`, which has no
+# rule-selection knob. Do not drop either on the grounds that the other is present.
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F"]
 
