@@ -357,16 +357,22 @@ def _classify_steering_status(stamp) -> str:
     if verdict not in VERDICT_ORDER:
         return "unstamped"
     surface = stamp.get("jataayu_surface")
-    if surface in INGEST_SURFACES:
-        if _is_quarantined(verdict, surface):
-            return "quarantined"
-        profile = SURFACE_PROFILES[surface]
-        if (
-            verdict == "MEDIUM"
-            and profile.get("medium_action") == "sanitize_and_pass"
-            and not stamp.get("jataayu_sanitized")
-        ):
-            return "unsanitized"
+    if surface not in INGEST_SURFACES:
+        # `_require_ingest_surface` refuses to stamp an unregistered surface, so
+        # this stamp was not produced by this library's screening path and its
+        # `jataayu_quarantined` flag has no calibrated policy behind it. Falling
+        # through to that flag would let a stamp assert its own eligibility —
+        # the exact trust the recompute below exists to withhold.
+        return "unknown_surface"
+    if _is_quarantined(verdict, surface):
+        return "quarantined"
+    profile = SURFACE_PROFILES[surface]
+    if (
+        verdict == "MEDIUM"
+        and profile.get("medium_action") == "sanitize_and_pass"
+        and not stamp.get("jataayu_sanitized")
+    ):
+        return "unsanitized"
     if stamp.get("jataayu_quarantined") is False:
         return "eligible"
     return "quarantined"
@@ -380,6 +386,11 @@ def jataayu_is_steering_eligible(stamp) -> bool:
     threshold, so a stamp written under an older policy is judged by the
     threshold its surface carries now. A MEDIUM item on a sanitize-and-pass
     surface is eligible only after its sanitize pass.
+
+    A stamp whose surface is not in `INGEST_SURFACES` is never eligible. Such a
+    stamp cannot have come from this library — `_require_ingest_surface` refuses
+    to produce one — so there is no calibrated threshold to recompute against
+    and its own `jataayu_quarantined` flag is not evidence of anything.
     """
     return _classify_steering_status(stamp) == "eligible"
 
@@ -542,7 +553,8 @@ def jataayu_filter_steering_items(
 
     Returns only items whose stamp passes `jataayu_is_steering_eligible`.
     Emits one metadata-only `steering_consumption` receipt recording total,
-    eligible, and exclusion reasons (quarantined, unstamped, error, unsanitized).
+    eligible, and exclusion reasons (quarantined, unstamped, error, unsanitized,
+    unknown_surface).
     """
     _require_ingest_surface(surface)
     eligible_items = []
@@ -553,6 +565,7 @@ def jataayu_filter_steering_items(
         "excluded_unstamped": 0,
         "excluded_error": 0,
         "excluded_unsanitized": 0,
+        "excluded_unknown_surface": 0,
         "consumed_ineligible": 0,
     }
     for item in items:
@@ -599,6 +612,7 @@ def jataayu_audit_steering_inputs(
         "consumed_unstamped": 0,
         "consumed_error": 0,
         "consumed_unsanitized": 0,
+        "consumed_unknown_surface": 0,
         "consumed_ineligible": 0,
     }
     for item in consumed_items:
