@@ -734,3 +734,73 @@ class TestADirectoryStepDoesNotReadPastTheRepo:
         row = R.build_row(topic="t", recipe="r", task="k", metrics={"x": 1}, steps=["steps"])
         row["steps_hash"] = R.steps_hash(row["steps"], repo)
         assert R.status(row, repo) == ("ok", "")
+
+
+class TestEveryCitedArtifactIsWrittenThroughTheGuard:
+    """`write_artifact` only protects a runner that calls it, and nothing checked that they do.
+
+    WHY THIS EXISTS. `warn_if_published_artifact_changed` was added because `cbbaf7b` re-ran the
+    sink-overhead benchmark, rewrote a README-cited artifact with slower numbers, and exited 0 --
+    the drift survived until a later audit read artifact and prose side by side. `write_artifact`
+    wraps that check so "every runner gets the check by construction instead of by remembering to
+    ask" (its own docstring).
+
+    By construction is the claim, and it was untested. The check is per-call, so a runner that
+    writes its artifact with a bare `Path(...).write_text(...)` silently has no guard at all --
+    the exact pre-`cbbaf7b` behaviour the wrapper exists to retire. 14 of the 20 benchmark runners
+    write that way today. That is currently harmless ONLY because none of their default artifacts
+    is one the README cites; the protection rests on a coincidence nobody is watching, and the
+    moment a README gains a figure from one of those files the regression is silent and total.
+
+    So this pins the property that actually matters -- a cited artifact is written through the
+    guard -- rather than the incidental one (how many runners use it). It fails when a README
+    starts citing an artifact written by a bare writer, which is the only moment the omission
+    becomes real and the only moment anyone can still act on it cheaply.
+    """
+
+    # Resolved through the module under test so the test tracks the real repo, not a copy of its
+    # layout: a guard asserted against a fixture would pass while the repo it describes regressed.
+    BENCH = Path(R.__file__).resolve().parent.parent / "benchmarks"
+
+    def _writers_of(self, artifact_name):
+        """Runner files that mention `artifact_name`, i.e. plausibly write it."""
+        return [
+            p
+            for p in sorted(self.BENCH.glob("*.py"))
+            if artifact_name in p.read_text(encoding="utf-8")
+        ]
+
+    @staticmethod
+    def _guarded(source):
+        """True when the file routes a write through the spine's guard.
+
+        Matched on the ATTRIBUTE, not on a `results.` prefix: runners import the spine under
+        several names (`from utils import results`, `results as results_spine`), and keying on one
+        spelling silently scores an aliased caller as unguarded -- a false finding that wastes the
+        reader's trust before it wastes their time.
+        """
+        return ".write_artifact(" in source
+
+    def test_the_readme_cites_at_least_one_artifact(self):
+        """Guard the guard: an empty cited set would make every assertion below vacuous."""
+        assert R.readme_cited_artifacts(), (
+            "no cited artifacts resolved -- the citation patterns or the README moved, and this "
+            "whole class is now passing without checking anything"
+        )
+
+    def test_every_readme_cited_benchmark_artifact_is_written_through_write_artifact(self):
+        """A file the README publishes figures from must not be written by a bare `write_text`."""
+        unguarded = {}
+        for rel in sorted(R.readme_cited_artifacts()):
+            if not rel.startswith("benchmarks/"):
+                continue  # trained/eval artifacts are not produced by a benchmark runner
+            name = rel.rsplit("/", 1)[-1]
+            writers = self._writers_of(name)
+            bare = [p.name for p in writers if not self._guarded(p.read_text(encoding="utf-8"))]
+            if writers and bare:
+                unguarded[rel] = bare
+        assert not unguarded, (
+            "README-cited artifacts written without the published-artifact guard: "
+            f"{unguarded}. Re-running one of these replaces a number the README quotes and says "
+            "nothing -- route the write through `results.write_artifact`."
+        )
