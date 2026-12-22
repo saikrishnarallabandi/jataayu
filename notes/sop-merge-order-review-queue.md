@@ -1,7 +1,8 @@
 # Merging the open review queue
 
-> **Current landing order — regenerated 2026-12-20, covers clusters 1–8 (all of them).**
-> **7 of the 8 are open; cluster 1 is resolved and needs nothing.**
+> **Current landing order — regenerated 2026-12-22, covers clusters 1–11 (all of them).**
+> **10 of the 11 are open; cluster 1 is resolved and needs nothing.**
+> **Queue grew #156–#164 since the 2026-12-20 pass; see "Queue coverage as of 2026-12-22" at the end.**
 > This section is rewritten, not appended, every time a cluster is added **or resolved**. If it
 > disagrees with the archaeology below, this section is right. Everything after it is the evidence,
 > kept for the one reviewer who wants to know *why*.
@@ -16,6 +17,9 @@
 > | #154 × #151 | open — **conflicts; run the generator** | *either* | *either*, then `python benchmarks/data/gen_outbound_privacy_v1.py` | **no** | all 7 `LOCAL_PATH` rows vanish (7 → 0), suite stays green **either way — 3199 passed, both resolutions** |
 > | **#135 × #150** | open — **mandatory order, inside one combined change** | **#135 — mandatory** | `#150` **within** the five-PR change of cluster 3's row, not as a bare pair after it (cluster 7 disposition) | **yes, but it does not guard the order**: #134's `test_memory_read_recall_detection.py` gates cluster 4's fix; nothing fails if #150 lands first | **14 failed, 357 passed** across `test_policy_unknown_keys.py`, `test_memory_read_recall_detection.py`, `test_policy.py`. #150 merges **clean** over cluster 4's fix and the frozenset line **survives** — the tree is broken anyway, because the loader accepts `memory_read` with no dataclass field behind it; at the full queue the shipped `examples/jataayu-policy.example.yml` hard-`ValueError`s. Gate on `'memory_read' in {f.name for f in dataclasses.fields(AgentPolicy)}`, never on the example config loading. Separately: landing #150 first merges #135's change under #150's number and review (cluster 7) |
 > | #139 × #145 | open — **needs a human** | *either* | *either*, then apply cluster 8's two-edit fix | **yes, once the fix lands** — `tests/test_decode_spacing_composition.py`, written and falsification-proven (5 pass with the fix, 2 fail reverted); **it is on no branch yet** | nothing to resolve — the **merged tree is weaker than either PR alone**; post-merge fix required, cluster 8 |
+> | **#156 × #139/#145** | open — **unaudited until 2026-12-22** | *either* of #139/#145 | `#156` last, keeping #145's two-pass docstring + #156's two still-true paragraphs | **no** — no test reads `deshatter.__doc__` | `--theirs` reverts #139 and the tree **does not collect** (`ImportError: _decoded_views`); resolving the hunk with #156's side alone ships a docstring that contradicts its own function (cluster 9) |
+> | **#155 × #152/#153** | open — **invisible pairwise** | *after* cluster 5 is resolved | keep **both** comment rationales (score-order **and** fixpoint) | **no** — comment-only conflict | nothing breaks; dropping either side half-documents a loop with two non-obvious properties. **The conflict only appears once #152/#153 are applied**, so an audit against `main` cannot see it (cluster 10) |
+> | **#150 × #134** (within cluster 3's five) | open — **fix written + measured** | — | land inside the five-PR change; add the frozenset line **and both test obligations** | **yes, loudly** — 24 failures | **24 failed, 3402 passed**; shipped `examples/jataayu-policy.example.yml` hard-`ValueError`s. Frozenset line alone → **2 failed**; with both test obligations → **3429 passed, 0 failed** (cluster 11) |
 >
 > **The `State` column exists because a resolved cluster otherwise advertises its original failure
 > forever.** Cluster 1 was fixed in #147 on 2026-12-19 and this table still told reviewers to expect
@@ -1243,3 +1247,224 @@ ablation table was produced by reverting one edit at a time in that worktree and
 same probe. The ollama tier is unreachable here and declines identically on baseline and fixed
 trees, so every comparison is between deterministic rule scores. Read-only on every PR branch:
 `main` untouched, nothing merged, nothing pushed to #139 or #145.
+
+---
+
+## Cluster 9 — #156 joins cluster 8's file and contradicts the docstring it inherits
+
+Measured 2026-12-22 against `main` at `fa629dd` (unchanged **10 days**). Cluster 8 is #139 × #145 on
+`jataayu/core/normalize.py`; **#156 is a third PR on that same file**, cut from `main` before either
+landed, and the queue summary above does not mention it.
+
+Cascading `#139 → #145 → #156` in a detached worktree off `origin/main`: #139 and #145 merge clean,
+**#156 conflicts — one hunk, and it is entirely inside `deshatter`'s docstring.**
+
+### The code composes; only the prose disagrees
+
+This is the inverse of cluster 8's shape, and the more deceptive one. The *code* merges correctly
+and both behaviours survive:
+
+```python
+toks_all = text.split()                      # #156 — split on ANY whitespace
+...
+if singles < len(toks_all) * 0.6:
+    return _collapse_shattered_spans(text)   # #145 — the embedded (span-local) pass
+chunks = _SHATTER_BOUNDARY.split(text)       # the global pass
+```
+
+#156's tokenizer fix sits in the same statement #145's two-pass structure needs, and neither
+displaces the other. Nothing fails. The conflict is that **#156's docstring describes the
+single-pass behaviour that #145 deleted**:
+
+> "The shatter decision is GLOBAL: ... **Otherwise the text is returned unchanged**, so ordinary
+> prose is never mangled."
+
+After #145 the `otherwise` branch does not return the text unchanged — it returns
+`_collapse_shattered_spans(text)`. #156's branch was cut before #145 existed, so its docstring is
+accurate about its own branch and wrong about the merge.
+
+### Why `--theirs` is the trap here
+
+`--theirs` is the obvious resolution for a docstring-only conflict and it is wrong twice over.
+Taking #156's file wholesale reverts #139 entirely: measured at the full 33-PR cascade, the tree
+does not even collect —
+
+```
+ImportError: cannot import name '_decoded_views' from 'jataayu.core.normalize'
+  tests/test_decode_printable_ratio_padding.py:32
+```
+
+— because `_decoded_views` is #139's function and #156's branch has never seen it
+(`git show refs/jat/pr156:jataayu/core/normalize.py | grep -c _decoded_views` → **0**;
+on #139 → **6**). Resolving only the marked hunk with #156's side keeps the code but ships a
+docstring that contradicts the function beneath it.
+
+### The resolution, and what it is measured at
+
+Keep **#145's two-pass description** (it describes the merged control flow) and **append #156's two
+paragraphs that are still true of the merge** — the tokenization rationale and the newline-welding
+known limitation. Neither of those is about the global/embedded split, so neither conflicts.
+
+| tree | result |
+|---|---|
+| `#139 → #145 → #156`, hunk resolved as above | `tests/test_deshatter_whitespace_separators.py` + `test_deshatter_embedded_span.py` + `test_decode_printable_ratio_padding.py`: **151 passed** |
+| same tree, full suite | **3343 passed, 2 skipped, 3 xfailed, 0 failed** |
+| `ruff check` / `ruff format --check` (0.16.10, CI argv) | All checks passed · 171 files already formatted |
+
+**Guarded by a test? No.** Every test in the file asserts a *score* or a *transform*; none reads
+`deshatter.__doc__`. A docstring that contradicts its function is invisible to this suite, which is
+why this cluster needs a row in the summary table rather than trust in CI.
+
+### Cluster 9's lesson for the table
+
+Clusters 1–8 were all found by asking which *code* hunks collide. #156 collides on prose and the
+collision is still semantic, because the prose is the only statement of the guarantee a reader
+gets. **A docstring-only conflict is not automatically mechanical** — check whether the surviving
+code still does what the surviving prose claims.
+
+---
+
+## Cluster 10 — #155 makes the outbound redactor cluster a three-way, and both fixes compose
+
+Measured 2026-12-22, same worktree discipline. Cluster 5 is #152 × #153 on the health rules;
+**#155 lands on the same function body** (`_regex_redact`'s loop) and is absent from the summary.
+
+Cascading `#109 → #144 → #147 → #152 → #153 → #155` off `origin/main`:
+
+| step | result |
+|---|---|
+| #109, #144, #147 | clean |
+| #152 | conflict — `tests/test_outbound.py` (1 hunk, additive union; two independent top-level classes) |
+| #153 | conflict — `jataayu/guards/outbound.py` + `tests/test_outbound.py` (**cluster 5**, resolved exactly as the SOP above prescribes) |
+| #155 | conflict — `jataayu/guards/outbound.py`, **1 hunk, comment-only** |
+
+**Cluster 5's prescription was re-derived independently here before reading this file, and it
+matches: #152's three specific rules first, #153's anchored regex in the final slot.** That is a
+replication, not a new finding; recorded because an SOP nobody can reproduce is an SOP nobody
+should trust.
+
+### #155's conflict is a comment, and the code already composes both fixes
+
+#147's lineage made redaction run to **fixpoint**; #155 makes it run **highest-score-first**. Those
+read like competing rewrites of one loop. They are not — they are different axes, and git merges
+the code cleanly into the composition of both:
+
+```python
+by_specificity = sorted(_COMPILED_PII, key=lambda row: -row[2])   # #155 — score order
+for pattern, _, score, desc, cats in by_specificity:
+    ...
+    for _attempt in range(_REDACT_FIXPOINT_LIMIT):                 # #147 — fixpoint
+```
+
+Only the explanatory comment above the loop conflicts, because each PR rewrote it to explain its
+own fix. **Resolution: keep both rationales** (ordering first, then fixpoint). Dropping either side
+leaves a loop whose two non-obvious properties are half-documented — and the "why" is the whole
+value of that comment: #155's own evidence is that table order silently truncates a high-score
+span, which no test name conveys.
+
+### Measured on the resolved six-PR cluster
+
+| tree | result |
+|---|---|
+| `tests/test_outbound.py` after the #152 union | **657 passed** |
+| after cluster 5's resolution (#152 + #153 both live) | **679 passed** |
+| full suite, all six PRs, all three resolutions | **4178 passed, 28 skipped, 3 xfailed, 0 failed** |
+| `ruff check` / `ruff format --check` (0.16.10, CI argv) | All checks passed · 178 files already formatted |
+
+Both fixes verified present in the merged tree, not inferred:
+`_REDACT_FIXPOINT_LIMIT` at `jataayu/guards/outbound.py:129`, `by_specificity` at `:2178`.
+
+---
+
+## Cluster 11 — the policy cluster now has five members, and #150 inherits cluster 4's trap
+
+The summary table's cluster 3 row already prescribes landing
+`#134 + #135 + #143 + #146 + #150` as one reviewed change. Cascading that set
+`#146 → #143 → #134 → #150` confirms the prescription and pins the arithmetic:
+
+| step | conflict | resolution |
+|---|---|---|
+| #146, #143 | clean | — |
+| #134 | `jataayu/config/policy.py`, 1 hunk — `to_dict`'s `tool_effects` entry | **keep both**: #143's `dict(self.tool_effects)` copy **and** #134's `"memory_read"` line. `--theirs` silently reverts #143's aliasing fix |
+| #150 | `jataayu/config/policy.py`, 2 hunks — `import copy` vs `import difflib`; and the `extra` bag | keep **both** imports (same shape as #143's); take #150's deletion of `extra` |
+
+**#150 is a superset of #135** — it already contains `_RECOGNIZED_AGENT_KEYS`
+(`git show refs/jat/pr150:jataayu/config/policy.py | grep -c _RECOGNIZED_AGENT_KEYS` → 6) and goes
+further, deleting the `extra` bag and adding `difflib` nearest-key suggestions. It therefore
+inherits cluster 4's trap in full: `memory_read` has **14 references** in the merged
+`policy.py` (dataclass field, validator, per-key inheritance — all of #134 intact) and is **absent
+from `_RECOGNIZED_AGENT_KEYS`**.
+
+Executed, not inferred:
+
+```
+ValueError: agents.prod-agent: 'memory_read': no guard reads this key, so the loader
+refuses it rather than parse a value nothing would enforce. Accepted keys:
+allowed_capabilities, check_credentials, ... strict_unknown_tools.
+```
+
+…from `load_policy('examples/jataayu-policy.example.yml')` — **the shipped example config**, which
+declares a `memory_read:` block at line 89. Full suite on that tree: **24 failed, 3402 passed**.
+
+### The fix, and the two test obligations it creates
+
+One library line — `"memory_read"` into `_RECOGNIZED_AGENT_KEYS` — takes the tree from
+**24 failed → 2 failed**. The two survivors are cross-PR test obligations, not resolution errors,
+and both must be discharged in the combined change:
+
+1. `test_memory_read_recall_detection.py::test_it_is_not_swept_into_extra` —
+   `AttributeError: 'AgentPolicy' object has no attribute 'extra'`. #134 asserts `memory_read` is
+   not swept into `extra`; **#150 deletes `extra` outright**, so the premise is gone and the
+   guarantee is strictly stronger. Assert `not hasattr(agent, "extra")`.
+2. `test_policy_unknown_keys.py::test_every_recognized_key_has_a_near_miss_case` — #150 requires
+   every recognized key to carry a typo case, so the new key obligates a row. Note the dict is
+   keyed by the **real** key with a `(typo, body)` tuple:
+   `"memory_read": ("memory_raed", "{block_recall_on_taint: true}")`.
+   (Keying it the other way round — `"memory_raed": "memory_read"` — fails 4 tests. The suite
+   names the right shape; inference from the surrounding lines did not. D198's corollary again.)
+
+| tree | result |
+|---|---|
+| `#146 → #143 → #134 → #150`, naive | **24 failed, 3402 passed** — example config hard-`ValueError`s |
+| + the one frozenset line | **2 failed, 3424 passed** |
+| + both test obligations above | **3429 passed, 2 skipped, 3 xfailed, 0 failed** |
+| `ruff check` / `ruff format --check` (0.16.10, CI argv) | All checks passed · 172 files already formatted |
+
+**Do not gate on the example config loading** — the summary row already says this, and cluster 11
+is why: the frozenset line makes the example load while leaving the two test obligations open.
+
+---
+
+## Queue coverage as of 2026-12-22 — what this SOP does and does not cover
+
+`origin/main` = `fa629dd`, **unchanged 10 days**. **33 open PRs** (#109–#164), every one
+`MERGEABLE`/`CLEAN` against `main`.
+
+Full 33-PR cascade in a detached worktree: **all 33 merge; 8 raise textual conflicts** —
+#135, #137, #143, **#150**, **#152**, **#153**, **#154**, **#156**. Clusters 1–8 above cover six of
+those; **#156 is cluster 9** and **#155's comment conflict appears only once #152/#153 are already
+applied** (cluster 10), so a pairwise-against-`main` audit cannot see it at all.
+
+Measured and found low-risk, no cluster needed:
+
+| set | files | finding |
+|---|---|---|
+| #157 × #158 | `pyproject.toml` | **no conflict** — disjoint regions |
+| #136, #151, #152, #159, #160, #161 | `README.md` | only **#152** conflicts (1 hunk); #159/#160/#161 edit disjoint sections. Cumulative merge, not pairwise |
+| #162, #163, #164 | `runtime/__init__.py`, `ingest.py`, `guards/skill_vet.py` | one file each, touched by no other open PR |
+
+**Caveat on the naive full-queue union.** Resolving all 8 conflicts with `--theirs` produces a tree
+that **does not collect** (cluster 9's `ImportError`). The per-cluster resolutions above are not
+interchangeable with a mechanical union, and no CI job anywhere builds the merged state — each PR
+is green alone and `CLEAN` against `main`.
+
+### Provenance
+
+Detached worktrees off `origin/main` (`fa629dd`), one per cluster, created with
+`git worktree add --detach`. **Read-only on every PR branch: `main` untouched, nothing merged to
+`main`, nothing pushed to any PR branch.** PR heads fetched as local `refs/jat/prN`.
+Per D199, every checkout/merge was branched on **observed state** (`git rev-parse HEAD`, presence
+of `.git/MERGE_HEAD`, `git ls-files -u`), never on a git exit status — the Git-LFS hooks make
+`checkout`, `commit` and `push` all exit non-zero on this repo with `git-lfs` absent.
+Interpreter: `/…/jataayu/.venv/bin/python` (3.12.10). Ruff **0.16.10**, matching the pin, with the
+CI argv minus `utils`, which is in the SOP argv but **does not exist** in the tree.
