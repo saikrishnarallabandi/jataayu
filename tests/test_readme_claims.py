@@ -304,6 +304,7 @@ def _latency_rows() -> list[dict]:
                 "p99": float(m.group("p99")),
                 "out": out.group(1) if out else None,
                 "repeat": int(repeat.group(1)) if repeat else None,
+                "cmd": cmd,
             }
         )
     return rows
@@ -366,6 +367,53 @@ def test_latency_artifacts_carry_the_repeat_count_the_commands_claim():
             f"{row['out']} carries no latency_ms.per_run, but README.md promises 'the saved "
             f"JSON carries the per-run values alongside the median so you can see the spread "
             f"yourself' for `{row['guard']}`."
+        )
+
+
+#: Artifacts known to predate their runner that cannot be regenerated in a sandbox without the
+#: network. `outbound_privacy_v1.json` publishes a 480-message downloaded corpus; without the
+#: `datasets` package the runner silently falls back to the 92-message curated set, so re-running
+#: it here would replace a stale figure with a wrong one. The exemption is deliberately inverted
+#: -- it asserts the key is still *missing* -- so it expires by failing the moment the row is
+#: re-run on a machine that can reach the public set, rather than lingering as a permanent pass.
+_UNREPRODUCIBLE_HERE = {"benchmarks/results/outbound_privacy_v1.json"}
+
+
+def test_single_pass_latency_artifacts_were_written_by_the_command_that_cites_them():
+    """The complement of the check above, which `continue`s on every row lacking `--repeat`.
+
+    Those skipped rows are the two single-pass ones, so nothing held them: a figure there could
+    be produced by any ancestor of the runner and still pass. But every one of these runners
+    writes `"repeat": args.repeat` *unconditionally* -- `--repeat` defaults to 1 rather than
+    being omitted -- so the key is present in any artifact the current runner produces. Its
+    absence is therefore not a stylistic difference; it is proof the file predates the runner
+    the README tells the reader to run, and so cannot be that command's output.
+
+    This is a provenance check, not a timing one, and it is deliberately machine-independent:
+    re-timing on other hardware cannot settle whether a published figure is reproducible, but
+    a missing key the producer always writes settles it on any machine.
+    """
+    for row in _latency_rows():
+        if row["repeat"] is not None:
+            continue  # covered by the --repeat check above
+        runner = re.search(r"(benchmarks/run_\w+\.py)", row["cmd"])
+        assert runner, f"README.md's `{row['guard']}` row names no benchmarks/run_*.py runner."
+        source = (REPO / runner.group(1)).read_text(encoding="utf-8")
+        if '"repeat": args.repeat' not in source:
+            continue  # this runner genuinely never records the count
+        artifact = json.loads((REPO / row["out"]).read_text(encoding="utf-8"))
+        if row["out"] in _UNREPRODUCIBLE_HERE:
+            assert "repeat" not in artifact, (
+                f"{row['out']} now carries a `repeat` key, so it was finally re-run. Remove it "
+                f"from _UNREPRODUCIBLE_HERE so this row is held to the same standard as the rest."
+            )
+            continue
+        assert "repeat" in artifact, (
+            f"{runner.group(1)} always writes a `repeat` key, but {row['out']} has none -- so "
+            f"that artifact was written by an older runner, not by the command README.md "
+            f"publishes beside `{row['guard']}`'s {row['mean']} ms.\n"
+            f"  Re-run the cited command and commit its artifact. If the fresh number differs, "
+            f"the published figure moves to match it, including to a worse one."
         )
 
 

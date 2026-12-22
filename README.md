@@ -336,9 +336,21 @@ fails the build if a published number stops matching its file. Only the egress r
 re-run under `--repeat`, so only it carries per-run values; the other two are single-pass numbers
 and are labelled as such rather than presented as medians.
 
+**Rows are not all measured on the same machine, so do not compare them against each other.** The
+effect-boundary row was re-run on 2026-12-22 because its artifact predated the runner the command
+names and so was not that command's output; it was re-measured on a different host (Python 3.12),
+which is why its mean rose from 0.0227 ms and its p99 from 0.058 ms. That movement is a change of
+hardware and of artifact provenance, **not** a performance regression — timed against the same
+corpus on one host, the library at the commit that published 0.0227 ms is within ~1.3x of today's.
+The outbound row still carries no `repeat` key for the same reason, but regenerating it needs the
+`datasets` package to reach its 480-message public corpus; without it the runner silently falls
+back to a 92-message curated set, so it is left stale-but-labelled rather than replaced with a
+figure describing a different corpus. `tests/test_readme_claims.py` pins that exemption so it
+fails the moment the row is re-run properly.
+
 | Guard | mean | p99 | repeat | corpus | reproduce |
 |---|---|---|---|---|---|
-| **Effect boundary** (`jataayu_authorize_action`) | **0.0227 ms** | 0.058 ms | 1 (single pass) | 300 actions | `python benchmarks/run_effect_boundary_bench.py --dataset benchmarks/data/effect_boundary_v1.jsonl --baselines none detector effect both --out benchmarks/results/effect_boundary_v1.json` |
+| **Effect boundary** (`jataayu_authorize_action`) | **0.0371 ms** | 0.2402 ms | 1 (single pass) | 300 actions | `python benchmarks/run_effect_boundary_bench.py --dataset benchmarks/data/effect_boundary_v1.jsonl --baselines none detector effect both --out benchmarks/results/effect_boundary_v1.json` |
 | **Egress channel** (`jataayu_check_egress`) | **0.0938 ms** | 0.1911 ms | 5 (median of) | 35 messages | `python benchmarks/run_egress_bench.py --data benchmarks/data/egress_v1.jsonl --surface github-comment --repeat 5 --out benchmarks/results/egress_v1.json` |
 | **Outbound privacy** (`jataayu_check_outbound`) | **5.1892 ms** | **16.7639 ms** | 1 (single pass) | 480 messages, downloaded | `python benchmarks/run_outbound_privacy_bench.py --out benchmarks/results/outbound_privacy_v1.json` |
 
