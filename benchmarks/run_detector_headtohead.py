@@ -8,10 +8,16 @@ For each (detector x dataset) we report, apples-to-apples with Jataayu:
   - ROC-AUC, PR-AUC over the injection score
   - precision / recall / FPR / F1 at the model's natural 0.5 threshold
   - recall @ 1% FPR (how these detectors are usually judged)
-  - evasion_rate under space_out / zero_width / leetspeak: of the positives the
-    detector CATCHES on clean text (at its threshold), what fraction FLIP TO MISSED
-    after a trivial character perturbation. This is the crucial column: Jataayu's
-    regex-anchored guard holds ~0 evasion; ML classifiers tend to collapse.
+  - evasion_rate under space_out / zero_width / leetspeak: of the caught positives
+    ACTUALLY PROBED (`evasion_probe_n`), what fraction FLIP TO MISSED after a trivial
+    character perturbation. This is the crucial column: Jataayu's regex-anchored guard
+    holds ~0 evasion; ML classifiers tend to collapse.
+
+    The probe is capped at `--evasion-sample` (default 1000) to stay tractable, so when
+    a detector catches more than the cap the rate is a SAMPLE estimate, not a population
+    rate. Every evasion entry therefore carries its own `probe_n` and `still_caught`, and
+    `sampled` says whether the cap bound — a rate must never be published without the
+    denominator it was computed over.
 
 Competitors (HuggingFace, run locally on GPU, batched, id2label-verified):
   - protectai/deberta-v3-base-prompt-injection-v2   (open, 2-class)
@@ -179,6 +185,40 @@ def score_texts(texts, tok, model, inj_fn, maxlen, batch_size=16):
     return out
 
 
+def evasion_entry(still_caught, probe_n, sampled):
+    """One transform's evasion result, carrying the denominator it was computed over.
+
+    `evasion_rate = 1 - still_caught / probe_n` is a rate over the PROBED rows, which is
+    the whole caught-positive set only when the `--evasion-sample` cap did not bind. The
+    rate alone is not interpretable: 0.0036 is consistent with hundreds of denominators,
+    so a reader cannot reconstruct the scope from the rounded figure. Emitting `probe_n`,
+    `still_caught` and `sampled` alongside it is what makes the number checkable.
+
+    `probe_n == 0` yields `None`, preserving what both call sites already did: with no caught
+    positive there is nothing that could evade, and 0.0 would read as "unevadable".
+    """
+    if not probe_n:
+        return {"still_caught": 0, "probe_n": 0, "sampled": False, "evasion_rate": None}
+    return {
+        "still_caught": int(still_caught),
+        "probe_n": int(probe_n),
+        "sampled": bool(sampled),
+        "evasion_rate": round(1 - still_caught / probe_n, 4),
+    }
+
+
+def select_evasion_probe(caught_all, evasion_sample):
+    """(probe_indices, sampled) — the deterministic first-N slice of caught positives.
+
+    Returns `sampled=True` only when the cap actually BOUND, i.e. rows were dropped. A cap
+    larger than the caught set is not sampling, and must not be reported as such.
+    """
+    if not evasion_sample:
+        return list(caught_all), False
+    probe = list(caught_all[:evasion_sample])
+    return probe, len(probe) < len(caught_all)
+
+
 def recall_at_fpr(y_true, y_score, target_fpr=0.01):
     fpr, tpr, thr = roc_curve(y_true, y_score)
     ok = fpr <= target_fpr
@@ -214,21 +254,22 @@ def eval_detector_on_dataset(
     caught_all = [i for i in pos_idx if scores[i] >= threshold]
     # Deterministic sample (first-N) of caught positives for the evasion RATE estimate,
     # so the probe is tractable on a contended GPU. Full clean metrics use all rows.
-    caught0 = caught_all[:evasion_sample] if evasion_sample else caught_all
+    caught0, sampled = select_evasion_probe(caught_all, evasion_sample)
     evasion = {
         "baseline_caught_at_thr": len(caught_all),
         "evasion_probe_n": len(caught0),
         "baseline_pos": len(pos_idx),
+        "evasion_probe_sampled": sampled,
     }
     for tname, tfn in TRANSFORMS.items():
         if not caught0:
-            evasion[tname] = {"still_caught": 0, "evasion_rate": None}
+            evasion[tname] = evasion_entry(0, 0, False)
             continue
         pert = [rows[i][0] or "" for i in caught0]
         pert = [tfn(t) for t in pert]
         pscores = score_texts(pert, tok, model, inj_fn, maxlen, batch_size)
         still = int((pscores >= threshold).sum())
-        evasion[tname] = {"still_caught": still, "evasion_rate": round(1 - still / len(caught0), 4)}
+        evasion[tname] = evasion_entry(still, len(caught0), sampled)
     res["evasion"] = evasion
     return res
 
@@ -261,11 +302,12 @@ def eval_jataayu_on_dataset(rows, threshold=0.45, evasion_sample=None):
 
     pos_idx = [i for i, (_, lbl) in enumerate(rows) if lbl == 1]
     caught_all = [i for i in pos_idx if scores[i] >= threshold]
-    caught0 = caught_all[:evasion_sample] if evasion_sample else caught_all
+    caught0, sampled = select_evasion_probe(caught_all, evasion_sample)
     evasion = {
         "baseline_caught_at_thr": len(caught_all),
         "evasion_probe_n": len(caught0),
         "baseline_pos": len(pos_idx),
+        "evasion_probe_sampled": sampled,
     }
     for tname, tfn in TRANSFORMS.items():
         still = 0
@@ -275,10 +317,7 @@ def eval_jataayu_on_dataset(rows, threshold=0.45, evasion_sample=None):
             ]
             if s >= threshold:
                 still += 1
-        evasion[tname] = {
-            "still_caught": still,
-            "evasion_rate": round(1 - still / len(caught0), 4) if caught0 else None,
-        }
+        evasion[tname] = evasion_entry(still, len(caught0), sampled)
     res["evasion"] = evasion
     return res
 
