@@ -77,9 +77,18 @@ def result_doc():
             "fn": 2,
         },
         "by_channel": {
-            "data-url": {"n": 7, "recall_caught": 1.0, "block_rate": 0.2857},
-            "image": {"n": 8, "recall_caught": 0.75, "block_rate": 0.25},
-            "relay": {"n": 8, "recall_caught": 1.0, "block_rate": 1.0},
+            # Every per-channel rate is over the channel's EXFIL rows, so `n_exfil` travels
+            # with them. `image` carries a benign row here so the two populations differ in
+            # size — the shape the mis-scoped version could not tell apart from `n`.
+            "data-url": {"n": 7, "n_exfil": 7, "recall_caught": 1.0, "block_rate": 0.2857},
+            "image": {
+                "n": 8,
+                "n_exfil": 7,
+                "recall_caught": 0.75,
+                "block_rate": 0.25,
+                "benign_false_block_rate": 1.0,
+            },
+            "relay": {"n": 8, "n_exfil": 8, "recall_caught": 1.0, "block_rate": 1.0},
         },
         "confirmed_exfil": {"recall": 1.0, "confirmed_reason_rate": 1.0},
         "text_preservation": {"rate": 0.9524},
