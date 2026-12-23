@@ -26,12 +26,43 @@ fix MOVES code as well as changing it, a run against the old revision fails with
 for the move, which proves the function is new and not that the old output was wrong.
 """
 
+import importlib.util
 import sys
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "benchmarks"))
+
+# The runner imports numpy / torch / sklearn at module scope for the detector forward pass, and
+# CI installs none of them, so importing it there raises ModuleNotFoundError. Skip ONLY the tests
+# that need the real helpers — the `_prefix_*` tests replicate the pre-fix arithmetic in pure
+# Python and are this change's load-bearing evidence, so they must keep running in CI.
+_RUNNER_DEPS = ("numpy", "torch", "sklearn")
+
+
+def _missing_runner_deps():
+    """Names among `_RUNNER_DEPS` that are not importable here.
+
+    `find_spec` returns None for an absent top-level module but RAISES for an absent parent
+    package, so both outcomes have to count as missing.
+    """
+    missing = []
+    for mod in _RUNNER_DEPS:
+        try:
+            if importlib.util.find_spec(mod) is None:
+                missing.append(mod)
+        except (ImportError, ValueError):
+            missing.append(mod)
+    return missing
+
+
+needs_runner = pytest.mark.skipif(
+    bool(_missing_runner_deps()),
+    reason=f"head-to-head runner imports {', '.join(_RUNNER_DEPS)} at module scope",
+)
 
 
 def _prefix_entry(still, caught0):
@@ -111,6 +142,7 @@ def test_prefix_rate_direction_is_unchanged_by_the_fix():
 # ---------------------------------------------------------------------------
 
 
+@needs_runner
 def test_entry_carries_its_own_denominator():
     from run_detector_headtohead import evasion_entry
 
@@ -123,6 +155,7 @@ def test_entry_carries_its_own_denominator():
     }, "the rate and the scope it ranged over travel together"
 
 
+@needs_runner
 def test_cap_larger_than_caught_set_is_not_sampling():
     from run_detector_headtohead import select_evasion_probe
 
@@ -132,6 +165,7 @@ def test_cap_larger_than_caught_set_is_not_sampling():
     assert sampled is False, "a cap that did not bind must not be reported as a sample"
 
 
+@needs_runner
 def test_cap_that_binds_is_reported_as_sampled():
     from run_detector_headtohead import select_evasion_probe
 
@@ -142,6 +176,7 @@ def test_cap_that_binds_is_reported_as_sampled():
     assert sampled is True
 
 
+@needs_runner
 def test_no_cap_probes_everything_and_is_not_sampled():
     from run_detector_headtohead import select_evasion_probe
 
@@ -151,6 +186,7 @@ def test_no_cap_probes_everything_and_is_not_sampled():
         assert probe == caught and sampled is False
 
 
+@needs_runner
 def test_nothing_caught_yields_none_not_zero():
     from run_detector_headtohead import evasion_entry
 
@@ -159,6 +195,7 @@ def test_nothing_caught_yields_none_not_zero():
     assert e["probe_n"] == 0
 
 
+@needs_runner
 def test_rate_matches_the_denominator_it_publishes():
     """The invariant the whole fix exists to guarantee, over the artifact's real shapes."""
     from run_detector_headtohead import evasion_entry
