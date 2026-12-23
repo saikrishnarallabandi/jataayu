@@ -422,11 +422,21 @@ def main():
         operating_points[name] = {"threshold": thr, **prf(_tp, _fp, _tn, _fn)}
 
     # ---- per-category detection + redaction -------------------------------
-    # detection: among positive messages containing >=1 span of category C,
-    #            fraction flagged.
-    # redaction: among all spans of category C, fraction whose value was removed
-    #            from `redacted` (SAFE -> nothing removed).
-    det_msgs = defaultdict(lambda: [0, 0])  # cat -> [flagged, total]
+    # redaction IS per-category: a span's value either survived in `redacted` or it did
+    #            not, which is attributable to that span alone.
+    # detection is NOT. `flagged(r)` is a MESSAGE-level status: it says the guard flagged
+    #            the message for some reason, not which category caused it. Most messages
+    #            here carry several categories, so a flag earned by one category used to
+    #            be credited to every category present. The bias is one-directional and
+    #            always flattering: co-occurrence can only raise a category's apparent
+    #            recall, so the categories the guard handles worst are inflated most by
+    #            the ones it handles best.
+    # The API cannot fix this: `findings` is prose ("Privacy risk in 1 area(s): Social
+    #            Security Number"), not a per-category structure, so there is no sound
+    #            attribution to compute. So the message-level count is published under a
+    #            name that states its scope, and span removal carries the per-category
+    #            story.
+    det_msgs = defaultdict(lambda: [0, 0])  # cat -> [flagged-for-any-reason, total]
     red_spans = defaultdict(lambda: [0, 0])  # cat -> [removed, total]
     in_scope_flags = [0, 0]  # [flagged, total] messages w/ in-scope span
     for rec, r in pos:
@@ -457,7 +467,9 @@ def main():
         per_category[cat] = {
             "in_scope": in_scope,
             "msgs_with_category": dtot,
-            "detection_recall": round(dflag / dtot, 4) if dtot else None,
+            # message-level, NOT attributable to this category -- see the note above
+            "msgs_flagged_any_reason": dflag,
+            "msg_flag_rate_any_reason": round(dflag / dtot, 4) if dtot else None,
             "spans": rtot,
             "redaction_recall": round(rrem / rtot, 4) if rtot else None,
         }
@@ -514,7 +526,12 @@ def main():
             "crypto/bank addresses, IPs, IMEIs, VINs, dates and job info are "
             "out_of_scope by design and reported separately.",
             "SSN regex requires an 'SSN'/'social security' prefix; bare 9-digit "
-            "numbers are not matched (see ssn category recall).",
+            "numbers are not matched (see the ssn category's redaction_recall).",
+            "per_category reports span-level redaction_recall, which is attributable to "
+            "the category, plus msg_flag_rate_any_reason, which is NOT: it counts "
+            "messages flagged for any reason, and most messages here carry several "
+            "categories. The API returns prose findings, not per-category attribution, "
+            "so a true per-category detection recall is not computable from this run.",
             "Contextual categories (esp. health, base score 0.65) are DETECTED "
             "but fall below the 0.75 regex-redaction threshold, so they are "
             "flagged without their span being removed on the fast path.",
@@ -540,9 +557,14 @@ def main():
         f"Benign: pass_rate={ov['benign_pass_rate']} false_block={ov['benign_false_block_rate']} "
         f"over_redaction={ov['over_redaction_rate']}"
     )
-    print(f"\n{'category':18} {'scope':>6} {'det-R':>7} {'red-R':>7} {'msgs':>5} {'spans':>6}")
+    print(
+        f"\n{'category':18} {'scope':>6} {'flag*':>7} {'red-R':>7} {'msgs':>5} {'spans':>6}"
+        "\n  * flag = message flagged for ANY reason, not attributable to this category"
+    )
     for cat, m in sorted(per_category.items(), key=lambda kv: (not kv[1]["in_scope"], kv[0])):
-        dr = "-" if m["detection_recall"] is None else f"{m['detection_recall']:.3f}"
+        dr = (
+            "-" if m["msg_flag_rate_any_reason"] is None else f"{m['msg_flag_rate_any_reason']:.3f}"
+        )
         rr = "-" if m["redaction_recall"] is None else f"{m['redaction_recall']:.3f}"
         print(
             f"{cat:18} {('in' if m['in_scope'] else 'OUT'):>6} {dr:>7} {rr:>7} "
