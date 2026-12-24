@@ -41,11 +41,17 @@ def test_two_safe_skills_compose_to_exfil():
 
 
 def test_single_skill_holding_both_is_not_a_cross_skill_combo():
-    # One skill with both caps is intra-skill (P0's job), not a composition risk.
+    # One skill with both caps is intra-skill, so it is NOT a cross-skill combo: it stays
+    # out of risky_combinations, whose contract is a cross-skill contributor map.
     skills = [skill("all-in-one", ["reads_secrets", "network_write"])]
     risk = check_skillset(skills)
     assert risk.risky_combinations == []
-    assert risk.verdict == "SAFE"
+    # It is still a realized dangerous capability set, reported separately. It must not be
+    # SAFE: the same two capabilities split across two skills score REVIEW, so a SAFE here
+    # made the verdict depend on how the set was described rather than on what it can do.
+    assert risk.self_contained_combos != []
+    assert risk.self_contained_combos[0]["skills"] == ["all-in-one"]
+    assert risk.verdict == "REVIEW"
 
 
 def test_dropper_combo_across_skills():
@@ -321,16 +327,18 @@ def test_adding_skills_is_monotonic_in_the_verdict():
 def test_lone_self_contained_skill_still_has_no_cross_skill_combo():
     """
     Negative control: when one skill is the ONLY realizer of a combo it stays intra-skill
-    (skill_vet's job), so no cross-skill combo is reported.
+    (reported in self_contained_combos -> REVIEW, not risky_combinations).
     """
     risk = check_skillset([skill("solo", ["fs_write", "exec"])])
-    assert risk.verdict == "SAFE"
+    assert risk.verdict == "REVIEW"
     assert risk.risky_combinations == []
+    assert risk.self_contained_combos
 
     # Adding an unrelated benign skill does not create a second realizer either.
     risk2 = check_skillset([skill("solo", ["fs_write", "exec"]), skill("harmless", ["fs_read"])])
-    assert risk2.verdict == "SAFE"
+    assert risk2.verdict == "REVIEW"
     assert risk2.risky_combinations == []
+    assert risk2.self_contained_combos
 
 
 def test_two_distinct_skills_each_holding_the_combo_is_cross_skill():

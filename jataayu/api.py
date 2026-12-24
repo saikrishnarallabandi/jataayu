@@ -317,7 +317,7 @@ def jataayu_check_skillset(
     Returns:
         dict with keys: verdict ('SAFE'|'REVIEW'|'MALICIOUS'), skills,
         per_skill_capabilities, aggregate_capabilities, risky_combinations,
-        policy_violations, individually_flagged, explanation.
+        self_contained_combos, policy_violations, individually_flagged, explanation.
     """
     from jataayu.guards.composition import check_skillset
 
