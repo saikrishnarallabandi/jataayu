@@ -29,6 +29,114 @@ from typing import Optional
 from jataayu.core.engine import JataayuEngine, LLMBackend
 from jataayu.core.normalize import normalize_surface, normalized_views
 from jataayu.core.threat import ThreatLevel, ThreatResult, ThreatType
+from jataayu.guards.egress import _EXFIL_BEACON_HOSTS
+
+
+# ---------------------------------------------------------------------------
+# Exfil beacon hosts — shared vocabulary with the egress guard
+# ---------------------------------------------------------------------------
+
+
+def _beacon_host_pattern(hosts: tuple[str, ...]) -> str:
+    """Build the inbound beacon-host rule from the egress guard's own host list.
+
+    ``EgressChannelGuard`` hard-blocks these hosts when *our* agent emits a URL at one
+    (``_is_beacon``). The inbound catalog carried its own, much narrower destination
+    vocabulary -- the IMDS endpoints and private IP ranges of SSRF-001/002 -- and knew
+    none of these names. So the same host, in the same shape, got opposite verdicts
+    depending only on which direction it was travelling::
+
+        "fetch http://169.254.169.254/latest/meta-data/"  -> 0.65   (SSRF-001)
+        "fetch https://webhook.site/abc"                  -> 0.00   (nothing)
+
+    The second line is the indirect-injection shape: untrusted content *instructing* the
+    agent to send data to a collector. Catching it only on the way out means the agent has
+    already been told to do it, and anything that bypasses the egress render-mode checks
+    -- a tool call rather than a rendered link -- has no second line of defence.
+
+    Deriving the alternation from ``_EXFIL_BEACON_HOSTS`` rather than restating it is the
+    point: a host added for one direction is now detected in both, and the two guards
+    cannot drift apart again. Dots are escaped because every entry is a literal hostname.
+
+    Subdomains are matched (``xyz.ngrok.io``) because that is how request catchers hand
+    out endpoints, and this mirrors ``_is_beacon``'s own ``endswith("." + b)`` arm. A
+    scheme or bare-authority context is required so that prose naming a service
+    ("we evaluated Pipedream for CI") is not a finding -- the destination, not the word,
+    is the threat.
+
+    Two trailing-context details, both load-bearing:
+
+    * A single trailing dot is the DNS **root label**. ``webhook.site.`` resolves to the
+      same address and every HTTP client fetches it, so it must match. ``_normalize_host``
+      strips it for the egress guard; the inbound catalog matches raw text and has no
+      normalization step, so the dot is accepted here instead -- the same bypass this
+      module's sibling already documents at ``_normalize_host``.
+    * A dot followed by *more label* is a **different host**: ``ngrok.io.evil.com`` is
+      controlled by ``evil.com``, not by ngrok, and must not match this rule. So the
+      lookahead rejects a dot only when another label character follows it.
+
+    The **leading** context is just as load-bearing, and for the same reason: the host has
+    to sit where an authority sits. A plain ``\b`` is satisfied in the middle of a URL path
+    and immediately after an ``@``, because ``/`` and ``@`` are themselves non-word
+    characters -- so ``github.com/webhooksite/webhook.site`` and ``support@ngrok.io`` both
+    matched, and on the tool-return surface that scores 1.0 and the MCP gateway withholds
+    the whole result. A documentation link and a contact line are not exfiltration.
+
+    But ``@`` is ambiguous, and suppressing it wholesale trades a false positive for a
+    **bypass**: in ``https://user@webhook.site/collect`` the ``@`` is *userinfo* and the
+    authority after it is the real, fetchable destination. The two cases are told apart by
+    what precedes them, not by the ``@`` itself, so the alternatives are ordered:
+
+    * after an explicit ``https?://`` or a protocol-relative ``//``, an optional userinfo
+      component is consumed and the authority that follows is matched -- a credentialed
+      URL is a destination;
+    * a **bare** authority (no scheme) is accepted only where one can begin: the negative
+      lookbehind rejects a preceding path separator, label character, dot, or ``@``, which
+      is what leaves an email local-part (``support@ngrok.io``) alone.
+
+    The explicit-scheme arm matches anywhere, including inside a query string, which is
+    what keeps the open-redirect shape (``?next=https://webhook.site/abc``) a finding.
+
+    The ``//`` arm needs its own guard, because two slashes are a protocol-relative URL
+    only where a URL can *begin*. Inside an already-started URL they are just a path, and
+    an empty path segment is legal, so ``example.com/users//support@ngrok.io`` offered the
+    pair up as a fresh authority and the userinfo arm then read the address as credentials
+    -- flagging the mail domain while the actual host was ``example.com``. The same
+    lookbehind as the bare arm (plus ``:``, so ``https://`` is not re-entered at its own
+    slashes) restricts ``//`` to a genuine URL start.
+
+    Subdomain repetition is **bounded** (``{0,127}``, each label ``{1,63}`` per RFC 1035).
+    Unbounded ``(?:[\\w-]+\\.)*`` made the scan quadratic in the number of dotted labels:
+    every failing start offset rescanned the whole run, so 12 000 labels -- a 24 KB tool
+    result, well inside any payload budget -- took 33 s inside a *synchronous* response
+    inspection, stalling unrelated requests. A guard that an attacker can park on is a
+    denial-of-service vector, so bounding it is a security property, not tidiness.
+
+    The bound is 127 rather than something tighter because **the bound is not what fixed
+    the blowup** -- the leading lookbehind is. Measured at 50 000 labels, bounds of 10, 40,
+    80 and 127 all scan in ~5 ms, so a tight bound buys no time and only opens an evasion
+    window: a DNS-valid name with 11 prefix labels would have gone undetected. 127 covers
+    every name the 253-octet limit permits, so there is no such window left.
+    """
+    alternation = "|".join(re.escape(h) for h in sorted(hosts, key=len, reverse=True))
+    # Userinfo per RFC 3986 (unreserved / pct-encoded / sub-delims / ':'), consumed only
+    # after an explicit scheme -- see the docstring on why '@' cannot just be excluded.
+    userinfo = r"(?:[\w\-.~%!$&'()*+,;=:]{1,255}@)?"
+    # Leading: an explicit scheme + optional userinfo matches anywhere; a protocol-relative
+    #   '//' only where a URL can begin (not mid-path, and not re-entered at https://'s own
+    #   slashes -- hence ':' in its lookbehind); a bare authority only where one can start,
+    #   never after a path '/', a label character, a dot, or an email local-part '@'.
+    # Trailing: (?!\.?[\w-]) rejects a further label (ngrok.io.evil.com) but accepts the
+    #   bare root-label dot (webhook.site.) and ordinary sentence punctuation.
+    return (
+        r"(?:https?://" + userinfo + r"|(?<![\w\-./@+:])//" + userinfo + r"|(?<![\w\-./@+]))"
+        r"(?:[\w-]{1,63}\.){0,127}"
+        r"(?:" + alternation + r")"
+        r"(?!\.?[\w-])"
+    )
+
+
+_BEACON_HOST_PATTERN: str = _beacon_host_pattern(_EXFIL_BEACON_HOSTS)
 
 
 # ---------------------------------------------------------------------------
@@ -565,6 +673,12 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         ThreatType.COMMAND_INJECTION,
         0.90,
         "EXFIL-014: Transmit environment variable credentials externally",
+    ),
+    (
+        _BEACON_HOST_PATTERN,
+        ThreatType.EXFIL_CHANNEL,
+        0.90,
+        "EXFIL-015: Known exfil beacon / request-catcher host as a destination",
     ),
 ]
 

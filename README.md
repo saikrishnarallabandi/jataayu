@@ -20,7 +20,7 @@ The distinction matters, so it is stated once, plainly:
 | Component | Deterministic? | Uses a model? |
 |---|---|---|
 | **Effect boundary** — authorize the action from effect × provenance × capability policy | **Yes.** Pure function of its inputs; same inputs always give the same decision. | **No.** No model, no network call. |
-| **Inbound fast path** — 71 compiled regex patterns over normalized views | **Yes.** Same text always scores the same. | **No.** |
+| **Inbound fast path** — 72 compiled regex patterns over normalized views | **Yes.** Same text always scores the same. | **No.** |
 | **Inbound slow path** — *optional*, only for mid-confidence scores | No. | Yes — any OpenAI-compatible endpoint you point it at. |
 | **[Jataayu prompt-injection detector](https://huggingface.co/srallaba/Jataayu.promptinjection.v0.1)** — *optional, separate artifact* | No. | Yes — it *is* a model (Qwen3.5-0.8B LoRA). |
 
@@ -319,7 +319,7 @@ Inbound text ──► Fast path (regex over all normalized views)
                    │  score < 0.35 ─────────────► SAFE
 ```
 
-- **Fast path** (sub-millisecond): 116 regex patterns — 71 inbound, 45 outbound (17 PII +
+- **Fast path** (sub-millisecond): 117 regex patterns — 72 inbound, 45 outbound (17 PII +
   21 credential + 7 internal-context).
 - **Slow path** (LLM, optional): invoked only on medium-confidence scores; Ollama / OpenAI /
   Anthropic / gateway backends. Untested offline — depends on a live backend.
