@@ -199,6 +199,36 @@ def test_metrics_stay_empty_because_the_spine_does_not_normalise_them(repo):
     assert row["artifact"] == "benchmarks/results/effect_boundary_v1.json"
 
 
+def test_metrics_are_empty_for_a_file_that_parsed_and_carries_numbers(repo):
+    """Emptiness is the spine's split of concerns, NOT a read failure.
+
+    `row_for`'s except-branch used to say `metrics` stayed empty "because nothing could be read",
+    which reads as a consequence of the parse failing. It is not: `row_for` never passes `metrics`
+    at all, so the field is `{}` on every row whether the file parsed or not — true for all 52
+    unattributed rows in the committed ledger, every one of which has `parse_ok: true`. A comment
+    naming the wrong cause invites the "fix" of lifting numbers out of each artifact, which is the
+    per-file guess about which number is THE number that the spine exists to refuse.
+    """
+    d = repo / "benchmarks" / "results"
+    (d / "composition_v1.json").write_text(
+        json.dumps({"headline": {"overall_pass_rate": 1.0, "total_sets": 57}}), encoding="utf-8"
+    )
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+
+    row = B.row_for(Path("benchmarks/results/composition_v1.json"), repo)
+
+    assert row["parse_ok"] is True, "the fixture must parse, or this proves nothing"
+    assert row["metrics"] == {}
+
+    # Same field, same value, on a row where reading DID fail — so readability is not the cause.
+    (d / "truncated.json").write_text('{"overall_pass_rate": 1.0', encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    unreadable = B.row_for(Path("benchmarks/results/truncated.json"), repo)
+
+    assert unreadable["parse_ok"] is False
+    assert unreadable["metrics"] == row["metrics"] == {}
+
+
 # --- the date is a commit date, and says so -----------------------------------------------------
 
 
