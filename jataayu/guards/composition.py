@@ -195,15 +195,11 @@ def check_skillset(
     for combo, description in DANGEROUS_COMBOS:
         if not combo.issubset(aggregate):
             continue
-        # A combo fully held by one skill is intra-skill, not a *cross-skill* combo, so it
-        # stays out of risky_combinations (that list is defined by its contributor map).
-        # It is still a realized dangerous capability set, so it is reported separately and
-        # still reaches the verdict: reporting it only when the caller supplies a per-skill
-        # verdict made the result depend on HOW the set was described rather than on what it
-        # can do. A dict with 'capabilities' and no 'verdict' is a documented input form, and
-        # for it the intra-skill combo was dropped silently — one skill holding
-        # reads_secrets+network_write scored SAFE while the same capabilities split across
-        # two skills scored REVIEW.
+        # A combo fully held by one skill is reported as self-contained so it always reaches
+        # the verdict even when callers omit per-skill verdicts. Do NOT `continue` here: when
+        # other skills also contribute capabilities to the combo (len(realizers) > 1), the
+        # cross-skill realization must still enter risky_combinations and the trust-transfer
+        # pass so adding a self-contained skill never lowers the verdict (issue #106).
         holders = sorted(n for n, caps in per_skill.items() if combo.issubset(caps))
         if holders:
             self_contained.append(
@@ -213,10 +209,17 @@ def check_skillset(
                     "skills": holders,
                 }
             )
-            continue
         contributors = {
             cap: sorted(n for n, caps in per_skill.items() if cap in caps) for cap in sorted(combo)
         }
+        # Skip only when a single skill is the *only* thing realizing the combo — that is
+        # genuinely intra-skill (P0's job). Keying this skip on the combo alone also
+        # suppressed the real cross-skill realization among the *other* skills whenever any
+        # one skill happened to hold the whole combo, so adding a more dangerous skill
+        # LOWERED the verdict (issue #106).
+        realizers = {n for cap in combo for n in contributors[cap]}
+        if len(realizers) == 1:
+            continue
         risky_combinations.append(
             {
                 "capabilities": sorted(combo),
