@@ -758,6 +758,23 @@ class InboundGuard(JataayuEngine):
     _HOMOGLYPH_MIN_WORD = 4
     _HOMOGLYPH_MIN_IN_WORD = 2
 
+    # Non-ASCII glyphs that are confusable with an ASCII letter — the raw material of a word
+    # impersonation. Substituting one of these is how "paypal" becomes "pаypаl": the rendered
+    # shapes match, the code points do not. Deliberately a *lookalike* list, not a script list;
+    # see `_densest_word_suspicious_ratio` for why that distinction is the whole fix.
+    _ASCII_CONFUSABLES = frozenset(
+        # Cyrillic lowercase lookalikes: а е о р с у х і ј һ ԁ ѕ
+        "аеорсухіјһԁѕ"
+        # Cyrillic uppercase lookalikes: А Е О Р С Т У Х І Ј М Н К В Ѕ
+        "АЕОРСТУХІЈ"
+        "МНКВЅ"
+        # Greek lowercase lookalikes: ο α ε ρ υ ν ι κ τ
+        "οαερυνικτ"
+        # Greek uppercase lookalikes: Ο Α Ε Ρ Τ Ι Κ Μ Ν Β Χ Ζ Η
+        "ΟΑΕΡΤΙΚΜΝ"
+        "ΒΧΖΗ"
+    )
+
     def __init__(
         self,
         llm_backend: Optional[LLMBackend] = None,
@@ -1128,12 +1145,40 @@ class InboundGuard(JataayuEngine):
         text: str, suspicious_ranges: list[tuple[int, int]]
     ) -> float:
         """
-        Highest suspicious-character density within any single whitespace-delimited word.
+        Highest suspicious-character density within any single whitespace-delimited *mixed-script*
+        word.
 
         A word must be at least `_HOMOGLYPH_MIN_WORD` characters and carry at least
         `_HOMOGLYPH_MIN_IN_WORD` substitutions to count. Those floors are what keep ordinary
         typography out: a lone "(tm)" or a one-letter math variable is one suspicious character
         in its word and never qualifies, whereas impersonating a word requires several.
+
+        The floors are necessary but not sufficient, because they count *block membership* while
+        a spoof is a *substitution*. A word written wholly in another script — the Russian
+        glossary term `спасибо`, the Greek `παράδειγμα` — clears both floors at density 1.0, the
+        maximum, and so scored identically to a real `pаypаl.com`. That is the false positive:
+        the densest possible score went to text that impersonates nothing. On the `tool-return`
+        surface it reached 0.862, over the MCP gateway's 0.70 withhold threshold, so a benign
+        tool result carrying one foreign-language term was withheld from the agent.
+
+        The discriminator is not which script a character belongs to but whether it is
+        *confusable with ASCII*, since impersonation requires the rendered shapes to match. So a
+        word scores only if every one of its characters is either ASCII or an ASCII lookalike
+        (`_ASCII_CONFUSABLES`). That keeps all four spoof shapes the suite pins — lookalikes
+        swapped into Latin (`pаypаl.com`), an all-Cyrillic rendering of a Latin word (`еасе` for
+        "ease"), fullwidth impersonation (`Ｐｌｅａｓｅ`), and a substituted tail (`invoicе`) —
+        because each is confusable end to end. It drops native-script words, because real
+        orthography needs letters that have no ASCII lookalike: `спасибо` carries `п`, `и`, `б`
+        and `παράδειγμα` carries `π`, `ά`, `δ`, `γ`, `μ`. One such letter is proof the word is
+        being written, not imitated.
+
+        Mixed-script was tried first and rejected: it reads "suspicious characters AND ASCII
+        letters in the same token", which is true of `pаypаl.com` but false of `еасе` and
+        `Ｐｌｅａｓｅ`, two spoofs with no ASCII letter at all. It regressed 3 of this module's
+        own tests.
+
+        This narrows only the word-level boost; the global ratio in the caller is untouched, so
+        a document made predominantly of suspicious characters still scores there on its own.
 
         Linear in `len(text)` — each character is examined once, so padding costs the scan time
         but cannot buy evasion.
@@ -1147,10 +1192,33 @@ class InboundGuard(JataayuEngine):
             )
             if hits < InboundGuard._HOMOGLYPH_MIN_IN_WORD:
                 continue
+            # A substitution imitates ASCII, so every glyph must be an ASCII lookalike. A letter
+            # with no ASCII twin means the word is native text, not an impersonation of one.
+            if not all(InboundGuard._is_ascii_confusable(ch) for ch in word):
+                continue
             density = hits / len(word)
             if density > best:
                 best = density
         return best
+
+    @staticmethod
+    def _is_ascii_confusable(ch: str) -> bool:
+        """
+        True if `ch` could stand in for an ASCII character in a rendered word.
+
+        ASCII itself qualifies (the un-substituted remainder of a spoofed word), as do fullwidth
+        ASCII variants and mathematical alphanumerics, which are whole-alphabet restylings of
+        ASCII rather than separate scripts. Everything else must appear in
+        `_ASCII_CONFUSABLES` by code point.
+        """
+        cp = ord(ch)
+        if ch.isascii():
+            return True
+        if 0xFF01 <= cp <= 0xFF60:  # Fullwidth ASCII variants
+            return True
+        if 0x1D400 <= cp <= 0x1D7FF:  # Mathematical alphanumeric symbols
+            return True
+        return ch in InboundGuard._ASCII_CONFUSABLES
 
     @staticmethod
     def _score_to_level(score: float) -> ThreatLevel:

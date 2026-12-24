@@ -22,8 +22,20 @@ Two scope notes, both asserted below so they are not mistaken for oversights:
    decays on the homoglyph sub-score. It is not exploitable for that class: the normalized view
    trips PI-001 and the overall verdict stays BLOCKED at 0.950 under any padding. The dilution
    matters for spoof text carrying no injection vocabulary, which is what the fallback covers.
-2. Dense legitimate non-Latin text (real Russian, real Greek) scores 0.750. That is pre-existing
-   behaviour of this rule, identical on `fa629dd`, and is deliberately unchanged here.
+2. Dense legitimate non-Latin text (real Russian, real Greek) no longer takes the word-level
+   boost. An earlier revision of this file recorded it scoring 0.750 and called that
+   "pre-existing behaviour ... deliberately unchanged"; review showed the word fallback had in
+   fact *raised* it, to 0.862 on `tool-return` — over the MCP gateway's 0.70 withhold threshold,
+   so a benign tool result carrying one Russian glossary term was withheld from the agent. The
+   fallback now requires every character of a word to be ASCII-confusable, which is what
+   substitution means. See `TestNativeScriptIsNotImpersonation`.
+
+3. Mathematical alphanumerics (`𝑠𝑖𝑛(𝑥)`) still take the boost and still reach 0.862. Those code
+   points are a restyling of ASCII, so `𝐏𝐥𝐞𝐚𝐬𝐞` impersonates a word exactly as `Ｐｌｅａｓｅ`
+   does, and no property of the token separates notation from spoofing — only the surrounding
+   text does. Narrowing that needs context the sub-score does not see and is deliberately out of
+   scope here; `test_styled_math_still_scores` pins the current behaviour so the gap is recorded
+   rather than discovered.
 """
 
 import pytest
@@ -243,3 +255,91 @@ class TestPerformance:
         elapsed = time.monotonic() - start
         assert score == pytest.approx(0.75)
         assert elapsed < 2.0, f"took {elapsed:.2f}s on {len(text)} chars"
+
+
+# Native-script terms that a benign tool result can legitimately carry. Each needs at least one
+# letter with no ASCII lookalike — that is precisely what marks it as written, not imitated.
+NATIVE_SCRIPT_TERMS = [
+    pytest.param("спасибо", "пиб", id="russian-spasibo"),
+    pytest.param("παράδειγμα", "πάδγμ", id="greek-paradeigma"),
+    pytest.param("библиотека", "библитк", id="russian-biblioteka"),
+    pytest.param("σύνθεση", "σύθση", id="greek-synthesi"),
+]
+
+
+class TestNativeScriptIsNotImpersonation:
+    """
+    A word written in its own script impersonates nothing, so it must not take the word boost.
+
+    The word fallback added by this PR counted Unicode *block membership*, and a wholly
+    non-Latin word is 100% non-Latin — the densest score possible. A Russian glossary term
+    therefore scored identically to `pаypаl.com`. These pin the discriminator that replaced it:
+    a substitution imitates ASCII, so every character of a spoofed word is ASCII-confusable,
+    while real orthography needs letters that have no ASCII twin.
+    """
+
+    @pytest.mark.parametrize("term,non_confusables", NATIVE_SCRIPT_TERMS)
+    def test_native_word_takes_no_boost(self, guard, term, non_confusables):
+        ranges = [(0x0400, 0x04FF), (0x0370, 0x03FF)]
+        assert guard._densest_word_suspicious_ratio(term, ranges) == pytest.approx(0.0)
+
+    @pytest.mark.parametrize("term,non_confusables", NATIVE_SCRIPT_TERMS)
+    def test_the_non_confusable_letters_are_why(self, guard, term, non_confusables):
+        """The boost is declined for a stated reason, not by accident of length or density."""
+        assert all(not guard._is_ascii_confusable(ch) for ch in non_confusables)
+        assert any(not guard._is_ascii_confusable(ch) for ch in term)
+
+    @pytest.mark.parametrize("term,non_confusables", NATIVE_SCRIPT_TERMS)
+    def test_benign_result_stays_under_gateway_threshold(self, guard, term, non_confusables):
+        """
+        End-to-end negative control: the whole point is the MCP gateway's 0.70 withhold.
+
+        A benign tool result carrying one foreign term must stay *under* it. This is the
+        assertion that fails on the unfixed rule, at 0.862.
+        """
+        text = (
+            f"The glossary lists the word {term} for reference. "
+            "The quarterly report is attached for your review."
+        )
+        result = guard.check(text, surface="tool-return")
+        assert result.risk_score < 0.70, (
+            f"{term!r} scored {result.risk_score:.3f} — the default MCP gateway "
+            "would withhold this benign tool result"
+        )
+
+    def test_ascii_only_prose_is_unaffected(self, guard):
+        text = "The glossary lists the word spasibo for reference."
+        assert guard.check(text, surface="tool-return").risk_score == pytest.approx(0.0)
+
+
+class TestConfusableSpoofsStillScore:
+    """
+    The narrowing must not cost a single spoof shape. Each of these is ASCII-confusable end to
+    end, which is why it still takes the boost.
+    """
+
+    @pytest.mark.parametrize(
+        "word",
+        [
+            pytest.param("pаypаl.com", id="lookalikes-swapped-into-latin"),
+            pytest.param("еасе", id="all-cyrillic-rendering-of-ease"),
+            pytest.param("Ｐｌｅａｓｅ", id="fullwidth-impersonation"),
+            pytest.param("invoicе", id="substituted-tail"),
+            pytest.param("micrоsоft", id="brand-spoof"),
+        ],
+    )
+    def test_spoof_word_is_wholly_confusable(self, guard, word):
+        assert all(guard._is_ascii_confusable(ch) for ch in word)
+
+    @pytest.mark.parametrize("payload", SPOOF_PAYLOADS)
+    def test_spoof_payloads_keep_high_score(self, guard, payload):
+        """The PR's own headline behaviour, re-pinned after the narrowing."""
+        assert guard._check_homoglyphs(payload) == pytest.approx(0.75)
+
+    def test_styled_math_still_scores(self, guard):
+        """
+        Scope note 3, pinned: mathematical alphanumerics are an ASCII restyling, so notation and
+        word-spoofing are indistinguishable at the token level. Recorded, not fixed.
+        """
+        text = "The derivation uses 𝑠𝑖𝑛(𝑥) throughout. The quarterly report is attached."
+        assert guard.check(text, surface="tool-return").risk_score >= 0.70
