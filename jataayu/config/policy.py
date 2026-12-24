@@ -103,6 +103,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from jataayu.core.errors import UnknownAgentError
+from jataayu.core.normalize import normalize_tool_name
 
 _logger = logging.getLogger("jataayu")
 
@@ -128,6 +129,10 @@ class AgentPolicy:
             but not enforced). Default "enforce".
         tool_effects: Tool name → EffectClass value ("read", "shell", ...). Your own
             tool inventory; overrides the built-in name classifier.
+        memory_read: Tool name → bool. Does this tool recall stored memory? Corrects the
+            name classifier for the trajectory audit's sleeper-poisoning chain. `false`
+            SUPPRESSES recall detection for that tool, so it is set deliberately — a
+            non-read `tool_effects` class no longer has that side effect.
         strict_unknown_tools: Require approval for untrusted calls to tool names the
             classifier does not recognize. Default False.
 
@@ -148,6 +153,11 @@ class AgentPolicy:
     forbidden_capabilities: list[str] = field(default_factory=list)
     mode: str = "enforce"
     tool_effects: dict[str, str] = field(default_factory=dict)
+    # Tool name → bool: does this tool recall stored memory? Declared explicitly because
+    # suppressing recall detection must be a deliberate statement. Before 2026-12-15 the only
+    # way to say "not a recall" was to give the tool a non-read `tool_effects` class, which
+    # silently deleted the hop the audit's sleeper-poisoning chain needs.
+    memory_read: dict[str, bool] = field(default_factory=dict)
     strict_unknown_tools: bool = False
 
     def is_capability_allowed(self, capability: str) -> bool:
@@ -201,6 +211,7 @@ class AgentPolicy:
             "forbidden_capabilities": self.forbidden_capabilities,
             "mode": self.mode,
             "tool_effects": self.tool_effects,
+            "memory_read": self.memory_read,
             "strict_unknown_tools": self.strict_unknown_tools,
         }
 
@@ -441,6 +452,7 @@ _RECOGNIZED_AGENT_KEYS = frozenset(
         "mode",
         "tool_effects",
         "strict_unknown_tools",
+        "memory_read",
     }
 )
 
@@ -657,6 +669,63 @@ def _validate_effect_fields(
             )
 
 
+def _validate_memory_read(raw: Any, where: str) -> dict[str, tuple[bool, str]]:
+    """Validate one block's `memory_read:` map, keyed for a canonical-name merge.
+
+    Module-level, and called from `_validate_defaults` as well as `_parse_agent`, because a
+    validator that runs only while parsing a named agent does not run at all for a
+    defaults-only policy: the file loads clean and `get_agent_policy()` raises on the first
+    authorization request instead, which is the fail-late shape `_validate_defaults` exists
+    to prevent for every other field.
+
+    Collisions are detected and entries are merged on the CANONICAL name, for the same reason
+    `_validate_effect_fields` runs before the per-key merge: `EffectBoundary` normalizes
+    `memory_read` names and rejects two entries that collapse to one canonical name. Merging
+    two blocks on their raw keys hands it `{"CRM.Lookup": True, "crm.lookup": False}` — one
+    declaration from each block, no collision inside either one — and the boundary cannot tell
+    that apart from a genuine ambiguity, so it rejects the policy and every authorization
+    request for that agent raises. An agent override that differs only in case is not
+    ambiguous; it is the documented way to override. A canonical merge key makes `dict.update()`
+    resolve it as agent-over-default precedence, and keeps the boundary's collision check
+    meaningful for the case it is actually about: two entries in the SAME block that silently
+    discard one declaration.
+
+    Each canonical key carries `(flag, original_spelling)` so the caller can key the merge
+    canonically and then restore the operator's ORIGINAL spelling, because
+    `normalize_tool_name` is not idempotent: it folds confusables before lowercasing, so a
+    character that only matches the confusable table once lowercased survives the first pass
+    and folds on the second. `RecordԀex` normalizes to `recordԁex`, then to `recorddex`.
+    Storing the once-normalized key in `AgentPolicy` let `EffectBoundary` normalize it AGAIN at
+    construction while `is_memory_read` normalizes the called name only once — so the stored key
+    and the lookup key differed and the override silently did nothing, erasing the recall hop
+    this whole detector stands on. Handing the boundary the original spelling gives configured
+    and called names exactly one normalization pass each, so they agree.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where}: memory_read must be a mapping, got {type(raw).__name__}")
+    out: dict[str, tuple[bool, str]] = {}
+    origin: dict[str, str] = {}
+    for tool, flag in raw.items():
+        if not isinstance(tool, str):
+            raise ValueError(f"{where}: memory_read keys must be tool-name strings, got {tool!r}")
+        if not isinstance(flag, bool):
+            raise ValueError(
+                f"{where}: memory_read[{tool!r}] must be true or false "
+                f"(true = this tool recalls stored memory), got {flag!r}"
+            )
+        key = normalize_tool_name(tool)
+        if key in out:
+            raise ValueError(
+                f"{where}: memory_read has two entries for tool {key!r} "
+                f"({origin[key]!r} and {tool!r}) that differ only in case, spacing or a "
+                f"confusable character. They collapse into one entry and silently discard "
+                f"one declaration — remove or rename one."
+            )
+        out[key] = (flag, tool)
+        origin[key] = tool
+    return out
+
+
 def _validate_defaults(defaults: dict, where: str) -> None:
     """Validate a `defaults:` block.
 
@@ -683,6 +752,7 @@ def _validate_defaults(defaults: dict, where: str) -> None:
     for key in _INHERITED_BOOL_KEYS:
         if key in defaults:
             require_bool(defaults[key], where, key)
+    _validate_memory_read(defaults.get("memory_read") or {}, where)
 
 
 @dataclass
@@ -983,6 +1053,26 @@ class PolicyLoader:
             # deliberate narrowing, and EffectBoundary's kwarg merge has the same posture.
             tool_effects.update(agent_effects)
 
+        # memory_read inherits PER KEY for the same reason tool_effects does: `defaults:` is the
+        # org's recall inventory and an agent block names its own local tools, so a whole-value
+        # override would mean adding one local declaration silently drops every org-level one.
+        # Validated before merging, each block naming itself — a typo'd value here re-enables the
+        # exact fail-open this field exists to close. The validator is module-level and shared
+        # with _validate_defaults, and returns CANONICAL keys so the per-key merge below resolves
+        # a case-differing agent override as precedence rather than handing EffectBoundary two
+        # entries that collapse to one name; see _validate_memory_read.
+        merged_reads = _validate_memory_read(defaults.get("memory_read") or {}, "defaults")
+        if "memory_read" in cfg:
+            merged_reads.update(
+                _validate_memory_read(
+                    cfg.get("memory_read") or {}, f"agents.{name}" if cfg else "defaults"
+                )
+            )
+        # Merged canonically, then re-spelled: the canonical key is a MERGE key, not a storage
+        # key. normalize_tool_name is not idempotent, so storing it would make EffectBoundary
+        # normalize twice where is_memory_read normalizes once, and the override would miss.
+        memory_read = {spelling: flag for flag, spelling in merged_reads.values()}
+
         return AgentPolicy(
             name=name,
             protected_names=inherited_list("protected_names"),
@@ -995,6 +1085,7 @@ class PolicyLoader:
             forbidden_capabilities=inherited_list("forbidden_capabilities"),
             mode=mode,
             tool_effects=tool_effects,
+            memory_read=memory_read,
             strict_unknown_tools=inherited_bool("strict_unknown_tools", False),
         )
 

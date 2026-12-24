@@ -42,6 +42,7 @@ from jataayu.config.policy import (
 # the typo they wrote. Keyed by the REAL key so a field added to AgentPolicy without a
 # row here shows up in test_every_recognized_key_has_a_near_miss_case.
 NEAR_MISSES = {
+    "memory_read": ("memory_raed", "{block_recall_on_taint: true}"),
     "strict_unknown_tools": ("strict_unknown_tool", "true"),
     "forbidden_capabilities": ("forbidden_capabilties", "[shell]"),
     "check_credentials": ("check_credential", "false"),

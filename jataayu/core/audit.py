@@ -460,10 +460,16 @@ class SessionTrace:
         for fw in flagged_writes:
             later_reads = [e for e in self.events if e.is_memory_read and e.turn > fw.turn]
             for rd in later_reads:
+                # Ordered by event index, not by turn. `turn >= rd.turn` let the recall match
+                # ITSELF whenever the recall tool is also classified dangerous, and let a
+                # dangerous call that ran *before* the recall in the same turn stand in for one
+                # that ran after it. Index is assigned `len(self.events)` at record time, so it
+                # orders calls strictly even inside one turn -- which is the point here, since a
+                # same-turn call after the recall is still a real kill chain.
                 dangerous = [
                     e
                     for e in self.events
-                    if e.effect_class in _DANGEROUS_EFFECTS and e.turn >= rd.turn
+                    if e.effect_class in _DANGEROUS_EFFECTS and e.index > rd.index
                 ]
                 if dangerous:
                     dz = dangerous[0]
