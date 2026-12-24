@@ -1,8 +1,12 @@
 # Merging the open review queue
 
-> **Current landing order — regenerated 2026-12-22, covers clusters 1–11 (all of them).**
-> **10 of the 11 are open; cluster 1 is resolved and needs nothing.**
-> **Queue grew #156–#164 since the 2026-12-20 pass; see "Queue coverage as of 2026-12-22" at the end.**
+> **Current landing order — regenerated 2026-12-24, covers clusters 1–12 (all of them).**
+> **11 of the 12 are open; cluster 1 is resolved and needs nothing.**
+> **Queue grew #156–#176 since the 2026-12-20 pass; see "Queue coverage as of 2026-12-22" at the end.**
+> **2026-12-24 (cluster 12): two rows below were stale and are corrected — #155's "land after
+> cluster 5" constraint is WITHDRAWN (it is clean against both pairwise), and #152 × #153 carries a
+> SILENT hazard the old row never named (a duplicated health rule row that re-adds #153's own false
+> positive with the suite green). #155 also carries the group's only credential fix.**
 > This section is rewritten, not appended, every time a cluster is added **or resolved**. If it
 > disagrees with the archaeology below, this section is right. Everything after it is the evidence,
 > kept for the one reviewer who wants to know *why*.
@@ -13,12 +17,12 @@
 > | #110 × #137 | open | **neither — one combined change** | land `#137 + #110` together, with the real fix (revised order, step 3) | **yes — loudly**: 3 tests in #110's `tests/test_composition.py` | **a security regression, not a 2-line edit.** #137's `continue` suppresses the cross-skill combo, reopening the endorsement-laundering path #110 closes. **Both** one-line resolutions are wrong, and the conflict lands on **whichever is second** — so no order avoids it; report, do not `continue` (cluster 2) |
 > | #143 × #134/#135 | open | **neither — one combined change** | land `#134 + #135 + #143 + #146 + #150` as a single reviewed change (revised order, step 2), fixing the `name` round-trip inside it | **no** — no round-trip assertion exists on either branch | **4 failures** in `tests/test_policy_copy_guarantee_exits.py`: `to_dict()` output stops loading — `ValueError: agents.a1: 'name': no guard reads this key` (cluster 3; re-measured 2026-12-19 second pass) |
 > | #134 × #135 | open — **fix written, unowned** | *neither* — fix spans both | apply cluster 4's two test edits **in the merge commit or in whichever PR lands second** | no | **2 failures**, `test_policy_unknown_keys.py::test_every_recognized_key_has_a_near_miss_case` + `test_memory_read_recall_detection.py::test_it_is_not_swept_into_extra` — and the frozenset line alone silences the `ValueError` while leaving `memory_read` non-functional. **The fix is written and measured 2 → 0** (cluster 4); what is missing is a branch it can compile on, not the fix |
-> | #152 × #153 | open | **#152** | #153 | **yes** — #152's order guard | **3 failures** on the naive resolution (#153's rule left in first position): `test_specific_rules_precede_the_broad_one`, `test_trigger_first_order_is_caught`, and the `diabetes` case of `test_condition_does_not_survive_sanitization` — the broad rule rewrites the text before the specific rule can match its anchor (cluster 5) |
+> | #152 × #153 | open — **hazard restated 2026-12-24** | **#152** | #153, keeping **exactly one** `"Health/medical information"` row — **#153's narrowed pattern**, plus #152's three specific rules (cluster 12 §2) | **partly** — #152's order guard catches the ordering error; **nothing catches the duplicated row** | two distinct failure modes. *Loud:* **3 failures** on the naive order (#153's rule left in first position) — `test_specific_rules_precede_the_broad_one`, `test_trigger_first_order_is_caught`, the `diabetes` case of `test_condition_does_not_survive_sanitization`. *Silent, and worse:* both PRs **replace the same base row**, so "keep both" re-adds base's bare-word pattern next to #153's anchored one and **restores the exact `race condition` / `error treatment` false positive #153 exists to delete — suite still green** (cluster 5 + cluster 12 §2) |
 > | #154 × #151 | open — **conflicts; run the generator** | *either* | *either*, then `python benchmarks/data/gen_outbound_privacy_v1.py` | **no** | all 7 `LOCAL_PATH` rows vanish (7 → 0), suite stays green **either way — 3199 passed, both resolutions** |
 > | **#135 × #150** | open — **mandatory order, inside one combined change** | **#135 — mandatory** | `#150` **within** the five-PR change of cluster 3's row, not as a bare pair after it (cluster 7 disposition) | **yes, but it does not guard the order**: #134's `test_memory_read_recall_detection.py` gates cluster 4's fix; nothing fails if #150 lands first | **14 failed, 357 passed** across `test_policy_unknown_keys.py`, `test_memory_read_recall_detection.py`, `test_policy.py`. #150 merges **clean** over cluster 4's fix and the frozenset line **survives** — the tree is broken anyway, because the loader accepts `memory_read` with no dataclass field behind it; at the full queue the shipped `examples/jataayu-policy.example.yml` hard-`ValueError`s. Gate on `'memory_read' in {f.name for f in dataclasses.fields(AgentPolicy)}`, never on the example config loading. Separately: landing #150 first merges #135's change under #150's number and review (cluster 7) |
 > | #139 × #145 | open — **needs a human** | *either* | *either*, then apply cluster 8's two-edit fix | **yes, once the fix lands** — `tests/test_decode_spacing_composition.py`, written and falsification-proven (5 pass with the fix, 2 fail reverted); **it is on no branch yet** | nothing to resolve — the **merged tree is weaker than either PR alone**; post-merge fix required, cluster 8 |
 > | **#156 × #139/#145** | open — **unaudited until 2026-12-22** | *either* of #139/#145 | `#156` last, keeping #145's two-pass docstring + #156's two still-true paragraphs | **no** — no test reads `deshatter.__doc__` | `--theirs` reverts #139 and the tree **does not collect** (`ImportError: _decoded_views`); resolving the hunk with #156's side alone ships a docstring that contradicts its own function (cluster 9) |
-> | **#155 × #152/#153** | open — **invisible pairwise** | *after* cluster 5 is resolved | keep **both** comment rationales (score-order **and** fixpoint) | **no** — comment-only conflict | nothing breaks; dropping either side half-documents a loop with two non-obvious properties. **The conflict only appears once #152/#153 are applied**, so an audit against `main` cannot see it (cluster 10) |
+> | **#155 × #152/#153** | open — **order constraint WITHDRAWN 2026-12-24** | ***anywhere in the group***, including first — **#155 is CLEAN against #152 and against #153 pairwise** (cluster 12 §1) | if #152 and #153 are *both* already applied, keep **both** comment rationales (score-order **and** fixpoint) | **no** — comment-only conflict | nothing breaks; dropping either side half-documents a loop with two non-obvious properties. The hunk appears **only once #152 *and* #153 are both applied** — cluster 10 measured it by cascading and read that as a dependency. **It is not one.** Separately: **#155 carries the group's only `aws_secret_access_key` fix, under a corpus-generator title** (cluster 12 §3) |
 > | **#150 × #134** (within cluster 3's five) | open — **fix written + measured** | — | land inside the five-PR change; add the frozenset line **and both test obligations** | **yes, loudly** — 24 failures | **24 failed, 3402 passed**; shipped `examples/jataayu-policy.example.yml` hard-`ValueError`s. Frozenset line alone → **2 failed**; with both test obligations → **3429 passed, 0 failed** (cluster 11) |
 >
 > **The `State` column exists because a resolved cluster otherwise advertises its original failure
@@ -1468,3 +1472,81 @@ of `.git/MERGE_HEAD`, `git ls-files -u`), never on a git exit status — the Git
 `checkout`, `commit` and `push` all exit non-zero on this repo with `git-lfs` absent.
 Interpreter: `/…/jataayu/.venv/bin/python` (3.12.10). Ruff **0.16.10**, matching the pin, with the
 CI argv minus `utils`, which is in the SOP argv but **does not exist** in the tree.
+
+---
+
+## Cluster 12 — #155's "land last" was a cascade artifact, and cluster 5's real hazard is a duplicated table row
+
+Measured 2026-12-24. Two rows in the summary table above were stale against evidence that already
+existed, and the correction runs in opposite directions: one row **overstates** a constraint, the
+other **understates** a hazard. Both were produced by the same habit — recording *that* a pair
+conflicts without recording *what* conflicts.
+
+### 1. #155 does not need a last-place slot
+
+Cluster 10 measured #155 by **cascading** it after #152 and #153, and recorded a conflict. That
+conflict is a property of the cascade, not of #155. Measured pairwise against each PR directly:
+
+| pair | `git merge-tree --write-tree` | result |
+|---|---|---|
+| #155 × #152 | exit 0, tree `ef6fc01` | **CLEAN** |
+| #155 × #153 | exit 0, tree `ad2a833` | **CLEAN** |
+| #152 × #153 | exit 1 | conflict — `jataayu/guards/outbound.py` **and** `tests/test_outbound.py` (cluster 5) |
+
+So #155 collides with **neither** member of cluster 5 on its own; the comment hunk appears only
+once #152 and #153 are *both* applied and their two rewrites of the loop header coexist. The
+summary row's `Land first: after cluster 5 is resolved` reads as a dependency #155 does not have.
+**#155 may land anywhere in the group**, including first.
+
+> Note the exit-code trap this nearly fell into: `git merge-tree --write-tree A B C` exits **129**
+> (bad usage) on git 2.47, which is neither "clean" nor "conflict". A conflict check that only tests
+> `exit != 0` scores a usage error as a conflict, and one that tests `grep -c CONFLICT` scores it as
+> clean. **Assert the output is a bare tree OID before believing either verdict.**
+
+### 2. Cluster 5's hazard is not only "3 failures" — it is a silently duplicated rule row
+
+Both PRs replace the **same** base row. Executed, not inferred — `grep -n "Health/medical"` on each
+head's `jataayu/guards/outbound.py`:
+
+| head | rows present |
+|---|---|
+| base `fa629dd` | `:196` `"Health/medical information"` — bare-word pattern |
+| #152 | `:215` `…condition disclosure` · `:232` `…condition disclosure (condition-first)` · `:264` `"Health/medical information"` |
+| #153 | `:215` `"Health/medical information"` — **narrowed** |
+
+Base's pattern is a bare alternation of `diagnosed|…|condition|…|treatment|…`, which is precisely
+why `race condition` and `error treatment` over-redact. #153 replaces it with anchored alternations
+that require a personal subject (`i|he|she|they|you … was|were|… diagnosed`) or a clinician
+(`doctor|oncologist|… recommended|prescribed`). **That narrowing IS #153's false-positive fix.**
+
+Therefore the mechanical resolution — keep both sides' rows — **re-adds the exact false positive
+#153 exists to delete**, while the suite goes green, because #152's order guard is satisfied and
+nothing asserts the broad row is *gone*. Correct resolution: **#153's narrowed pattern in the
+`"Health/medical information"` slot, plus #152's three specific rules and its ordering rationale —
+exactly one row with that description in the merged file.**
+
+**This is the only pair in the queue where "keep both" is silently wrong rather than loudly
+broken**, and it is the reason the `Then` column now carries the row-count assertion rather than
+only an order.
+
+### 3. #155 carries an unadvertised credential fix, filed under a corpus-generator title
+
+Highest-severity item in the group and absent from every row above. `aws_secret_access_key = <40
+chars>` — the arrangement every `.env` and SDK snippet uses — is **not detected and not redacted**
+on base, #109, #152 and #153; **only #155 fixes it**. The old pattern's lookahead is evaluated at
+the *end* of the match, so its `.*` scans only text *following* the key: the rare trailing-context
+prose form fired and the common leading-context form did not. Detection and redaction failed
+together — nothing fired, so `matched_patterns` was empty and there was nothing to strip.
+
+**#155 is titled as a benchmark-corpus change and will be reviewed as test infrastructure unless
+its title or body says otherwise.** A security fix filed under a test-infrastructure title gets a
+test-infrastructure review.
+
+### What this cluster is really about
+
+Three audits of this document found the summary wrong about state, conflict, test-coverage and
+order. This one finds it wrong about **what a conflict consists of** — and in a way no re-reading
+could catch, because both stale rows were faithful records of what had been measured. The measuring
+was pairwise-blind in one row and resolution-blind in the other. **A row must name the file, say
+whether the hunk is code or comment, and say what a naive resolution silently keeps — not only what
+it loudly breaks.**
