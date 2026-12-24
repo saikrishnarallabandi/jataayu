@@ -1728,3 +1728,78 @@ so a new PR can be slotted against it without re-auditing the set. Keyed on hunk
 would have landed in this cluster the day they opened instead of eleven days later. A dated list
 of PR numbers under a heading that says "as of" is a snapshot presenting itself as a finding —
 and the "as of" is doing all the work while sitting where nobody rereads it.
+
+---
+
+## Queue-wide cascade audit — 2026-12-24
+
+Everything above describes clusters one at a time. This section answers the question a reviewer
+actually asks first: **how much of the queue is blocked?** Answer: **three PRs. The other
+seventeen land in a single clean cascade, green.**
+
+### Method
+
+Three depths, because each one answers a different question and the shallower two mislead if
+read as the deeper one:
+
+1. **Solo** — `merge-tree BASE prN`, once per PR. Asks *can this PR land on `main`?*
+2. **Pairwise** — merge A onto `main`, `commit-tree` it, merge B onto that. Asks *does landing A
+   break B?* This is depth 2, and it is what the cluster sections above are built from.
+3. **Cascade** — feed the result forward across the whole list. Asks *does the queue land?*
+
+> The earlier handoff concluded "the queue is mergeable" from depth 1. It is not: depth 3 in
+> numeric order fails on the **second** PR. Depth 2 does not imply depth 3 either — a reviewer
+> wanting a landing order needs the cascade. Recipe:
+> ```
+> out=$(git merge-tree --write-tree "$cur" "refs/jt/pr$n")
+> echo "$out" | grep -qi CONFLICT && break
+> cur=$(git commit-tree "$(echo "$out"|head -1)" -p "$cur" -p "refs/jt/pr$n" -m sim)
+> ```
+
+### Results — base `4f73fa7`, 20 open PRs (#151–#177)
+
+| depth | result |
+|---|---|
+| solo vs `main` | **20 / 20 clean** |
+| pairwise, all 380 ordered pairs | **8 directed conflicts**, 2 clusters, nothing else |
+| cascade, numeric order | **fails at the 2nd PR** — #151 then #154, `benchmarks/data/outbound_privacy_v1.jsonl` |
+| cascade, #154/#165/#166 withheld | **17 / 17 clean** |
+
+The 8 pairwise conflicts are exactly the two clusters already documented — corpus (#151 ↔ #154)
+and README (#161 ↔ #165 ↔ #166, all 6 directions). **#167–#177 introduced no new conflict**, so
+the clusters above are complete as of this date and the newer PRs are unblocked.
+
+### Verification of the 17-PR cascade
+
+Cascade order `151 155 157 158 159 160 161 167 168 169 171 172 173 174 175 176 177`, materialized
+as a worktree and asserted to be the tree under test (`jataayu.__file__`, via the sitecustomize
+shim — the editable install otherwise imports a different tree entirely).
+
+| check | `main` @ `4f73fa7` | 17-PR cascade |
+|---|---|---|
+| `pytest -q` | 5329 passed, 1 skipped, 3 xfailed | **5511 passed, 27 skipped, 3 xfailed** |
+| `ruff 0.16.10 check` (CI argv) | — | `All checks passed!` |
+| `ruff 0.16.10 format --check` | — | `211 files already formatted` |
+
+**+182 tests, zero failures — the seventeen are purely additive.** All 26 additional skips are
+attributed, none is a masked failure:
+
+- **25** — `test_set_iteration_order.py:139`, *"no module-level set constants"*, parametrized.
+- **1** — `test_effect_boundary.py:670`, live corpora gitignored and absent.
+- **1** — `test_outbound_privacy_artifact_agreement.py:139`, *"Only one of the two
+  outbound-privacy artifacts has been regenerated (`repeat` present in one, absent in the
+  other); nothing to compare yet."*
+
+That last skip is **the README cluster's `repeat`-key conflict, observed from the test side.** It
+skips here only because #166 is withheld from this cascade; with both #165 and #166 in the tree
+the same test is the one that fails by design. It is a second, independent confirmation of the
+cluster — and a reminder that a skip can be a conflict holding its breath.
+
+### What a reviewer should take from this
+
+**The queue is not tangled; it has two knots.** Seventeen PRs are mergeable today in the order
+above, tested green. The remaining three need one human decision each — both already recorded
+with their exact fix — and neither needs further measurement.
+
+**Keep the depth with the claim.** "All clean" is only true of the depth that produced it, and the
+number is worthless without it. Each row above names its depth for that reason.
