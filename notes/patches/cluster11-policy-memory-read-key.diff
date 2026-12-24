@@ -1,0 +1,34 @@
+diff --git a/jataayu/config/policy.py b/jataayu/config/policy.py
+index 8ede6a2..abc7e96 100644
+--- a/jataayu/config/policy.py
++++ b/jataayu/config/policy.py
+@@ -472,6 +472,7 @@ _RECOGNIZED_AGENT_KEYS = frozenset(
+         "mode",
+         "tool_effects",
+         "strict_unknown_tools",
++        "memory_read",
+     }
+ )
+ 
+diff --git a/tests/test_memory_read_recall_detection.py b/tests/test_memory_read_recall_detection.py
+index 88f1f7c..b5795bc 100644
+--- a/tests/test_memory_read_recall_detection.py
++++ b/tests/test_memory_read_recall_detection.py
+@@ -378,4 +378,4 @@ class TestMemoryReadInheritsPerKey:
+     def test_it_is_not_swept_into_extra(self):
+         """A recognised field left out of the `extra` exclusion list appears in both places."""
+         agent = self._policy({"memory_read": {"local.recall": True}}).get_agent_policy("svc")
+-        assert "memory_read" not in agent.extra
++        assert not hasattr(agent, "extra")
+diff --git a/tests/test_policy_unknown_keys.py b/tests/test_policy_unknown_keys.py
+index 1e556b5..4033740 100644
+--- a/tests/test_policy_unknown_keys.py
++++ b/tests/test_policy_unknown_keys.py
+@@ -42,6 +42,7 @@ from jataayu.config.policy import (
+ # the typo they wrote. Keyed by the REAL key so a field added to AgentPolicy without a
+ # row here shows up in test_every_recognized_key_has_a_near_miss_case.
+ NEAR_MISSES = {
++    "memory_read": ("memory_raed", "{block_recall_on_taint: true}"),
+     "strict_unknown_tools": ("strict_unknown_tool", "true"),
+     "forbidden_capabilities": ("forbidden_capabilties", "[shell]"),
+     "check_credentials": ("check_credential", "false"),

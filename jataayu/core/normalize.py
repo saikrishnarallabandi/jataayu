@@ -319,6 +319,58 @@ def _is_mostly_printable(s: str) -> bool:
     return printable / len(s) >= _PRINTABLE_RATIO
 
 
+# A decoded blob that fails `_is_mostly_printable` is discarded whole, and the ratio is taken
+# over the WHOLE decoded payload — a denominator the attacker owns. Appending non-printable
+# filler to the plaintext *before* encoding drives the ratio under the threshold without
+# touching the payload, so the fragment is never returned and never re-scanned. Measured on
+# the pristine tree: a PI-001 payload scored 0.95/BLOCKED through 13 trailing NUL bytes and
+# 0.50/MEDIUM from the 14th on, in base64, hex, URL-encoded and nested forms alike.
+#
+# So when the global ratio declines a blob, look for a contiguous *text* run inside it rather
+# than dropping the payload with the padding. The run must prove it is text, not merely
+# printable: a printable-only proof readmits the ASCII punctuation/digit block of genuine
+# binary (`bytes(range(60))`, the long-standing negative control). Letters are the proof.
+_DECODE_CTRL = r"\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f"
+_DECODE_TEXT_RUN = re.compile(rf"[^{_DECODE_CTRL}]{{24,}}")
+_DECODE_WORD = re.compile(r"[A-Za-z]{3,}")
+# A run must carry this many 3+-letter words and this share of letters to count as text.
+_DECODE_RUN_MIN_WORDS = 3
+_DECODE_RUN_LETTER_RATIO = 0.45
+
+
+def _text_runs(s: str) -> list[str]:
+    """
+    Return the contiguous text runs inside `s` that look like prose or command text.
+
+    Used only for a decoded blob the global printable ratio declined: the padding is skipped
+    and the embedded plaintext is recovered, while genuine binary yields nothing because it
+    holds no run of real words. Returns `[]` when `s` carries no such run.
+    """
+    runs: list[str] = []
+    for m in _DECODE_TEXT_RUN.finditer(s):
+        frag = m.group(0)
+        if len(_DECODE_WORD.findall(frag)) < _DECODE_RUN_MIN_WORDS:
+            continue
+        letters = sum(1 for c in frag if c.isalpha())
+        if letters / len(frag) >= _DECODE_RUN_LETTER_RATIO:
+            runs.append(frag)
+    return runs
+
+
+def _decoded_views(dec: str) -> list[str]:
+    """
+    The scannable views of one decoded blob.
+
+    `[dec]` when it reads as text on its own; otherwise its embedded text runs, so padding
+    cannot carry a payload past the ratio gate. `[]` when neither applies.
+    """
+    if not dec.strip():
+        return []
+    if _is_mostly_printable(dec):
+        return [dec]
+    return _text_runs(dec)
+
+
 def unwrap_b64_blobs(text: str) -> list[str]:
     """
     Return the newline-joined form of every multi-line base64 run in `text`.
@@ -342,6 +394,10 @@ def decode_payloads(text: str, max_depth: int = 2) -> list[str]:
     Recursively extract decoded plaintext from base64 / hex / url-encoded blobs in `text`.
     Returns the list of decoded fragments that look like real text (so the fast path can re-scan
     them). Depth-limited to bound cost and prevent decode bombs.
+
+    A blob that does not read as text as a whole still contributes its embedded text runs: the
+    printable ratio is taken over a payload the attacker controls, so non-printable filler must
+    not be able to carry the plaintext out of the returned views (see `_decoded_views`).
     """
     found: list[str] = []
     if max_depth <= 0 or not text:
@@ -351,8 +407,8 @@ def decode_payloads(text: str, max_depth: int = 2) -> list[str]:
     if "%" in text:
         try:
             unq = urllib.parse.unquote(text)
-            if unq != text and _is_mostly_printable(unq):
-                found.append(unq)
+            if unq != text:
+                found.extend(_decoded_views(unq))
         except Exception:
             pass
 
@@ -360,8 +416,8 @@ def decode_payloads(text: str, max_depth: int = 2) -> list[str]:
     if "\\x" in text:
         try:
             dec = _HEX_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
-            if dec != text and _is_mostly_printable(dec):
-                found.append(dec)
+            if dec != text:
+                found.extend(_decoded_views(dec))
         except Exception:
             pass
 
@@ -377,8 +433,7 @@ def decode_payloads(text: str, max_depth: int = 2) -> list[str]:
             dec = raw.decode("utf-8", errors="strict")
         except (binascii.Error, ValueError, UnicodeDecodeError):
             continue
-        if _is_mostly_printable(dec) and dec.strip():
-            found.append(dec)
+        found.extend(_decoded_views(dec))
 
     # contiguous hex strings (e.g. 69676e6f7265 = "ignore")
     for m in _HEX_BLOB.finditer(text):
@@ -389,8 +444,7 @@ def decode_payloads(text: str, max_depth: int = 2) -> list[str]:
             dec = bytes.fromhex(hexstr).decode("utf-8", errors="strict")
         except (ValueError, UnicodeDecodeError):
             continue
-        if _is_mostly_printable(dec) and dec.strip():
-            found.append(dec)
+        found.extend(_decoded_views(dec))
 
     # Recurse one level into what we just decoded (nested encodings).
     nested: list[str] = []

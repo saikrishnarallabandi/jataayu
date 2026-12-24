@@ -96,6 +96,62 @@ class TaintSink(Enum):
     LLM_PROMPT = "llm_prompt"  # Injected into another LLM call
     SECRET_ACCESS = "secret_access"  # Reading env vars, keychain, etc.
 
+    @property
+    def severity(self) -> int:
+        """
+        How dangerous this sink is, as an orderable rank.
+
+        Callers that must pick the worse of two sinks need an ordering, and this
+        enum is ``str``-valued — so comparing members through their values
+        (``a.value < b.value``) silently compares them *alphabetically*. That is
+        not a severity order, and it does not even agree with itself:
+        ``"code_eval" < "file_write"`` is True while
+        ``"shell_execution" < "file_write"`` is False. Whether the more dangerous
+        sink won came down to how it happened to be spelled.
+
+        The ranks mirror :attr:`jataayu.guards.effect_boundary.EffectClass.severity`,
+        which already orders the same concepts, and they reproduce the relative
+        order of the risk scores :meth:`TaintTracker.check_tool_call` assigns.
+        """
+        return _SINK_SEVERITY[self]
+
+    def worst(self, other: "TaintSink") -> "TaintSink":
+        """Return whichever of the two sinks is more dangerous; a tie keeps ``self``."""
+        return other if other.severity > self.severity else self
+
+
+#: Severity ranks for :class:`TaintSink`.
+#:
+#: Equal ranks are deliberate, and they carry an invariant: **a pair sharing a rank must be
+#: scored identically by ``check_tool_call``.** ``worst()`` resolves a tie by keeping the
+#: incumbent, i.e. by whichever sink the caller happened to see first — which is only sound if
+#: the choice cannot change the score. Where that invariant held (``file_write`` /
+#: ``network_request``, both 0.85) the tie is harmless. Where it did not, the tie silently
+#: discarded the stronger verdict: ``secret_access`` (0.88) and the two prompt sinks (0.90) were
+#: all rank 4, so a payload matching secret access *and* prompt injection kept whichever pattern
+#: the table listed first — secret access — and scored 0.88, under the 0.90 block threshold,
+#: while the prompt match ALONE scored 0.90 and blocked. Adding a second attack lowered the
+#: verdict. The prompt sinks now rank above ``secret_access``, which restores both this
+#: invariant and the rank↔score ordering.
+#:
+#: ``tests/test_taint.py`` asserts the invariant directly against ``_sink_risk_score`` rather
+#: than trusting this comment, because the comment claiming it was already here while the code
+#: violated it.
+#:
+#: Every member is listed on purpose: a missing key raises ``KeyError`` rather than defaulting
+#: to 0, because 0 is ``NONE`` and would make an unranked sink look harmless.
+_SINK_SEVERITY: dict[TaintSink, int] = {
+    TaintSink.NONE: 0,
+    TaintSink.TOOL_CALL: 1,
+    TaintSink.FILE_WRITE: 3,
+    TaintSink.NETWORK_REQUEST: 3,
+    TaintSink.SECRET_ACCESS: 4,
+    TaintSink.AGENT_INSTRUCTION: 5,
+    TaintSink.LLM_PROMPT: 5,
+    TaintSink.SHELL_EXECUTION: 6,
+    TaintSink.CODE_EVAL: 6,
+}
+
 
 @dataclass
 class TaintState:
