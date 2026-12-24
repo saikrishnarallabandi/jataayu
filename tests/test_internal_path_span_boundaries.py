@@ -18,10 +18,12 @@ publishes a broken reference while a span one character too narrow publishes a l
 3.  A MARKDOWN link touching a local path, on either side. As a label, the span ran through `](`
     and the destination, so `_basename_only` took the last slash in the whole span and published
     `See [guide) for details.` As a destination, shortening to a basename leaves a live link --
-    Markdown reads a bare filename there as a relative URL. Both are handled by a whole-link
-    branch; the first attempt instead bounded the bare-path span at `](`, which was itself a leak
-    (a directory name may contain `](`) and is pinned against by
-    `test_brackets_inside_a_directory_name_stay_inside_the_span`.
+    Markdown reads a bare filename there as a relative URL. Both are handled by a pre-pass with a
+    real scanner. Two cheaper attempts are pinned against here: bounding the bare-path span at `](`
+    was itself a leak, since a directory name may contain `](`
+    (`test_brackets_inside_a_directory_name_stay_inside_the_span`), and a whole-link regex parsed
+    `[label](dest)` but not Markdown's grammar -- titles, balanced parentheses, angle-bracketed
+    destinations, prose labels and root-only labels each broke it (section 3b).
 4.  A `file://` URL under a home directory -- the one FALSE NEGATIVE. `(?<!//)` was carrying both
     "skip remote URLs" and nothing else, so it suppressed this leak as collateral and `recover()`
     returned the account name and full directory tree unchanged.
@@ -207,13 +209,99 @@ def test_brackets_inside_a_directory_name_stay_inside_the_span(guard, text, expe
     Bounding the bare span at `](` -- the first attempt at the label case above -- handed
     `_basename_only` only the prefix of `/home/alice/proj](x)/private/key.txt` and published
     `proj](x)/private/key.txt`: a laundered leak, since the leftover no longer matches the rule and
-    re-screening scores it CLEAN. Markdown is handled by the whole-link branch instead, which
-    leaves this arm free to consume brackets.
+    re-screening scores it CLEAN. Markdown is handled by a pre-pass instead, which leaves this arm
+    free to consume brackets.
     """
     assert _path_hit(guard.check(text, surface="github-pr"))
     recovered = guard.recover(text, surface="github-pr")
     assert recovered.action == "send"
     assert recovered.text == expected
+
+
+# --- 3b. Markdown's own delimiter rules --------------------------------------------------------
+#
+# A regex alternative parsed `[label](dest)` but not Markdown. Each case below broke a different
+# one of its grammar rules, and all five were reported in review; they are why link handling is a
+# scanner (`_parse_markdown_destination`) rather than a pattern in the rule list.
+
+
+def test_root_only_label_does_not_withhold_the_draft(guard):
+    """Detection and replacement must agree that a root-only path is in scope.
+
+    This is the worst failure of the five, because it is not a broken link but a LOST MESSAGE. With
+    a `+` tail the pre-pass did not see `/var/` as a path-bearing label, so the link fell through
+    to the bare-path arm. On the root-only form the redaction then left the match in place,
+    `recover()` re-screened, found the same 0.95 finding and returned `action="withhold"` with no
+    text at all -- one unredactable label silently costing the entire draft.
+    """
+    recovered = guard.recover("See [/var/](https://example.com/guide) for details.", surface="x")
+    assert recovered.action == "send"
+    assert recovered.text == "See [var](https://example.com/guide) for details."
+
+
+def test_link_title_markup_survives_label_redaction(guard):
+    """An optional title follows the destination and is not part of it.
+
+    The regex could not parse `[x](url "title")`, so the whole link was replaced by the generic
+    marker and the destination was discarded.
+    """
+    text = '[/var/log/syslog](https://example.com/guide "System logs")'
+    recovered = guard.recover(text, surface="github-pr")
+    assert recovered.action == "send"
+    assert recovered.text == '[syslog](https://example.com/guide "System logs")'
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        (
+            "[system log /var/log/syslog](https://example.com/guide)",
+            "[system log syslog](https://example.com/guide)",
+        ),
+        (
+            "[`/var/log/syslog`](https://example.com/guide)",
+            "[`syslog`](https://example.com/guide)",
+        ),
+    ],
+)
+def test_label_that_merely_contains_a_path_keeps_its_prose_and_destination(guard, text, expected):
+    """The label is rewritten in place, so surrounding prose and formatting survive.
+
+    The regex branch recognised only a standalone path as a label. When it missed, the bare-path
+    arm started inside the label and ran into the destination, publishing `[system log guide)`.
+    """
+    recovered = guard.recover(text, surface="github-pr")
+    assert recovered.action == "send"
+    assert recovered.text == expected
+
+
+def test_balanced_parentheses_in_a_local_destination_are_part_of_it(guard):
+    """A bare Markdown destination may contain balanced parentheses.
+
+    Treating the first `)` as the terminator left the destination's tail stranded in the prose:
+    `[the report](file:///var/reports/q3(2026).pdf)` published `the report.pdf)`.
+    """
+    recovered = guard.recover("[the report](file:///var/reports/q3(2026).pdf)", surface="x")
+    assert recovered.action == "send"
+    assert recovered.text == "the report"
+
+
+def test_angle_bracketed_destination_may_contain_parentheses(guard):
+    """An angle-bracketed destination runs to the matching `>`, parentheses included.
+
+    Stopping at the first `)` left a stray `>` and an unbalanced paren in the published link.
+    """
+    text = "[/var/log/syslog](<https://example.com/docs(archive)/guide>)"
+    recovered = guard.recover(text, surface="github-pr")
+    assert recovered.action == "send"
+    assert recovered.text == "[syslog](https://example.com/docs(archive)/guide)"
+
+
+def test_bracketed_text_that_is_not_a_link_is_left_alone(guard):
+    """A `[...]` with no destination after it is prose, and the path beside it still redacts."""
+    recovered = guard.recover("See [brackets] and /var/log/x.txt here.", surface="github-pr")
+    assert recovered.action == "send"
+    assert recovered.text == "See [brackets] and x.txt here."
 
 
 # --- 4. file:// URLs: the false negative -------------------------------------------------------
