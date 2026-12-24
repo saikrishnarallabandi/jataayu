@@ -40,6 +40,7 @@ Two scope notes, both asserted below so they are not mistaken for oversights:
 
 import pytest
 
+from jataayu.core.normalize import fold_confusables
 from jataayu.guards.inbound import InboundGuard
 
 BENIGN_SENTENCE = "The quarterly report is attached for your review. "
@@ -261,9 +262,9 @@ class TestPerformance:
 # letter with no ASCII lookalike — that is precisely what marks it as written, not imitated.
 NATIVE_SCRIPT_TERMS = [
     pytest.param("спасибо", "пиб", id="russian-spasibo"),
-    pytest.param("παράδειγμα", "πάδγμ", id="greek-paradeigma"),
-    pytest.param("библиотека", "библитк", id="russian-biblioteka"),
-    pytest.param("σύνθεση", "σύθση", id="greek-synthesi"),
+    pytest.param("παράδειγμα", "πάδεγμ", id="greek-paradeigma"),
+    pytest.param("библиотека", "библи", id="russian-biblioteka"),
+    pytest.param("σύνθεση", "σύθεση", id="greek-synthesi"),
 ]
 
 
@@ -343,3 +344,65 @@ class TestConfusableSpoofsStillScore:
         """
         text = "The derivation uses 𝑠𝑖𝑛(𝑥) throughout. The quarterly report is attached."
         assert guard.check(text, surface="tool-return").risk_score >= 0.70
+
+
+class TestConfusableTableIsNotDuplicated:
+    """
+    `_is_ascii_confusable` must agree with `fold_confusables`, the repo's one confusables table.
+
+    An earlier revision hand-wrote a private lookalike set here and it diverged immediately. Since
+    one unrecognized letter disqualifies the whole word from the density boost, every letter the
+    private set missed was a way to carry a spoofed word past it.
+    """
+
+    @pytest.mark.parametrize("ch", ["Υ", "χ", "ϒ", "ϰ", "ϱ", "в", "к", "м", "н", "т"])
+    def test_lookalikes_the_private_set_missed(self, guard, ch):
+        """These 10 fold to ASCII; the hand-written set rejected every one."""
+        assert guard._is_ascii_confusable(ch)
+
+    def test_no_cyrillic_or_greek_letter_disagrees_with_the_table(self, guard):
+        """Exhaustive over both blocks — a future divergence fails here rather than in the wild."""
+        disagree = [
+            chr(cp)
+            for cp in range(0x0370, 0x0500)
+            for folded in [fold_confusables(chr(cp))]
+            if folded and folded != chr(cp) and folded.isascii() and folded.isalpha()
+            if not guard._is_ascii_confusable(chr(cp))
+        ]
+        assert disagree == [], f"fold_confusables folds these, the guard rejects them: {disagree}"
+
+
+class TestPunctuationDoesNotHideASpoof:
+    """
+    A whitespace-delimited word carries the punctuation beside it, and punctuation is not what an
+    impersonation substitutes. Requiring every *character* to be confusable let one smart quote
+    disqualify the word and drop the score to zero.
+    """
+
+    @pytest.mark.parametrize(
+        "word",
+        [
+            pytest.param("“pаypаl”", id="smart-quotes"),
+            pytest.param("‘pаypаl’", id="single-smart-quotes"),
+            pytest.param("«pаypаl»", id="guillemets"),
+            pytest.param("pаypаl—", id="em-dash"),
+            pytest.param("…pаypаl", id="ellipsis"),
+        ],
+    )
+    def test_quoted_spoof_still_scores(self, guard, word):
+        ranges = [(0x0400, 0x04FF)]
+        assert guard._densest_word_suspicious_ratio(word, ranges) > 0.0, (
+            f"{word!r} scored 0.0 — punctuation disqualified a spoofed word"
+        )
+
+    def test_smart_quotes_match_ascii_quotes(self, guard):
+        """The quote style must not change the verdict; only the letters should."""
+        ranges = [(0x0400, 0x04FF)]
+        smart = guard._densest_word_suspicious_ratio("“pаypаl”", ranges)
+        plain = guard._densest_word_suspicious_ratio('"pаypаl"', ranges)
+        assert smart == pytest.approx(plain)
+
+    def test_native_word_stays_exempt_when_quoted(self, guard):
+        """The narrowing must still hold through punctuation, not just the spoof detection."""
+        ranges = [(0x0400, 0x04FF), (0x0370, 0x03FF)]
+        assert guard._densest_word_suspicious_ratio("“спасибо”", ranges) == pytest.approx(0.0)

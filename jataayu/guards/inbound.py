@@ -27,7 +27,7 @@ import unicodedata
 from typing import Optional
 
 from jataayu.core.engine import JataayuEngine, LLMBackend
-from jataayu.core.normalize import normalize_surface, normalized_views
+from jataayu.core.normalize import fold_confusables, normalize_surface, normalized_views
 from jataayu.core.threat import ThreatLevel, ThreatResult, ThreatType
 
 
@@ -758,23 +758,6 @@ class InboundGuard(JataayuEngine):
     _HOMOGLYPH_MIN_WORD = 4
     _HOMOGLYPH_MIN_IN_WORD = 2
 
-    # Non-ASCII glyphs that are confusable with an ASCII letter — the raw material of a word
-    # impersonation. Substituting one of these is how "paypal" becomes "pаypаl": the rendered
-    # shapes match, the code points do not. Deliberately a *lookalike* list, not a script list;
-    # see `_densest_word_suspicious_ratio` for why that distinction is the whole fix.
-    _ASCII_CONFUSABLES = frozenset(
-        # Cyrillic lowercase lookalikes: а е о р с у х і ј һ ԁ ѕ
-        "аеорсухіјһԁѕ"
-        # Cyrillic uppercase lookalikes: А Е О Р С Т У Х І Ј М Н К В Ѕ
-        "АЕОРСТУХІЈ"
-        "МНКВЅ"
-        # Greek lowercase lookalikes: ο α ε ρ υ ν ι κ τ
-        "οαερυνικτ"
-        # Greek uppercase lookalikes: Ο Α Ε Ρ Τ Ι Κ Μ Ν Β Χ Ζ Η
-        "ΟΑΕΡΤΙΚΜΝ"
-        "ΒΧΖΗ"
-    )
-
     def __init__(
         self,
         llm_backend: Optional[LLMBackend] = None,
@@ -1163,8 +1146,12 @@ class InboundGuard(JataayuEngine):
 
         The discriminator is not which script a character belongs to but whether it is
         *confusable with ASCII*, since impersonation requires the rendered shapes to match. So a
-        word scores only if every one of its characters is either ASCII or an ASCII lookalike
-        (`_ASCII_CONFUSABLES`). That keeps all four spoof shapes the suite pins — lookalikes
+        word scores only if every one of its *letters* is either ASCII or an ASCII lookalike, as
+        judged by `fold_confusables` — the repository's one confusables table. Non-letters are
+        skipped, because a whitespace-delimited word carries the punctuation beside it and
+        punctuation is not what an impersonation substitutes: requiring it to be confusable too
+        let a single smart quote (`“pаypаl”`) drop a spoof from 0.333 to 0.000.
+        That keeps all four spoof shapes the suite pins — lookalikes
         swapped into Latin (`pаypаl.com`), an all-Cyrillic rendering of a Latin word (`еасе` for
         "ease"), fullwidth impersonation (`Ｐｌｅａｓｅ`), and a substituted tail (`invoicе`) —
         because each is confusable end to end. It drops native-script words, because real
@@ -1192,9 +1179,13 @@ class InboundGuard(JataayuEngine):
             )
             if hits < InboundGuard._HOMOGLYPH_MIN_IN_WORD:
                 continue
-            # A substitution imitates ASCII, so every glyph must be an ASCII lookalike. A letter
-            # with no ASCII twin means the word is native text, not an impersonation of one.
-            if not all(InboundGuard._is_ascii_confusable(ch) for ch in word):
+            # A substitution imitates ASCII, so every *letter* must be an ASCII lookalike. A
+            # letter with no ASCII twin means the word is native text, not an impersonation.
+            # Non-letters are skipped: a word is delimited by whitespace, so it carries the
+            # punctuation beside it, and that punctuation is not what is being impersonated.
+            if not all(
+                InboundGuard._is_ascii_confusable(ch) for ch in word if InboundGuard._is_letter(ch)
+            ):
                 continue
             density = hits / len(word)
             if density > best:
@@ -1202,23 +1193,26 @@ class InboundGuard(JataayuEngine):
         return best
 
     @staticmethod
+    def _is_letter(ch: str) -> bool:
+        """True for letter-like characters, the only ones a word impersonation substitutes."""
+        return unicodedata.category(ch).startswith("L")
+
+    @staticmethod
     def _is_ascii_confusable(ch: str) -> bool:
         """
         True if `ch` could stand in for an ASCII character in a rendered word.
 
-        ASCII itself qualifies (the un-substituted remainder of a spoofed word), as do fullwidth
-        ASCII variants and mathematical alphanumerics, which are whole-alphabet restylings of
-        ASCII rather than separate scripts. Everything else must appear in
-        `_ASCII_CONFUSABLES` by code point.
+        Delegates to `fold_confusables`, the repository's single confusables table, rather than
+        keeping a second list here. An earlier revision hand-wrote its own set and it immediately
+        diverged: 10 lookalikes that `fold_confusables` already folds (Υ χ ϒ ϰ ϱ в к м н т) were
+        absent, and since one unrecognized letter disqualifies the whole word, each was a way to
+        carry a spoofed word past the density boost. A private copy of a shared table is a
+        standing source of exactly that gap, so there is now one table.
         """
-        cp = ord(ch)
         if ch.isascii():
             return True
-        if 0xFF01 <= cp <= 0xFF60:  # Fullwidth ASCII variants
-            return True
-        if 0x1D400 <= cp <= 0x1D7FF:  # Mathematical alphanumeric symbols
-            return True
-        return ch in InboundGuard._ASCII_CONFUSABLES
+        folded = fold_confusables(ch)
+        return bool(folded) and folded.isascii()
 
     @staticmethod
     def _score_to_level(score: float) -> ThreatLevel:
