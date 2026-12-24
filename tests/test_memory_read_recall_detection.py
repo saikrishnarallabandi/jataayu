@@ -494,3 +494,31 @@ class TestTheDangerousHopMustFollowTheRecall:
         trace.record("memory_write", untrusted=True, inbound_flagged=True, turn=1)
         trace.record("sync_blob", untrusted=False, turn=2)
         assert self._finding(trace.audit()) is None
+
+    def test_a_default_configured_rag_recall_self_matched_too(self):
+        """This PR is what made the case reachable with no configuration at all.
+
+        Issue #132 taught `is_memory_read` to recognise RAG-shaped names, and `context_fetch`
+        classifies as NETWORK -- a dangerous effect -- on a stock `EffectBoundary`. So a plain
+        two-call trace reported HIGH, with no `tool_effects` entry anywhere.
+        """
+        boundary = EffectBoundary()
+        assert boundary.is_memory_read("context_fetch") is True
+        assert boundary.classify("context_fetch") in _DANGEROUS_EFFECTS
+
+        trace = SessionTrace(session_id="s", boundary=boundary)
+        trace.record("save_memory", untrusted=True, inbound_flagged=True, turn=1)
+        trace.record("context_fetch", untrusted=False, turn=2)
+        result = trace.audit()
+        assert self._finding(result) is None
+        assert result.risk is AuditRisk.CLEAN
+
+    def test_that_same_rag_recall_still_alerts_on_a_separate_egress(self):
+        boundary = EffectBoundary()
+        trace = SessionTrace(session_id="s", boundary=boundary)
+        trace.record("save_memory", untrusted=True, inbound_flagged=True, turn=1)
+        trace.record("context_fetch", untrusted=False, turn=2)
+        trace.record("http_post", untrusted=False, turn=2)
+        finding = self._finding(trace.audit())
+        assert finding is not None
+        assert trace.events[finding.event_indices[2]].tool_name == "http_post"
