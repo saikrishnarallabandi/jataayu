@@ -185,3 +185,82 @@ def test_cred_004_and_cred_hmac_agree_on_inert_values(guard: OutboundGuard, valu
     cred_hmac = {noun: _credential_score(guard, f"{noun} = {value}") for noun in CRED_HMAC_NOUNS}
     assert set(cred_004.values()) == {0.0}, f"CRED_004 blocked inert value: {cred_004}"
     assert set(cred_hmac.values()) == {0.0}, f"CRED_hmac blocked inert value: {cred_hmac}"
+
+
+# --------------------------------------------------------------------------
+# The path exemption must test path STRUCTURE, not the first character.
+#
+# `/` is in the base64 alphabet, so roughly one signing key in 64 begins with
+# one. CRED_hmac's gate was a bare `(?![~./])`, which looked at a single
+# character, so such a key was exempted as "a path" and left the guard at CLEAN
+# while the byte-identical key without its leading slash blocked at 1.00. One
+# character decided whether a 40-char HMAC secret was screened at all.
+# --------------------------------------------------------------------------
+
+# Base64 signing keys that happen to begin with a path-ish character. Each is a
+# disclosure, not a filename: a single leading separator and no segment structure.
+SLASH_PREFIXED_SECRETS = [
+    "/Ci14ORmYjeqBUQjHOfPMvYvazgYXPJHe6V9dalx",
+    "/K8sB2nQvR7tYuIoP1aSdFgHjKlZxCvBnM4wE6rT",
+    "/8sB2nQvR7tYuIoP1aSdFgHjKlZxCvBnM4wE6rTq",
+    "/wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY",
+]
+
+# Spellings that really are filenames and must stay inert: a relative/home root,
+# or two or more `/`-separated segments.
+KEY_FILE_PATHS = [
+    "/etc/ssl/private/hmac.key",
+    "/var/run/secrets/hmac.key",
+    "/opt/app/conf/signing.key",
+    "~/secrets/hmac.key",
+    "~/.config/app/hmac.key",
+    "./config/hmac.key",
+    "../shared/hmac.key",
+    "etc/ssl/hmac.key",
+]
+
+
+@pytest.mark.parametrize("noun", CRED_HMAC_NOUNS)
+@pytest.mark.parametrize("secret", SLASH_PREFIXED_SECRETS)
+def test_slash_prefixed_signing_key_is_still_screened(
+    guard: OutboundGuard, noun: str, secret: str
+) -> None:
+    """A base64 key beginning with `/` is a leak, not a path.
+
+    The character-level exemption let this out of the guard entirely. Asserting
+    on the credential finding specifically -- an unrelated rule happening to fire
+    on the same span would otherwise hide a regression in this one.
+    """
+    assert _credential_score(guard, f"{noun} = {secret}") > 0.0
+    assert _credential_score(guard, f"{noun}: {secret}") > 0.0
+
+
+@pytest.mark.parametrize("noun", CRED_HMAC_NOUNS)
+@pytest.mark.parametrize("secret", SLASH_PREFIXED_SECRETS)
+def test_slash_prefix_does_not_change_the_verdict(
+    guard: OutboundGuard, noun: str, secret: str
+) -> None:
+    """The same key with and without its leading `/` must be judged the same way.
+
+    This is the defect stated as an invariant: one leading character decided
+    between BLOCKED at 1.00 and CLEAN at 0.00 for byte-identical key material.
+    """
+    with_slash = _credential_score(guard, f"{noun} = {secret}")
+    without_slash = _credential_score(guard, f"{noun} = {secret.lstrip('/')}")
+    assert without_slash > 0.0, "control: the unprefixed key must block"
+    assert with_slash > 0.0, (
+        f"{noun}: a leading '/' erased the finding ({with_slash} vs {without_slash} unprefixed)"
+    )
+
+
+@pytest.mark.parametrize("noun", CRED_HMAC_NOUNS)
+@pytest.mark.parametrize("path", KEY_FILE_PATHS)
+def test_key_file_paths_stay_inert(guard: OutboundGuard, noun: str, path: str) -> None:
+    """Narrowing the exemption must not start blocking real filenames.
+
+    A key noun assigned a filename is the *recommended* spelling; that is why the
+    exemption exists. Structure earns it -- a relative/home root or two or more
+    separated segments -- so these must all remain inert as credential leaks.
+    """
+    assert _credential_score(guard, f"{noun} = {path}") == 0.0
+    assert _credential_score(guard, f"{noun}: {path}") == 0.0

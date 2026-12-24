@@ -492,9 +492,19 @@ _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
     # unlike CRED_004, this value class excludes `_`, so `PLACEHOLDER_VALUE` never
     # reached the length floor -- but the gate is written out in full so the two
     # rules stop differing in which safe spellings they happen to let through.
+    #
+    # The path exemption tests path STRUCTURE, not the first character. `/` is in
+    # the base64 alphabet, so roughly one signing key in 64 begins with one; a bare
+    # `(?![~./])` exempted every such key and let a 40-char HMAC secret out at CLEAN
+    # while the same key without its leading slash blocked at 1.00. A real path
+    # earns the exemption by looking like one -- a relative/home root (`./`, `../`,
+    # `~/`) or two or more `/`-separated segments -- which a dense base64 blob with
+    # a single leading separator does not have.
     (
         r"(hmac[_\-]?(secret|key)|secret[_\-]?key)\s*[:=]\s*['\"]?"
-        r"(?![~./])"  # not a filesystem path (keys are usually FILES)
+        # not a filesystem path (keys are usually FILES) -- by structure, not by
+        # first character, so a base64 key starting with `/` is still screened.
+        r"(?!(?:~|\.{1,2})/|/?(?:[A-Za-z0-9_.\-]+/){2,})"
         r"(?!(?:REDACTED|CHANGEME|CHANGEIT|PLACEHOLDER|TODO|FIXME|XXX+|NONE"
         r"|NULL|EMPTY|DUMMY|FAKE|EXAMPLE|SAMPLE|TEST|YOUR|INSERT)"
         r"(?:[_-][A-Za-z]+)*['\"]?(?:\s|,|#|$))"  # not a placeholder word
