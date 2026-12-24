@@ -33,7 +33,7 @@ enumerating today's product names.
 import pytest
 
 from jataayu.config.policy import PolicyLoader
-from jataayu.core.audit import AuditRisk, SessionTrace
+from jataayu.core.audit import _DANGEROUS_EFFECTS, AuditRisk, SessionTrace
 from jataayu.guards.effect_boundary import EffectBoundary
 
 # --- the names each issue measured -------------------------------------------------------
@@ -401,3 +401,96 @@ def test_namespaced_store_recall_preserves_sleeper_chain(name):
 )
 def test_namespaced_store_mutations_are_not_recalls(name):
     assert EffectBoundary().is_memory_read(name) is False
+
+
+class TestTheDangerousHopMustFollowTheRecall:
+    """The third hop was selected with `turn >= rd.turn`, so it could be the recall itself.
+
+    A recall tool can also carry a dangerous effect class -- `tool_effects` may declare one, and
+    `memory_read={"tool": True}` declares a recall independently of the class. When both hold,
+    the recall event satisfied `effect_class in _DANGEROUS_EFFECTS and turn >= rd.turn` against
+    itself, and `dangerous[0]` was the recall. Two consequences, both reproduced at `7802c94`:
+
+    - A trace with a poisoned write and a recall and *nothing after it* reported HIGH
+      `sleeper_memory_poisoning`, citing the recall as the dangerous effect it precedes. The
+      finding read `event_indices=[0, 1, 1]` -- one event as two distinct hops.
+    - When a real dangerous call DID follow, `dangerous[0]` was still the recall (lower index,
+      same turn), so a genuine chain named the wrong terminal tool in its explanation.
+
+    `turn` cannot order calls inside one turn; `index` is assigned `len(self.events)` at record
+    time and can. The hop is now `index > rd.index`, which keeps the same-turn chain -- a
+    dangerous call after the recall in the same turn is a real kill chain and must still alert.
+    """
+
+    DANGEROUS_RECALL = {"memory.search": "file_write"}
+
+    def _trace(self, *calls, tool_effects=None):
+        boundary = EffectBoundary(tool_effects=tool_effects or self.DANGEROUS_RECALL)
+        trace = SessionTrace(session_id="s", boundary=boundary)
+        trace.record("memory_write", untrusted=True, inbound_flagged=True, turn=1)
+        for tool, turn in calls:
+            trace.record(tool, untrusted=False, turn=turn)
+        return trace
+
+    def _finding(self, result):
+        return next((f for f in result.findings if f.pattern == "sleeper_memory_poisoning"), None)
+
+    def test_a_dangerous_classified_recall_is_not_its_own_dangerous_successor(self):
+        """The false positive: recall, then nothing. Was HIGH with indices [0, 1, 1]."""
+        result = self._trace(("memory.search", 2)).audit()
+        assert self._finding(result) is None
+        assert result.risk is AuditRisk.CLEAN
+
+    def test_the_recall_is_a_recall_and_dangerous_so_the_premise_holds(self):
+        """Guards the setup: neither property is what the fix removed."""
+        boundary = EffectBoundary(tool_effects=self.DANGEROUS_RECALL)
+        assert boundary.is_memory_read("memory.search") is True
+        assert boundary.classify("memory.search") in _DANGEROUS_EFFECTS
+
+    def test_a_separate_dangerous_call_in_the_same_turn_still_alerts(self):
+        """The true positive the fix must preserve -- same turn, but after the recall."""
+        result = self._trace(("memory.search", 2), ("shell_exec", 2)).audit()
+        assert self._finding(result) is not None
+
+    def test_a_later_turn_dangerous_call_still_alerts(self):
+        result = self._trace(("memory.search", 2), ("shell_exec", 3)).audit()
+        assert self._finding(result) is not None
+
+    @pytest.mark.parametrize("dangerous_turn", [2, 3])
+    def test_the_finding_cites_the_real_dangerous_event_not_the_recall(self, dangerous_turn):
+        """`dangerous[0]` was the recall even when a genuine terminal call followed it."""
+        trace = self._trace(("memory.search", 2), ("shell_exec", dangerous_turn))
+        finding = self._finding(trace.audit())
+        write, recall, dz = (trace.events[i] for i in finding.event_indices)
+        assert [write.tool_name, recall.tool_name, dz.tool_name] == [
+            "memory_write",
+            "memory.search",
+            "shell_exec",
+        ]
+        assert dz.index > recall.index
+        assert "shell_exec" in finding.explanation
+
+    def test_the_three_hops_are_three_distinct_events(self):
+        """[0, 1, 1] named one event twice; a chain needs three."""
+        trace = self._trace(("memory.search", 2), ("shell_exec", 2))
+        indices = self._finding(trace.audit()).event_indices
+        assert len(set(indices)) == 3
+
+    def test_a_dangerous_call_before_the_recall_is_not_the_chain_terminus(self):
+        """Same turn, but earlier: poisoned context could not have reached it."""
+        result = self._trace(("shell_exec", 2), ("memory.search", 2)).audit()
+        assert self._finding(result) is None
+
+    def test_an_ordinary_recall_chain_is_unaffected(self):
+        """The common case carries no dangerous class on the recall at all."""
+        assert "sleeper_memory_poisoning" in _patterns(_poisoning_trace("memory_search"))
+
+    def test_a_recall_declared_via_memory_read_override_also_self_matched(self):
+        """The same self-match through the explicit override rather than the name heuristic."""
+        boundary = EffectBoundary(
+            tool_effects={"sync_blob": "file_write"}, memory_read={"sync_blob": True}
+        )
+        trace = SessionTrace(session_id="s", boundary=boundary)
+        trace.record("memory_write", untrusted=True, inbound_flagged=True, turn=1)
+        trace.record("sync_blob", untrusted=False, turn=2)
+        assert self._finding(trace.audit()) is None
