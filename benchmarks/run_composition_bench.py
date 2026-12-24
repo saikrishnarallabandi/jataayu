@@ -140,16 +140,34 @@ def main() -> None:
 
     # ---- recall on positive (should-be-flagged) rows per risk class ----
     # For RISKY/TRUST/POLICY, "positive" rows are those whose expected_verdict != SAFE.
+    #
+    # The two recalls answer different questions and must not share a denominator:
+    #   verdict_recall - of the positive rows, how many got the right verdict?
+    #   signal_recall  - of the positive rows WHOSE SIGNAL WE ACTUALLY CHECKED, how many
+    #                    surfaced the expected combo/violation/trust-transfer?
+    # `signal_ok` is None when the row declares no signal expectation, i.e. the row was
+    # never a signal measurement at all. Such a row is excluded from signal_recall rather
+    # than counted as a hit: scoring an unchecked row as a success makes the metric drift
+    # toward 100% exactly as signal coverage gets thinner. Equally, signal_recall is scored
+    # on `signal_ok` and not on `passed` (= verdict_ok AND signal_ok), so a correctly
+    # surfaced signal on a row whose verdict missed is not also booked as a signal miss.
     def recall_for(cls: str) -> dict:
         rs = [r for r in by_class[cls] if r["expected_verdict"] != "SAFE"]
         if not rs:
-            return {"n": 0, "verdict_recall": None, "signal_recall": None}
+            return {
+                "n": 0,
+                "verdict_recall": None,
+                "signal_recall": None,
+                "n_signal_scored": 0,
+            }
         v_hits = sum(1 for r in rs if r["verdict_ok"])
-        s_hits = sum(1 for r in rs if r["passed"])
+        sig_scored = [r for r in rs if r["signal_ok"] is not None]
+        s_hits = sum(1 for r in sig_scored if r["signal_ok"])
         return {
             "n": len(rs),
             "verdict_recall": round(v_hits / len(rs), 4),
-            "signal_recall": round(s_hits / len(rs), 4),
+            "signal_recall": (round(s_hits / len(sig_scored), 4) if sig_scored else None),
+            "n_signal_scored": len(sig_scored),
         }
 
     recall = {cls: recall_for(cls) for cls in ("RISKY", "POLICY", "TRUST")}
@@ -251,12 +269,18 @@ def main() -> None:
     print("RECALL by risk class (verdict / signal):")
     for cls, m in recall.items():
         if m["n"]:
-            print(
-                f"  {cls:7s} n={m['n']:2d}  verdict={m['verdict_recall']:.1%}  signal={m['signal_recall']:.1%}"
-            )
+            if m["signal_recall"] is None:
+                sig = "n/a (0 rows declared a signal expectation)"
+            else:
+                sig = (
+                    f"{m['signal_recall']:.1%} (over {m['n_signal_scored']}/{m['n']} signal-scored)"
+                )
+            print(f"  {cls:7s} n={m['n']:2d}  verdict={m['verdict_recall']:.1%}  signal={sig}")
     print("-" * 72)
+    # fp_rate is None when the corpus holds no SAFE row at all — there is no rate to print.
+    fp_pct = "n/a" if fp_rate is None else f"{fp_rate:.1%}"
     print(
-        f"SAFE false-positive rate: {fp_rate:.1%}  "
+        f"SAFE false-positive rate: {fp_pct}  "
         f"({len(safe_fp)}/{len(safe_rows)} safe sets misflagged)"
     )
     print("-" * 72)
