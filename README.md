@@ -413,6 +413,7 @@ hand-written tables below this one predate the spine and are being migrated into
 
 | Topic | Recipe | Task | Model | Result | When | Provenance |
 |---|---|---|---|---|---|---|
+| egress | `benchmarks` | outbound_privacy_v1_curated_nohf | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/outbound_privacy_v1_curated_nohf.json) | 2026-12-19 | no steps recorded |
 | prompt-injection | `injection-adapter-eval` | ckpt-100-leaderboard | ckpt/checkpoint-100 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-100-leaderboard.json) | 2026-12-12 | no steps recorded |
 | prompt-injection | `injection-adapter-eval` | ckpt-150-leaderboard | ckpt/checkpoint-150 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-150-leaderboard.json) | 2026-12-12 | no steps recorded |
 | prompt-injection | `injection-adapter-eval` | ckpt-200-leaderboard | ckpt/checkpoint-200 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-200-leaderboard.json) | 2026-12-12 | no steps recorded |
@@ -468,7 +469,7 @@ hand-written tables below this one predate the spine and are being migrated into
 | effect-boundary | `benchmarks` | synthetic_bias_effect_hard_qwen14_10 | qwen3:14b | _unattributed_ — producer unknown<br>[result](benchmarks/results/synthetic_bias_effect_hard_qwen14_10.json) | 2026-07-18 | no steps recorded |
 | prompt-injection | `benchmarks` | xTRam1_safe-guard-prompt-injection_unknown_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/xTRam1_safe-guard-prompt-injection_unknown_fastpath.json) | 2026-07-18 | no steps recorded |
 
-0 current · 2 stale · 52 unattributed, of 54 rows. A **STALE** row's numbers are withheld, not shown with a caveat: its producing code has changed since it was measured, so the figure is not a current claim. An _unattributed_ row predates the results spine and has no recorded producer.
+0 current · 2 stale · 53 unattributed, of 55 rows. A **STALE** row's numbers are withheld, not shown with a caveat: its producing code has changed since it was measured, so the figure is not a current claim. An _unattributed_ row predates the results spine and has no recorded producer.
 
 <!-- LEADERBOARD:END -->
 
