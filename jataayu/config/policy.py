@@ -234,6 +234,136 @@ def _reject_surfaces_block(raw: dict, where: str = "") -> None:
         )
 
 
+class _DuplicatePolicyKey(ValueError):
+    """A policy file defined the same mapping key twice.
+
+    Its own class so `_load_yaml`'s broad `except Exception` can re-raise it with the
+    file name attached instead of flattening it into "Failed to parse policy file".
+    """
+
+
+def _no_duplicate_pairs(pairs: list[tuple[Any, Any]]) -> dict:
+    """Build a dict from key/value pairs, refusing a repeated key.
+
+    Both YAML and JSON resolve a duplicate mapping key by last-wins, silently. In a
+    security policy that silence is the whole problem: `forbidden_capabilities: [exec]`
+    followed by `forbidden_capabilities: []` in the same block parses clean and drops
+    the ban, and nothing in the loaded Policy records that a line was discarded.
+
+    from_dir() already logs a WARNING when one *file* replaces another file's agent
+    entry, on the stated principle that a complete replacement is never silent. A
+    duplicate key inside a single file performs the identical replacement, so it gets
+    the same treatment — raised rather than warned, because unlike the cross-file case
+    there is no legitimate overlay pattern it could be expressing.
+    """
+    seen: dict[Any, Any] = {}
+    for key, value in pairs:
+        if key in seen:
+            raise _DuplicatePolicyKey(
+                f"{key!r} is defined more than once in the same block. YAML and JSON "
+                f"both resolve this by keeping only the last value, so the earlier "
+                f"one — and any security setting it carried — would be dropped "
+                f"without warning. Remove the duplicate, or merge the two blocks."
+            )
+        seen[key] = value
+    return seen
+
+
+def _make_unique_key_loader() -> type:
+    """Build a SafeLoader subclass that rejects duplicate mapping keys.
+
+    Deferred to call time because PyYAML is an optional dependency: importing it at
+    module scope would break the JSON fallback path _load_yaml() exists to provide.
+    """
+    import yaml  # type: ignore[import]
+
+    class _UniqueKeySafeLoader(yaml.SafeLoader):
+        # Merge-key tag. A `<<:` pair is an instruction, not a key, and flatten_mapping()
+        # replaces it with the referenced mapping's pairs.
+        _MERGE_TAG = "tag:yaml.org,2002:merge"
+
+        # Tag PyYAML resolves a bare `=` key to. It has no SafeConstructor entry, so
+        # construct_object() raises on it; flatten_mapping() is what normally rewrites the
+        # tag to a plain string first. The duplicate check runs before that, so it has to
+        # do the same normalization itself or a bare `=` becomes a parse error.
+        _VALUE_TAG = "tag:yaml.org,2002:value"
+
+        def _key_of(self, key_node, deep):  # type: ignore[no-untyped-def]
+            """The comparable form of a key node, without tripping on the `=` tag."""
+            if key_node.tag == self._VALUE_TAG:
+                return key_node.value
+            return self.construct_object(key_node, deep=deep)
+
+        def _check_own_keys(self, node, deep):  # type: ignore[no-untyped-def]
+            """Reject a key written twice in this mapping, and in anything it merges in.
+
+            Each merge operand is a mapping a human wrote, so a key repeated *inside* one
+            is the same authoring mistake as a key repeated in the containing block —
+            and it is invisible from the outside. flatten_mapping() copies an operand's
+            pairs into the parent without ever constructing it, so `construct_mapping` is
+            never called on the operand and its own duplicates are never seen. That is
+            how `<<: {forbidden_capabilities: [exec], forbidden_capabilities: []}` dropped
+            a capability ban while loading clean through the very check added to stop
+            exactly that. Descend explicitly.
+
+            Merge operands are checked INDEPENDENTLY of the parent, never pooled with it:
+            an operand supplying `mode` and the parent overriding `mode` is the normal
+            merge, and YAML's own precedence (explicit wins over merged) resolves it.
+            Pooling them would reject that, which is the regression the pre-flatten check
+            was ordered this way to avoid in the first place.
+            """
+            own_keys = []
+            for key_node, value_node in node.value:
+                if key_node.tag == self._MERGE_TAG:
+                    # `<<: *a` is one mapping; `<<: [*a, *b]` is a sequence of them.
+                    operands = (
+                        value_node.value
+                        if isinstance(value_node, yaml.nodes.SequenceNode)
+                        else [value_node]
+                    )
+                    for operand in operands:
+                        if isinstance(operand, yaml.nodes.MappingNode):
+                            self._check_own_keys(operand, deep)
+                    continue
+                own_keys.append(self._key_of(key_node, deep))
+            _no_duplicate_pairs([(key, None) for key in own_keys])
+
+        def construct_mapping(self, node, deep=False):  # type: ignore[no-untyped-def]
+            # Check the node's OWN keys, BEFORE flatten_mapping() runs.
+            #
+            # Order matters in both directions here. Checking after the flatten would
+            # reject `<<: *base` plus an explicit override of one of base's keys — the
+            # normal use of a merge key (`mode: observe` over the base's
+            # `mode: enforce`), which works today and must keep working: after
+            # flattening, the override and the merged-in value are two pairs with the
+            # same key. Checking before it, and skipping the `<<` pairs themselves,
+            # leaves exactly the duplicates a human wrote twice in one block. YAML's
+            # own merge semantics (explicit key wins over merged) are then applied by
+            # the parent, unchanged.
+            #
+            # "Skipping the `<<` pairs" means not pooling an operand's keys with the
+            # parent's — not declining to look inside the operand at all; see
+            # _check_own_keys.
+            self._check_own_keys(node, deep)
+            return super().construct_mapping(node, deep=deep)
+
+    return _UniqueKeySafeLoader
+
+
+class _LazyUniqueKeyLoader:
+    """Stands in for the loader class until PyYAML is known to be importable."""
+
+    _cached: Optional[type] = None
+
+    def __call__(self, stream):  # type: ignore[no-untyped-def]
+        if _LazyUniqueKeyLoader._cached is None:
+            _LazyUniqueKeyLoader._cached = _make_unique_key_loader()
+        return _LazyUniqueKeyLoader._cached(stream)
+
+
+_UniqueKeyLoader = _LazyUniqueKeyLoader()
+
+
 # Keys this format used to accept, parse into AgentPolicy, and hand to no guard.
 #
 # Each was documented in the example file and reachable on the dataclass, so a user who
@@ -704,8 +834,12 @@ class PolicyLoader:
           The intended pattern is one authoritative file per agent; use separate
           agent names if you need compositional overrides, or a single file.
           A ``WARNING`` is logged when an agent key is defined in more than one
-          file so the replacement is never silent.
-        - **Surfaces** — same last-file-wins, full replacement per surface key.
+          file so the replacement is never silent.  The same replacement written
+          *within* one file — a duplicate mapping key — raises instead: see
+          ``_no_duplicate_pairs``.  There is no overlay pattern it could express,
+          so it is refused rather than warned about.
+        - **Surfaces** — a ``surfaces:`` block raises in every file; see
+          ``_reject_surfaces_block``.
         - **Defaults** — first file wins; subsequent ``defaults:`` blocks are
           ignored.  Prefix the defaults file ``00-defaults.yml`` to make this
           predictable.  An ignored block is still **validated** (so a dead or
@@ -866,23 +1000,31 @@ class PolicyLoader:
 
     @staticmethod
     def _load_yaml(path: str) -> dict:
-        """Load a YAML file, falling back to JSON if PyYAML is not available."""
+        """Load a YAML file, falling back to JSON if PyYAML is not available.
+
+        Duplicate mapping keys raise rather than last-wins — see `_no_duplicate_pairs`.
+        """
         try:
             import yaml  # type: ignore[import]
 
             with open(path, "r") as f:
-                return yaml.safe_load(f) or {}
+                return yaml.load(f, Loader=_UniqueKeyLoader) or {}  # noqa: S506
         except ImportError:
-            # Graceful degradation — try JSON
+            # Graceful degradation — try JSON. `object_pairs_hook` gets the same
+            # duplicate check: json.load() is last-wins exactly like safe_load().
             import json
 
             try:
                 with open(path, "r") as f:
-                    return json.load(f)
+                    return json.load(f, object_pairs_hook=_no_duplicate_pairs)
+            except _DuplicatePolicyKey:
+                raise
             except Exception:
                 raise ImportError(
                     "PyYAML is required to load .yml policy files. Install with: pip install pyyaml"
                 )
+        except _DuplicatePolicyKey as e:
+            raise ValueError(f"{path}: {e}") from e
         except Exception as e:
             raise ValueError(f"Failed to parse policy file {path!r}: {e}") from e
 
