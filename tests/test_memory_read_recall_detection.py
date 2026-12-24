@@ -428,7 +428,7 @@ class TestMemoryReadInheritsPerKey:
     def test_it_is_not_swept_into_extra(self):
         """A recognised field left out of the `extra` exclusion list appears in both places."""
         agent = self._policy({"memory_read": {"local.recall": True}}).get_agent_policy("svc")
-        assert "memory_read" not in agent.extra
+        assert not hasattr(agent, "extra")
 
 
 @pytest.mark.parametrize(
