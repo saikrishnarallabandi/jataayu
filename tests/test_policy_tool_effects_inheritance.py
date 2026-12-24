@@ -190,3 +190,89 @@ class TestTheCompletenessTestGapThatAllowedThis:
             assert got == expected, f"{field_name} did not inherit from defaults:"
             if isinstance(expected, (list, dict)):
                 assert got is not defaults[field_name], f"{field_name} aliases defaults:"
+
+
+class TestRecallValidationRunsOnEveryBlock:
+    """`memory_read:` is validated and canonicalized where it is WRITTEN, not where it is used.
+
+    Two defects, one root cause: the validator was a closure inside `_parse_agent`, and the
+    per-key merge keyed on raw tool names.
+
+    1. A defaults-only policy was never validated at all — `_parse_agent` does not run until
+       something asks for an agent — so a malformed recall value loaded clean and raised from
+       `get_agent_policy()` on every authorization request instead of at load.
+    2. Merging on raw keys handed `EffectBoundary` one declaration from each block whose names
+       collapse to a single canonical tool. Its collision check — which is about two entries in
+       ONE block silently discarding a declaration — cannot tell that apart from a genuine
+       ambiguity, so a case-differing agent override made every request for that agent raise.
+    """
+
+    def test_a_malformed_recall_value_in_defaults_only_raises_at_load(self):
+        with pytest.raises(ValueError, match="defaults: memory_read"):
+            PolicyLoader.from_dict(
+                {"version": 1, "defaults": {"memory_read": {"crm.lookup": "true"}}}
+            )
+
+    def test_a_defaults_only_policy_still_resolves_its_recall_map(self):
+        policy = PolicyLoader.from_dict(
+            {"version": 1, "defaults": {"memory_read": {"Vector_Store.Search": True}}}
+        )
+        assert policy.get_agent_policy("").memory_read == {"vector_store.search": True}
+
+    def test_an_agent_override_differing_only_in_case_wins_instead_of_raising(self):
+        agent = PolicyLoader.from_dict(
+            {
+                "version": 1,
+                "defaults": {"memory_read": {"CRM.Lookup": True}},
+                "agents": {"svc": {"memory_read": {"crm.lookup": False}}},
+            }
+        ).get_agent_policy("svc")
+        assert agent.memory_read == {"crm.lookup": False}
+        # The boundary is what used to reject this policy outright; build it and ask.
+        assert EffectBoundary(policy=agent).is_memory_read("CRM.Lookup") is False
+
+    def test_two_colliding_entries_in_one_block_are_still_rejected(self):
+        with pytest.raises(ValueError, match="differ only in case"):
+            PolicyLoader.from_dict(
+                {
+                    "version": 1,
+                    "defaults": {"memory_read": {"CRM.Lookup": True, "crm.lookup": False}},
+                }
+            )
+
+    def test_a_collision_inside_an_agent_block_names_that_agent(self):
+        with pytest.raises(ValueError, match=r"agents\.svc: memory_read"):
+            PolicyLoader.from_dict(
+                {"version": 1, "agents": {"svc": {"memory_read": {"X.Y": True, "x.y": False}}}}
+            )
+
+    def test_a_non_string_recall_key_is_rejected(self):
+        with pytest.raises(ValueError, match="must be tool-name strings"):
+            PolicyLoader.from_dict({"version": 1, "defaults": {"memory_read": {7: True}}})
+
+    def test_a_non_mapping_recall_block_is_rejected(self):
+        with pytest.raises(ValueError, match="memory_read must be a mapping"):
+            PolicyLoader.from_dict({"version": 1, "defaults": {"memory_read": ["crm.lookup"]}})
+
+    def test_a_malformed_recall_value_in_defaults_is_not_blamed_on_the_agent(self):
+        with pytest.raises(ValueError, match="defaults: memory_read") as exc:
+            PolicyLoader.from_dict(
+                {
+                    "version": 1,
+                    "defaults": {"memory_read": {"crm.lookup": "true"}},
+                    "agents": {"svc": {}},
+                }
+            )
+        assert "agents.svc" not in str(exc.value)
+
+    def test_discarded_secondary_defaults_are_validated_where_written(self, tmp_path):
+        """from_dir keeps the FIRST file's defaults, so a check that ran only on the winner
+        would drop a later file's malformed recall map before anything looked at it."""
+        (tmp_path / "00-first.yml").write_text(
+            "version: 1\ndefaults:\n  memory_read:\n    good.tool: true\n"
+        )
+        (tmp_path / "01-second.yml").write_text(
+            'version: 1\ndefaults:\n  memory_read:\n    bad.tool: "yes"\n'
+        )
+        with pytest.raises(ValueError, match="01-second.yml: defaults: memory_read"):
+            PolicyLoader.from_dir(str(tmp_path))

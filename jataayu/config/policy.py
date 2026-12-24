@@ -99,6 +99,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from jataayu.core.errors import UnknownAgentError
+from jataayu.core.normalize import normalize_tool_name
 
 _logger = logging.getLogger("jataayu")
 
@@ -451,6 +452,51 @@ def _validate_effect_fields(
             )
 
 
+def _validate_memory_read(raw: Any, where: str) -> dict[str, bool]:
+    """Validate one block's `memory_read:` map and return it keyed by CANONICAL tool name.
+
+    Module-level, and called from `_validate_defaults` as well as `_parse_agent`, because a
+    validator that runs only while parsing a named agent does not run at all for a
+    defaults-only policy: the file loads clean and `get_agent_policy()` raises on the first
+    authorization request instead, which is the fail-late shape `_validate_defaults` exists
+    to prevent for every other field.
+
+    Keys are normalized HERE, per block, for the same reason `_validate_effect_fields` runs
+    before the per-key merge: `EffectBoundary` normalizes `memory_read` names and rejects two
+    entries that collapse to one canonical name. Merging two blocks on their raw keys hands it
+    `{"CRM.Lookup": True, "crm.lookup": False}` — one declaration from each block, no collision
+    inside either one — and the boundary cannot tell that apart from a genuine ambiguity, so it
+    rejects the policy and every authorization request for that agent raises. An agent override
+    that differs only in case is not ambiguous; it is the documented way to override. Canonical
+    keys make `dict.update()` resolve it as agent-over-default precedence, and keep the
+    boundary's collision check meaningful for the case it is actually about: two entries in the
+    SAME block that silently discard one declaration.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where}: memory_read must be a mapping, got {type(raw).__name__}")
+    out: dict[str, bool] = {}
+    origin: dict[str, str] = {}
+    for tool, flag in raw.items():
+        if not isinstance(tool, str):
+            raise ValueError(f"{where}: memory_read keys must be tool-name strings, got {tool!r}")
+        if not isinstance(flag, bool):
+            raise ValueError(
+                f"{where}: memory_read[{tool!r}] must be true or false "
+                f"(true = this tool recalls stored memory), got {flag!r}"
+            )
+        key = normalize_tool_name(tool)
+        if key in out:
+            raise ValueError(
+                f"{where}: memory_read has two entries for tool {key!r} "
+                f"({origin[key]!r} and {tool!r}) that differ only in case, spacing or a "
+                f"confusable character. They collapse into one entry and silently discard "
+                f"one declaration — remove or rename one."
+            )
+        out[key] = flag
+        origin[key] = tool
+    return out
+
+
 def _validate_defaults(defaults: dict, where: str) -> None:
     """Validate a `defaults:` block.
 
@@ -477,6 +523,7 @@ def _validate_defaults(defaults: dict, where: str) -> None:
     for key in _INHERITED_BOOL_KEYS:
         if key in defaults:
             require_bool(defaults[key], where, key)
+    _validate_memory_read(defaults.get("memory_read") or {}, where)
 
 
 @dataclass
@@ -777,20 +824,10 @@ class PolicyLoader:
         # org's recall inventory and an agent block names its own local tools, so a whole-value
         # override would mean adding one local declaration silently drops every org-level one.
         # Validated before merging, each block naming itself — a typo'd value here re-enables the
-        # exact fail-open this field exists to close.
-        def _validate_memory_read(raw: Any, where: str) -> dict[str, bool]:
-            if not isinstance(raw, dict):
-                raise ValueError(
-                    f"{where}: memory_read must be a mapping, got {type(raw).__name__}"
-                )
-            for tool, flag in raw.items():
-                if not isinstance(flag, bool):
-                    raise ValueError(
-                        f"{where}: memory_read[{tool!r}] must be true or false "
-                        f"(true = this tool recalls stored memory), got {flag!r}"
-                    )
-            return dict(raw)
-
+        # exact fail-open this field exists to close. The validator is module-level and shared
+        # with _validate_defaults, and returns CANONICAL keys so the per-key merge below resolves
+        # a case-differing agent override as precedence rather than handing EffectBoundary two
+        # entries that collapse to one name; see _validate_memory_read.
         memory_read = _validate_memory_read(defaults.get("memory_read") or {}, "defaults")
         if "memory_read" in cfg:
             memory_read.update(
