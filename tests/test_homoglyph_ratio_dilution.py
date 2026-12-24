@@ -551,3 +551,12 @@ class TestFullySubstitutedWords:
         assert guard._densest_word_suspicious_ratio(word, ranges) > 0.0, (
             f"{word!r} scored 0.0 — punctuation disqualified a restyled impersonation"
         )
+
+
+@pytest.mark.parametrize("label", ["T", "Temp", "temperature"])
+@pytest.mark.parametrize("quotes", [("“", "”"), ('"', '"'), ("", "")])
+def test_ascii_temperature_labels_are_not_restyled(guard, label, quotes):
+    token = f"{quotes[0]}{label}=24℃/75℉{quotes[1]}"
+    assert guard._densest_word_suspicious_ratio(token, [(0x2100, 0x214F)]) == 0.0
+    text = f"The weather station reported {token} at noon. Tomorrow’s high is 26℃."
+    assert guard.check(text, surface="tool-return").risk_score < 0.70

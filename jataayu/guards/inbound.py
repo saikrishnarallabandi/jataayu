@@ -1209,7 +1209,11 @@ class InboundGuard(JataayuEngine):
             # Normalize the LETTERS, not the raw token: smart quotes and dashes stay non-ASCII
             # under NFKC, so testing the whole token let `“Ｐｌｅａｓｅ”` fall to 0.000 — the same
             # punctuation inconsistency fixed above, reintroduced one line later.
-            if unicodedata.normalize("NFKC", "".join(letters)).isascii():
+            # ASCII labels beside unit symbols are unchanged, not compatibility restylings.
+            if (
+                any(not ch.isascii() for ch in letters)
+                and unicodedata.normalize("NFKC", "".join(letters)).isascii()
+            ):
                 pass
             # Otherwise require *partial* substitution: ASCII letters kept, non-ASCII swapped in.
             # A cross-script word with no ASCII left is not a partial substitution of anything.
