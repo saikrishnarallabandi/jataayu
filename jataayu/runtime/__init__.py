@@ -13,6 +13,8 @@ from jataayu import (
     jataayu_recover_outbound,
     jataayu_vet_skill,
 )
+from jataayu.core.normalize import normalize_surface
+from jataayu.surfaces.profiles import SURFACE_PROFILES
 
 SCHEMA_VERSION = 1
 # Host aliases carry effects here, never independently in JavaScript/Python adapters.
@@ -26,6 +28,24 @@ TOOL_EFFECTS = {
     "memory_search": "read",
 }
 MEMORY_TOOLS = {"memory_search", "memory_get"}
+
+# Surfaces on which `strictProtectedNames` replaces `protectedNames`.
+#
+# Derived from SURFACE_PROFILES rather than hand-listed: the profile table is this
+# library's own answer to "is this destination outbound-strict", and a second hand-kept
+# list at the adapter boundary silently disagreed with it. It listed three names, while
+# the table declares nine, so `telegram-group`, `discord-group`, `github-comment`,
+# `email`, `whatsapp`, `public` and `unknown` took the ordinary name list even though
+# `profiles.py` says of telegram-group "Treat like group-chat for outbound privacy".
+#
+# ADAPTER_STRICT_SURFACES holds the names that exist only at this boundary and so have
+# no profile row to derive from; `whatsapp-group` is the host's name for a surface the
+# table knows only as `whatsapp`. Keep this set minimal -- a name that belongs in the
+# table belongs in the table.
+ADAPTER_STRICT_SURFACES = {"whatsapp-group"}
+STRICT_NAME_SURFACES = ADAPTER_STRICT_SURFACES | {
+    surface for surface, profile in SURFACE_PROFILES.items() if profile.get("outbound_strict")
+}
 
 
 def fingerprint():
@@ -106,7 +126,10 @@ def dispatch(request):
             result = jataayu_check_tool_return(content, tool_name=request.get("tool_name"))
     elif op in ("outbound", "recover"):
         names = config.get("protectedNames", [])
-        if surface in ("whatsapp-group", "group-chat", "discord-channel"):
+        # normalize_surface() is what every profile lookup underneath already applies, so a
+        # raw `in` test here answered False for "Group-Chat" / "group chat" while the guard
+        # itself resolved the very same surface to its strict profile.
+        if normalize_surface(surface) in STRICT_NAME_SURFACES:
             names = config.get("strictProtectedNames", names)
         if op == "outbound":
             result = jataayu_check_outbound(content, surface, protected_names=names, **policy)

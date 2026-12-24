@@ -76,10 +76,12 @@ def summarize(lines):
                     "excluded_unstamped": 0,
                     "excluded_error": 0,
                     "excluded_unsanitized": 0,
+                    "excluded_unknown_surface": 0,
                     "consumed_quarantined": 0,
                     "consumed_unstamped": 0,
                     "consumed_error": 0,
                     "consumed_unsanitized": 0,
+                    "consumed_unknown_surface": 0,
                     "consumed_ineligible": 0,
                     "silent_consumption_defects": 0,
                 }
@@ -92,10 +94,12 @@ def summarize(lines):
                 "excluded_unstamped",
                 "excluded_error",
                 "excluded_unsanitized",
+                "excluded_unknown_surface",
                 "consumed_quarantined",
                 "consumed_unstamped",
                 "consumed_error",
                 "consumed_unsanitized",
+                "consumed_unknown_surface",
                 "consumed_ineligible",
             ):
                 sg[field] += _int_count(row.get(field))

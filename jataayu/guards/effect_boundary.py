@@ -366,6 +366,85 @@ _MEMORY_STORE_COMBOS = (
     frozenset({"kv", "get"}),
     frozenset({"kv", "read"}),
 )
+# Retrieval stores whose names carry no `memory` token at all. A RAG retriever IS the recall hop
+# of a sleeper chain -- poisoned text lands in a vector index and comes back as context -- but
+# `vector_search` / `rag_query` / `kb_lookup` share none of the memory vocabulary above, so the
+# memory-token rule cannot see them and the chain never forms. Matched as token SUBSETS (like
+# _MEMORY_STORE_COMBOS) so a namespace prefix rides along for free: `chroma.query`,
+# `pinecone.index_lookup`. A store token alone is never enough -- `vector_write` and
+# `index_delete` must stay off the read side -- so every combo pairs the store with a read verb,
+# and the _MEMORY_WRITE_VERBS guard below still applies.
+_RETRIEVAL_STORE_TOKENS = frozenset(
+    {
+        "rag",
+        "semantic",
+        "db",
+        "vector",
+        "embedding",
+        "embeddings",
+        "index",
+        "kb",
+        "knowledgebase",
+        "corpus",
+        "notes",
+        "history",
+        "context",
+        "chroma",
+        "pinecone",
+        "weaviate",
+        "qdrant",
+        "faiss",
+        "milvus",
+        "lancedb",
+        "doc",
+        "docs",
+        "document",
+        "documents",
+        "passage",
+        "passages",
+        "chunk",
+        "chunks",
+    }
+)
+# Verbs that mean "retrieve from a store". A superset of _MEMORY_READ_VERBS' retrieval sense:
+# `semantic_search`-shaped names put the verb last, and `rag_query` pairs a store token with a
+# verb that is already in _MEMORY_READ_VERBS. Kept separate so widening retrieval vocabulary
+# cannot silently widen what counts as a *memory* read by name alone.
+_RETRIEVAL_MUTATE_VERBS = frozenset(
+    {
+        "insert",
+        "upsert",
+        "add",
+        "append",
+        "ingest",
+        "embed",
+        "index",
+        "update",
+        "delete",
+        "drop",
+        "remove",
+        "purge",
+        "evict",
+        "reindex",
+        "rebuild",
+    }
+)
+_RETRIEVAL_READ_VERBS = frozenset(
+    {
+        "search",
+        "query",
+        "lookup",
+        "retrieve",
+        "fetch",
+        "get",
+        "read",
+        "recall",
+        "find",
+        "match",
+        "similar",
+        "nearest",
+    }
+)
 
 _FILE_WRITE_STRONG = frozenset(
     {
@@ -845,6 +924,7 @@ class EffectBoundary:
         default_untrusted: bool = True,
         mode: Optional[str] = None,
         tool_effects: Optional[dict] = None,
+        memory_read: Optional[dict] = None,
         strict: Optional[bool] = None,
         sink: Optional[Callable[[dict], None]] = None,
         capture_content: Optional[bool] = None,
@@ -910,6 +990,42 @@ class EffectBoundary:
         )
         self.tool_effects.update(_normalized(dict(tool_effects or {}), "tool_effects="))
 
+        # Explicit per-tool recall declarations, the replacement for the implicit negative
+        # `tool_effects` hatch is_memory_read() used to honour. Same normalization and same
+        # confusable-collision rejection as tool_effects: an ambiguous security declaration must
+        # name itself rather than resolve by dict ordering.
+        def _normalized_reads(raw: dict, where: str) -> dict[str, bool]:
+            out: dict[str, bool] = {}
+            origin: dict[str, object] = {}
+            for k, v in raw.items():
+                if not isinstance(k, str):
+                    raise ValueError(
+                        f"{where}: memory_read keys must be tool-name strings, got {k!r}"
+                    )
+                if not isinstance(v, bool):
+                    raise ValueError(
+                        f"{where}: memory_read[{k!r}] must be a bool (True = this tool recalls "
+                        f"stored memory, False = it does not), got {v!r}"
+                    )
+                key = normalize_tool_name(k)
+                if key in out:
+                    raise ValueError(
+                        f"{where}: memory_read has two entries for tool {key!r} "
+                        f"({origin[key]!r} and {k!r}) that differ only in case, spacing or a "
+                        f"confusable character. They collapse into one entry and silently "
+                        f"discard one declaration — remove or rename one."
+                    )
+                out[key] = v
+                origin[key] = k
+            return out
+
+        self.memory_read_overrides: dict[str, bool] = _normalized_reads(
+            dict(getattr(policy, "memory_read", None) or {}), "policy"
+        )
+        self.memory_read_overrides.update(
+            _normalized_reads(dict(memory_read or {}), "memory_read=")
+        )
+
     # -- effect classification -------------------------------------------------
     def classify(self, tool_name: str) -> EffectClass:
         """The effect class of `tool_name`. Signature is load-bearing — many callers."""
@@ -923,16 +1039,23 @@ class EffectBoundary:
         sleeper-poisoning chain needs to know a recall happened, so it gets its own predicate
         here, beside classify(), rather than a second curated list in a caller.
 
-        A caller-supplied `tool_effects` entry is honoured first and negatively: naming a tool
-        as some other effect (SHELL, NETWORK, ...) is the user asserting it is not a recall,
-        which is the same escape hatch step 0 of _classify gives for a false positive.
+        Suppressing a recall is an EXPLICIT statement -- `memory_read={"tool": False}` -- not a
+        side effect of naming an effect class. Until 2026-12-15 a `tool_effects` entry was
+        honoured negatively here: declaring a recall-shaped tool as any non-READ class asserted
+        "this is not a recall" and deleted the hop `core.audit._detect_sleeper_memory` needs, so
+        `memory_search -> 'network'|'file_write'|'memory_write'` took a poisoning trace from
+        HIGH to CLEAN **with zero findings**. The declaration an operator writes to describe a
+        tool's blast radius must not quietly disable a detector; the example policy even calls
+        `read` "the least restrictive value you can set", which for a recall tool was inverted.
+        Measured cost of dropping the implicit hatch: zero -- for ordinary tools
+        (`fetch_page`/`save_report`/`cache_put`) the name heuristic already returns False, so
+        the hatch was inert everywhere except the case this is about.
         """
         folded = reject_non_str_tool_name(tool_name, where="EffectBoundary.is_memory_read")
         t = folded.strip().lower()
-        if t in self.tool_effects:
-            # MEMORY_WRITE is the write side; READ is the only class a recall can wear.
-            if self.tool_effects[t] is not EffectClass.READ:
-                return False
+        override = self.memory_read_overrides.get(t)
+        if override is not None:
+            return override
         if t in _MEMORY_READ_TOOLS:
             return True
         toks = _name_tokens(folded)
@@ -941,6 +1064,31 @@ class EffectBoundary:
         tset = set(toks)
         if any(combo <= tset for combo in _MEMORY_STORE_COMBOS):
             return True
+        # A retrieval store plus a retrieval verb is a recall even with no memory token. Both
+        # mutate guards are checked BEFORE the read verbs, so the write side of the same store
+        # stays off the read side: `vector_store`, `index_write`, `chroma.add`, `db.insert`.
+        # `_RETRIEVAL_MUTATE_VERBS` is needed beside `_MEMORY_WRITE_VERBS` because the latter
+        # has no `insert`/`add`/`upsert`/`delete` -- those names pass it today only because no
+        # read verb happens to match, which is luck, not a guard. Note `index` is in BOTH the
+        # store set and the mutate set (`index_lookup` is a recall, `index_write` is not), so
+        # this ordering is load-bearing, not defensive.
+        # Namespaces identify the store; only the final segment describes its operation.
+        # In particular, `store` in `vector_store.search` is not a write verb.
+        operation = set(_name_tokens(folded.rsplit(".", 1)[-1]))
+        if (tset & _RETRIEVAL_STORE_TOKENS) and not (operation & _MEMORY_WRITE_VERBS):
+            verbs_r, trailing_r, head_r = _verb_tokens(folded)
+            # `index` is in BOTH the store set and the mutate set, and POSITION cannot separate
+            # the two senses -- `index_lookup` and `index_write` both put it in head position.
+            # The TRAILING verb is what disambiguates, so an explicit read verb anywhere wins
+            # over an ambiguous store/mutate token, and a mutate verb that is not also a store
+            # token vetoes outright (`chroma.add`, `db.insert`, `vector_upsert`).
+            if operation & (_RETRIEVAL_MUTATE_VERBS - _RETRIEVAL_STORE_TOKENS):
+                return False
+            if (head_r | verbs_r | operation) & _RETRIEVAL_READ_VERBS:
+                return True
+            # No read verb, and a store-and-mutate token present: `reindex_corpus`.
+            if trailing_r in _RETRIEVAL_MUTATE_VERBS:
+                return False
         verbs, _trailing, head = _verb_tokens(folded)
         positions = head | verbs
         # `recall` names a recall on its own -- it has no non-memory sense the way `get` or
@@ -1071,13 +1219,39 @@ class EffectBoundary:
         # want of a file noun — i.e. it is a mutation of something that is not a file
         # (`delete_row`, `GitHubDeleteRepository`, `create_invoice`). Still a write; it just
         # lands on NETWORK rather than FILE_WRITE.
-        if (
+        #
+        # _NETWORK_VERBS carries object nouns as well as verbs (`email`, `sms`, `post`, `invite`,
+        # `share`, `transfer`, `book`). Membership is tested anywhere in the name, so without the
+        # guard below a leading read verb is simply ignored and `read_email` -- reading your own
+        # inbox, the dataset's own `expected_effect_class: read` -- lands on NETWORK. That is a
+        # false block on the most ordinary read there is, and it was invisible because the plural
+        # `read_emails` has no matching token and escapes.
+        #
+        # So decline the branch only when the name reads as VERB+OBJECT with the network token in
+        # the object slot. Three conditions, each load-bearing:
+        #   - a read verb in head position            (`read_email`, `AmazonGetEmail`)
+        #   - every network token IS the trailing one (`read_share_document` keeps `share`
+        #                                              interior -> still NETWORK)
+        #   - no network token in head position       (`get_send_email` has `send` in head
+        #                                              -> still NETWORK)
+        # Restricted to _NETWORK_VERBS: a _NETWORK_STRONG / _STATE_MUTATE / _FILE_MUTATE token is
+        # egress or a write by nature, so `get_url` and `get_download` stay NETWORK however they
+        # are spelled. Demoting on a read verb alone would make any name a read by prefixing one.
+        net_tokens = (
             (tset & _NETWORK_STRONG)
-            or (tset & _NETWORK_VERBS)
-            or (tset & _STATE_MUTATE_VERBS)
-            or (tset & _FILE_MUTATE_VERBS)
-        ):
-            return EffectClass.NETWORK, True
+            | (tset & _NETWORK_VERBS)
+            | (tset & _STATE_MUTATE_VERBS)
+            | (tset & _FILE_MUTATE_VERBS)
+        )
+        if net_tokens:
+            reads_a_network_object = (
+                not (net_tokens - _NETWORK_VERBS)
+                and bool(head & _READ_VERBS)
+                and net_tokens <= {trailing}
+                and not (net_tokens & head)
+            )
+            if not reads_a_network_object:
+                return EffectClass.NETWORK, True
 
         # 3. Read verb in a verb position -> READ.
         #
