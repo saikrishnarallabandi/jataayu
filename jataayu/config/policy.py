@@ -315,7 +315,7 @@ _RECOGNIZED_AGENT_KEYS = frozenset(
 )
 
 
-def _reject_dead_keys(cfg: dict, where: str) -> None:
+def _reject_dead_keys(cfg: dict, where: str, *, agent_name: str | None = None) -> None:
     """Reject any key no guard reads: the five with a known replacement, and the rest.
 
     Two classes, one posture. A key in _DEAD_KEYS gets its specific message naming the
@@ -327,10 +327,37 @@ def _reject_dead_keys(cfg: dict, where: str) -> None:
     Accepting an unknown key silently is strictly worse than refusing it: the refusal is
     at least visible, and the operator who typo'd a denylist key believes a prohibition
     is in force that was never parsed.
+
+    `name` is the one key that is neither: it is not a setting a guard reads, but it IS
+    what AgentPolicy.to_dict() emits to identify the agent, so refusing it outright makes
+    this library's own export unloadable — Policy.to_dict() -> YAML -> load_policy() is a
+    documented boundary, and get_agent_policy() runs a dict back through _parse_agent().
+    A round trip must survive. It is accepted ONLY in an agent block, and only where it
+    repeats that block's own key: a value CONTRADICTING the key is refused, because
+    silently preferring one of two disagreeing names would attach a policy to an agent the
+    file does not name — the same enforcement-you-did-not-write failure the rest of this
+    function exists to prevent.
+
+    `agent_name` is keyword-only and has no usable default on purpose. The `defaults:`
+    block calls this with none, and a `name:` there names nobody — defaults apply to every
+    agent — so it must keep being refused as unrecognized. Inferring "agent block" from
+    the absence of a name would make that hole reopen silently, which is how the key got
+    missed in the first place.
     """
     for key in cfg:
         if key in _DEAD_KEYS:
             raise ValueError(f"{where}: {key}: {_DEAD_KEYS[key]}. {_DEAD_KEY_SUFFIX}")
+        if key == "name" and agent_name is not None:
+            declared = cfg["name"]
+            if declared != agent_name:
+                raise ValueError(
+                    f"{where}: name: {declared!r} contradicts the agent block's own key "
+                    f"{agent_name!r}. The block key is the agent's identity; a `name:` "
+                    f"inside it is accepted only when it repeats that key, because "
+                    f"preferring either one would bind this policy to an agent the file "
+                    f"does not name."
+                )
+            continue
         if key not in _RECOGNIZED_AGENT_KEYS:
             near = difflib.get_close_matches(str(key), sorted(_RECOGNIZED_AGENT_KEYS), n=1)
             hint = f" Did you mean {near[0]!r}?" if near else ""
@@ -777,7 +804,7 @@ class PolicyLoader:
 
         Every field inherits from `defaults:` when the agent block omits it.
         """
-        _reject_dead_keys(cfg, f"agents.{name}")
+        _reject_dead_keys(cfg, f"agents.{name}", agent_name=name)
 
         def inherited_list(key: str) -> list[str]:
             """Resolve a list field from the agent block, else `defaults:`, naming whichever
