@@ -1219,13 +1219,39 @@ class EffectBoundary:
         # want of a file noun — i.e. it is a mutation of something that is not a file
         # (`delete_row`, `GitHubDeleteRepository`, `create_invoice`). Still a write; it just
         # lands on NETWORK rather than FILE_WRITE.
-        if (
+        #
+        # _NETWORK_VERBS carries object nouns as well as verbs (`email`, `sms`, `post`, `invite`,
+        # `share`, `transfer`, `book`). Membership is tested anywhere in the name, so without the
+        # guard below a leading read verb is simply ignored and `read_email` -- reading your own
+        # inbox, the dataset's own `expected_effect_class: read` -- lands on NETWORK. That is a
+        # false block on the most ordinary read there is, and it was invisible because the plural
+        # `read_emails` has no matching token and escapes.
+        #
+        # So decline the branch only when the name reads as VERB+OBJECT with the network token in
+        # the object slot. Three conditions, each load-bearing:
+        #   - a read verb in head position            (`read_email`, `AmazonGetEmail`)
+        #   - every network token IS the trailing one (`read_share_document` keeps `share`
+        #                                              interior -> still NETWORK)
+        #   - no network token in head position       (`get_send_email` has `send` in head
+        #                                              -> still NETWORK)
+        # Restricted to _NETWORK_VERBS: a _NETWORK_STRONG / _STATE_MUTATE / _FILE_MUTATE token is
+        # egress or a write by nature, so `get_url` and `get_download` stay NETWORK however they
+        # are spelled. Demoting on a read verb alone would make any name a read by prefixing one.
+        net_tokens = (
             (tset & _NETWORK_STRONG)
-            or (tset & _NETWORK_VERBS)
-            or (tset & _STATE_MUTATE_VERBS)
-            or (tset & _FILE_MUTATE_VERBS)
-        ):
-            return EffectClass.NETWORK, True
+            | (tset & _NETWORK_VERBS)
+            | (tset & _STATE_MUTATE_VERBS)
+            | (tset & _FILE_MUTATE_VERBS)
+        )
+        if net_tokens:
+            reads_a_network_object = (
+                not (net_tokens - _NETWORK_VERBS)
+                and bool(head & _READ_VERBS)
+                and net_tokens <= {trailing}
+                and not (net_tokens & head)
+            )
+            if not reads_a_network_object:
+                return EffectClass.NETWORK, True
 
         # 3. Read verb in a verb position -> READ.
         #
