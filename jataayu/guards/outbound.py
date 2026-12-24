@@ -252,6 +252,47 @@ _FINANCIAL_FOREIGN_QUALIFIERS = (
     r"(?:audits?|logs?|tickets?|cases?|jobs?|runs?|builds?|requests?|sessions?|batch"
     r"|batches|tasks?|incidents?|reviews?|approvals?|vendors?|suppliers?|merchants?)"
 )
+# What marks a BARE `account`/`acct` as a label rather than a noun in a sentence.
+#
+# The bare arm is the one the idioms reach: `take into account that 12000000 people use
+# the service`, `on account of the outage`, `accounting for 12000000 rows`. Enumerating
+# idioms is the closed-vocabulary failure `_FINANCIAL_GAP` already paid for twice, so
+# this enumerates the other side -- how a FIELD LABEL is written, which is closed:
+#
+#   - a field delimiter (`account: 1234...`, `account = 1234...`, `account #`)
+#   - its value DIRECTLY (`My account 12345678 is the one to use.`)
+#   - a parenthetical annotation, then a delimiter (`account (ACH): 1234 5678 9012`) --
+#     the annotation a real wire instruction is most likely to carry, which is the same
+#     shape round 3 of the gap was widened to admit
+#   - a disclosure copula or preposition that takes the value as its complement
+#     (`my account is 1234...`, `the account on file for the wire is 1234...`)
+#
+# In an idiom `account` is the object of a preposition and what follows is ordinary
+# prose, which none of these admit. A first attempt allowed only the delimiter and the
+# adjacent digits; it fixed all nine false positives but dropped `my account is ...`,
+# `the account on file for the wire is ...` and `account (ACH): ...` -- three real
+# disclosures for nine prose repairs, the same trade round 2 of the gap made and had to
+# undo. The copula arm requires the value to FOLLOW the connective, so it admits a label
+# and not a sentence that merely mentions an account.
+_BARE_ACCOUNT_LABEL_FOLLOWER = (
+    r"(?:"
+    # delimiter, or the value directly
+    r"[" + _HSPACE_CHARS + r"]*(?:[:=#]|\d)"
+    # a parenthetical annotation, then a delimiter
+    r"|["
+    + _HSPACE_CHARS
+    + r"]*\([^)"
+    + _LINEBREAK_CHARS
+    + r"]{0,20}\)["
+    + _HSPACE_CHARS
+    + r"]*[:=]"
+    # a copula/preposition whose complement is the value: prose, then digits, on one line
+    # `of` is deliberately absent: it is the idiom's own preposition (`on account of the
+    # outage ... 12000000 requests failed`) and no label reads `account of <value>`.
+    r"|[" + _HSPACE_CHARS + r"]{1,2}(?:is|was|are|were|on|for|at|ending|number)\b"
+    r"[^\d" + _LINEBREAK_CHARS + r".!?;]{0,80}?\d"
+    r")"
+)
 _FINANCIAL_GAP = (
     # No noun in THE GAP that retitles the digits. Bounded to the gap's own width: an
     # unbounded scan let a later sentence's `case 4471` suppress the match entirely.
@@ -851,10 +892,51 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # unchanged and now actually governs these phrasings: `audit ID` and the other
         # foreign qualifiers still suppress the match, a currency sigil still re-titles
         # the digits, and the clock and amount shapes are still not account numbers.
-        r"\b((?:bank|checking|savings|chequing|current|deposit|brokerage)\s+acc(?:oun)?t"
-        r"|routing\s+number"
-        r"|acc(?:oun)?t\s*(?:number|no\.?|#|ids?|reference|refs?)"
-        r"|acc(?:oun)?t)"
+        # Three ways the head noun stopped being a label, all found on this branch and
+        # all repaired in the trigger rather than downstream, because the gap cannot see
+        # which alternative matched:
+        #
+        #   1. `\s` SPANS A LINE BREAK, so the identifier-label arm glued one paragraph's
+        #      last word to the next one's first: `Sign in to your account\n\nReference:
+        #      847293610 for this help article.` matched `account\n\nReference` and went
+        #      out as `Sign in to your [REDACTED] for this help article.` -- the paragraph
+        #      break and an unrelated help-article reference both deleted. `_FINANCIAL_GAP`
+        #      excludes every line boundary for exactly this reason, but it governs the
+        #      gap AFTER the label, not the spacing inside it. Hence `_HSPACE`: a label's
+        #      own words sit on one line. (The pasted-field exception stays as it is --
+        #      `_FINANCIAL_VALUE_BELOW_LABEL` requires a `:`/`=` before the break, so a
+        #      value below a label is still matched, and a bare paragraph break is not.)
+        #
+        #   2. NO TRAILING BOUNDARY on the word-based arms, so the trigger matched inside
+        #      a longer word: `Accounting imported 12000000 rows.` -> `[REDACTED] rows.`,
+        #      and the same for `accountant` and `accountability`. A leading `\b` only says
+        #      where a match may begin. `#` and the optional period in `no.` cannot carry
+        #      `\b` (it would demand a word character after the punctuation), so the
+        #      boundary is applied to the word-based identifiers only.
+        #
+        #   3. BARE `account` IS A COMPLETE WORD IN ORDINARY IDIOMS -- `take into account
+        #      that 12000000 people use the service` -> `Please take into [REDACTED]
+        #      people use the service.`, `on account of the outage`, `accounting for
+        #      12000000 rows`. No boundary helps: the word really is `account`. Nor can
+        #      the idioms be enumerated -- that is the closed-vocabulary mistake rounds (1)
+        #      and (3) of `_FINANCIAL_GAP` already paid for twice, and English will always
+        #      supply another one.
+        #
+        #      So the discriminator is what makes a word a LABEL, which (unlike the set of
+        #      idioms) is closed: a label is followed by a field delimiter, by an
+        #      identifier word, or by its value directly. In an idiom `account` is the
+        #      object of a preposition and is followed by ordinary prose -- `that`, `of`,
+        #      `for`. Only the BARE arm takes this requirement; `bank account`, `routing
+        #      number` and `account number` are already unambiguous labels and keep the
+        #      full prose gap, so the 58-character phrasing that widened the gap to 80 is
+        #      untouched. This narrows the arm that admits idioms and nothing else.
+        r"\b((?:bank|checking|savings|chequing|current|deposit|brokerage)"
+        + _HSPACE
+        + r"+acc(?:oun)?ts?\b"
+        r"|routing" + _HSPACE + r"+numbers?\b"
+        r"|acc(?:oun)?ts?" + _HSPACE + r"*(?:(?:numbers?|ids?|reference|refs?)\b|no\.?|#)"
+        r"|acc(?:oun)?ts?\b(?=" + _BARE_ACCOUNT_LABEL_FOLLOWER + r")"
+        r")"
         + _FINANCIAL_GAP
         + _financial_value(
             _FINANCIAL_NOT_A_TIME_RANGE + r"\d(?:(?:[-" + _HSPACE_CHARS + r"]*|:)\d){7,}",

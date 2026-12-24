@@ -1899,3 +1899,128 @@ def test_ssn_numeric_column_does_not_extend_fixed_width_value(guard, ssn, separa
     recovered = guard.recover(text, surface="group-chat")
     assert "6789" not in recovered.text
     assert recovered.text.endswith(f"{separator}42")
+
+
+# ---------------------------------------------------------------------------
+# The account trigger as a LABEL -- three ways it stopped being one
+#
+# Widening the trigger to the bare head noun (so `account ID:`, `account no:` and
+# `account:` stopped leaking full account numbers) made it reachable by text that
+# names no account at all. Each test below asserts on what `recover()` puts on the
+# WIRE, not on `is_safe`: the harm here is that ordinary prose was rewritten, and a
+# rule that merely flags is not what mangled the sender's sentence.
+# ---------------------------------------------------------------------------
+
+
+class TestTheAccountTriggerIsALabel:
+    # `\s` spans a line break, so the identifier-label arm joined one paragraph's last
+    # word to the next one's first and the span covered both.
+    @pytest.mark.parametrize(
+        ("text", "survives"),
+        [
+            (
+                "Sign in to your account\n\nReference: 847293610 for this help article.",
+                "847293610",
+            ),
+            ("Close the acct\n\nTicket: 847293610 is unrelated.", "847293610"),
+            ("Please review the account\n\nID: 55123890 belongs to the audit.", "55123890"),
+        ],
+    )
+    def test_a_label_does_not_span_a_paragraph_break(self, guard, text, survives):
+        recovered = guard.recover(text, surface="group-chat")
+
+        assert recovered.text == text, (
+            f"A paragraph break was consumed as label spacing: {recovered.text!r}"
+        )
+        assert survives in recovered.text
+
+    # A leading `\b` only says where a match may BEGIN. Without a trailing boundary the
+    # trigger matched inside a longer word and claimed the sentence's own number.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Accounting imported 12000000 rows.",
+            "Accounting for 12000000 rows takes a while.",
+            "The accountant reconciled 12000000 line items.",
+            "Accountability reviews covered 12000000 events.",
+        ],
+    )
+    def test_the_trigger_does_not_match_inside_a_longer_word(self, guard, text):
+        recovered = guard.recover(text, surface="group-chat")
+
+        assert recovered.text == text, f"`account` matched inside a longer word: {recovered.text!r}"
+
+    # No word boundary helps here -- the word really is `account`. In an idiom it is the
+    # object of a preposition, and what follows is prose rather than a value.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Please take into account that 12000000 people use the service.",
+            "We take account of the 12000000 users in the forecast.",
+            "On account of the outage 12000000 requests failed.",
+        ],
+    )
+    def test_an_idiom_is_not_an_account_label(self, guard, text):
+        recovered = guard.recover(text, surface="group-chat")
+
+        assert recovered.text == text, f"An idiom was read as an account label: {recovered.text!r}"
+
+    # What the narrowing must NOT cost.
+    #
+    # These are the arms a plausible narrowing of the bare arm actually breaks -- not
+    # the ones easiest to keep. Requiring only a delimiter or adjacent digits (the first
+    # attempt here) passes `account: 1234...` and `My account 12345678` while silently
+    # dropping every row below, which is the round-2 error this module already paid for
+    # once: narrowing a pattern and deleting a detector look identical in a suite that
+    # only tests the false positives.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # copula -- the value is the complement, not an adjacent token
+            "my account is 1234 5678 9012",
+            "her account was 4521 8899 0317",
+            # a prose label, 30+ characters before the value
+            "the account on file for the wire is 1234 5678 9012",
+            # the annotation a real wire instruction carries
+            "account (ACH): 1234 5678 9012",
+            # value directly adjacent, mid-sentence
+            "My account 12345678 is the one to use.",
+            "her account 4521 8899 0317 should be credited",
+            # the explicit-label arms, which keep the full prose gap
+            "account number: 1234 5678 9012",
+            "account no. 1234 5678 9012",
+            "account #: 1234 5678 9012",
+            "account ID: 1234 5678 9012",
+            "account reference: 1234 5678 9012",
+            "acct number: 1234 5678 9012",
+            "acct 98765432",
+            "checking account: 1234 5678 9012",
+            "brokerage account 1234 5678 9012",
+            "routing number: 123456789",
+        ],
+    )
+    def test_narrowing_the_trigger_keeps_real_disclosures(self, guard, text):
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"A real account disclosure stopped matching: {text!r}"
+
+        recovered = guard.recover(text, surface="group-chat")
+        for digits in ("9012", "0317", "12345678", "98765432", "123456789"):
+            if digits in text:
+                assert digits not in recovered.text, (
+                    f"Account digits reached the wire: {recovered.text!r}"
+                )
+
+    # The pasted-field exception is deliberate and must survive the `_HSPACE` change: a
+    # value below a `:`/`=` delimiter is still a disclosure. Only a BARE paragraph break
+    # (no delimiter) stops being label spacing.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Account number:\n4521889903174455",
+            "account:\n1234 5678 9012",
+            "Bank account =\n4521889903174455",
+        ],
+    )
+    def test_a_value_below_a_delimited_label_is_still_matched(self, guard, text):
+        result = guard.check(text, surface="group-chat")
+        assert not result.is_safe, f"A pasted field below a label stopped matching: {text!r}"
