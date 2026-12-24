@@ -34,6 +34,7 @@ import pytest
 
 from jataayu.config.policy import PolicyLoader
 from jataayu.core.audit import _DANGEROUS_EFFECTS, AuditRisk, SessionTrace
+from jataayu.core.normalize import normalize_tool_name
 from jataayu.guards.effect_boundary import EffectBoundary
 
 # --- the names each issue measured -------------------------------------------------------
@@ -342,6 +343,55 @@ class TestMemoryReadInheritsPerKey:
             {"version": 1, "defaults": {"memory_read": dict(self.ORG_READS)}}
         )
         assert policy.get_agent_policy("").memory_read == self.ORG_READS
+
+    def test_a_canonical_merge_key_is_not_stored_as_the_lookup_key(self):
+        """`normalize_tool_name` is not idempotent, so storing its output misses the override.
+
+        It folds confusables BEFORE lowercasing, so a character that only matches the
+        confusable table once lowercased survives pass 1 and folds on pass 2:
+        `RecordԀex` -> `recordԁex` -> `recorddex`. Keying `AgentPolicy.memory_read` by the
+        once-normalized name let `EffectBoundary` normalize it a second time at construction
+        while `is_memory_read` normalized the called name only once — different keys, so the
+        declaration silently did nothing and the recall hop vanished.
+
+        The canonical name is a MERGE key; the stored key is the operator's own spelling, so
+        configured and called names each get exactly one pass.
+        """
+        name = "RecordԀex"
+        assert normalize_tool_name(name) != normalize_tool_name(normalize_tool_name(name))
+
+        agent = self._policy({"memory_read": {name: True}}).get_agent_policy("svc")
+        assert name in agent.memory_read
+        assert EffectBoundary(policy=agent).is_memory_read(name) is True
+
+    def test_a_non_idempotent_name_in_defaults_also_reaches_the_predicate(self):
+        policy = PolicyLoader.from_dict(
+            {"version": 1, "defaults": {"memory_read": {"RecordԀex": True}}}
+        )
+        agent = policy.get_agent_policy("")
+        assert EffectBoundary(policy=agent).is_memory_read("RecordԀex") is True
+
+    def test_a_non_idempotent_name_and_its_ascii_twin_still_construct(self):
+        """They differ after one pass and collide only after two — not a policy ambiguity."""
+        agent = self._policy(
+            {"memory_read": {"RecordԀex": True, "RecordDex": False}}
+        ).get_agent_policy("svc")
+        boundary = EffectBoundary(policy=agent)
+        assert boundary.is_memory_read("RecordԀex") is True
+        assert boundary.is_memory_read("RecordDex") is False
+
+    def test_the_case_differing_override_still_merges_as_precedence(self):
+        """Guards the fix this one sits on top of: canonical MERGE keys are still required."""
+        policy = PolicyLoader.from_dict(
+            {
+                "version": 1,
+                "defaults": {"memory_read": {"CRM.Lookup": True}},
+                "agents": {"svc": {"memory_read": {"crm.lookup": False}}},
+            }
+        )
+        agent = policy.get_agent_policy("svc")
+        assert len(agent.memory_read) == 1
+        assert EffectBoundary(policy=agent).is_memory_read("CRM.Lookup") is False
 
     def test_no_agent_aliases_the_defaults_dict(self):
         policy = PolicyLoader.from_dict(

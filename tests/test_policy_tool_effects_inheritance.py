@@ -214,10 +214,22 @@ class TestRecallValidationRunsOnEveryBlock:
             )
 
     def test_a_defaults_only_policy_still_resolves_its_recall_map(self):
+        """Keyed by the operator's own spelling, and the declaration reaches the predicate.
+
+        This asserted the stored key was the CANONICAL name, which turned out to be the defect
+        itself: `normalize_tool_name` is not idempotent, so a stored canonical key gets a
+        second fold inside `EffectBoundary` that `is_memory_read` does not give the called
+        name. The canonical name is the MERGE key; what matters here is that the declaration
+        is honoured, so ask the predicate rather than the dict.
+        """
         policy = PolicyLoader.from_dict(
             {"version": 1, "defaults": {"memory_read": {"Vector_Store.Search": True}}}
         )
-        assert policy.get_agent_policy("").memory_read == {"vector_store.search": True}
+        agent = policy.get_agent_policy("")
+        assert agent.memory_read == {"Vector_Store.Search": True}
+        boundary = EffectBoundary(policy=agent)
+        assert boundary.is_memory_read("Vector_Store.Search") is True
+        assert boundary.is_memory_read("vector_store.search") is True
 
     def test_an_agent_override_differing_only_in_case_wins_instead_of_raising(self):
         agent = PolicyLoader.from_dict(
