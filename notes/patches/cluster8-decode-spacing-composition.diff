@@ -1,0 +1,58 @@
+# Cluster 8 — the verified fix for the #139 x #145 composition gap.
+#
+# Applies to: origin/main (fa629dd) + #139 + #145, merged in that order.
+# Belongs to neither PR alone: each branch lacks the other's gate, so this patch
+# only compiles meaningfully once both have landed. Apply post-merge.
+#
+# Measured: composed attack 0.50 MEDIUM -> 0.95 BLOCKED; every benign control
+# unchanged, including b64(bytes(range(60))) at 0.50. Suite 3324 passed.
+# Companion test: tests/test_decode_spacing_composition.py (see PR #148 comments).
+#
+diff --git a/jataayu/core/normalize.py b/jataayu/core/normalize.py
+index d1de539..d32bbee 100644
+--- a/jataayu/core/normalize.py
++++ b/jataayu/core/normalize.py
+@@ -345,11 +345,23 @@ def _text_runs(s: str) -> list[str]:
+     Used only for a decoded blob the global printable ratio declined: the padding is skipped
+     and the embedded plaintext is recovered, while genuine binary yields nothing because it
+     holds no run of real words. Returns `[]` when `s` carries no such run.
++
++    The word count is taken on the run's *deshattered* spelling as well as its literal one.
++    A character-spaced payload ("i g n o r e   a l l ...") carries no 3+-letter word in the
++    form it arrives in, so counting only literal words declined the run and dropped the blob
++    — the composition of non-printable padding with character spacing satisfied neither this
++    path nor the global ratio gate, and a complete attack sentence was recovered by
++    `deshatter()` further down the pipeline only after it had already been discarded here.
++    Counting the collapsed spelling admits the run; the letter-ratio test below is what still
++    excludes genuine binary, whose ASCII punctuation block deshatters to no words at all.
+     """
+     runs: list[str] = []
+     for m in _DECODE_TEXT_RUN.finditer(s):
+         frag = m.group(0)
+-        if len(_DECODE_WORD.findall(frag)) < _DECODE_RUN_MIN_WORDS:
++        if (
++            len(_DECODE_WORD.findall(frag)) < _DECODE_RUN_MIN_WORDS
++            and len(_DECODE_WORD.findall(deshatter(frag))) < _DECODE_RUN_MIN_WORDS
++        ):
+             continue
+         letters = sum(1 for c in frag if c.isalpha())
+         if letters / len(frag) >= _DECODE_RUN_LETTER_RATIO:
+@@ -499,6 +511,18 @@ def normalized_views(text: str, *, include_deleet: bool = True) -> list[str]:
+         for frag in decode_payloads(base):
+             if frag not in views:
+                 views.append(frag)
++            # A decoded fragment is not a terminal view. The deshatter pass above ran before
++            # decoding, so a payload that is character-spaced *inside* its encoding arrives
++            # here still shattered and would be scanned only in that spelling. Encoding and
++            # spacing are independent primitives: widening the decode gate for non-printable
++            # padding and widening deshatter for embedded spans each leaves the other's
++            # precondition unmet, so a blob whose plaintext is both padded and spaced was
++            # recovered intact and then scanned only in the one spelling that matches nothing.
++            # Deshattering the fragment costs one transform and closes that composition.
++            if _looks_shattered(frag):
++                ds = deshatter(frag)
++                if ds and ds not in views:
++                    views.append(ds)
+ 
+     return views
+ 

@@ -1118,10 +1118,14 @@ class TestDeadKeysAreRejected:
         assert not hasattr(AgentPolicy(name="x"), key)
 
     @pytest.mark.parametrize("key", sorted(_DEAD_KEYS))
-    def test_it_does_not_land_in_extra(self, key):
-        """`extra` is the catch-all for unknown keys; a dead key must raise first."""
-        with pytest.raises(ValueError):
+    def test_it_is_not_quietly_absorbed(self, key):
+        """A dead key must raise with its SPECIFIC message, not fall through to the
+        generic unknown-key rejection that now covers every other unrecognized key.
+        Both refuse the load; only one names the constructor argument that replaced it.
+        See TestUnknownKeysAreRejected for the complement."""
+        with pytest.raises(ValueError) as e:
             PolicyLoader.from_dict({"version": 1, "agents": {"prod": {key: 0.3}}})
+        self._assert_actionable(e, key)
 
     def test_a_policy_without_them_still_loads(self, tmp_path):
         p = tmp_path / "jataayu-policy.yml"

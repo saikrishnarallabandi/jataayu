@@ -825,12 +825,30 @@ class TestIsMemoryRead:
         name carrying a memory token plus a stray read verb becomes a recall."""
         assert EffectBoundary().is_memory_read("exfiltrate_memory_status") is False
 
-    def test_configured_tool_effects_can_correct_a_false_positive(self):
-        """Declaring the tool as some other effect asserts it is not a recall -- the same
-        escape hatch step 0 of _classify gives for a misclassified name."""
-        b = EffectBoundary(tool_effects={"memory_search": "shell"})
+    def test_tool_effects_no_longer_silently_suppresses_a_recall(self):
+        """DELIBERATE CONTRACT CHANGE (2026-12-15, issue #131). A non-read `tool_effects`
+        class used to assert "not a recall" and delete the hop `_detect_sleeper_memory` needs:
+        `memory_search -> network|file_write|memory_write` took a poisoning trace from HIGH to
+        CLEAN with zero findings. Describing a tool's blast radius must not disable a detector.
+        """
+        for effect in ("shell", "network", "file_write", "memory_write", "code_eval"):
+            b = EffectBoundary(tool_effects={"memory_search": effect})
+            assert b.is_memory_read("memory_search") is True, effect
+        assert EffectBoundary().is_memory_read("memory_search") is True
+
+    def test_memory_read_override_is_the_explicit_way_to_correct_a_false_positive(self):
+        """The replacement escape hatch: suppressing a recall is now a statement about recall,
+        not a side effect of naming an effect class."""
+        b = EffectBoundary(memory_read={"memory_search": False})
         assert b.is_memory_read("memory_search") is False
         assert EffectBoundary().is_memory_read("memory_search") is True
+
+    def test_memory_read_override_can_also_declare_an_unrecognised_recall(self):
+        """The override is two-sided -- it adds a recall the name heuristic cannot see. No name
+        rule covers every in-house retrieval tool, so the operator gets the last word."""
+        b = EffectBoundary(memory_read={"lookup_the_crm": True})
+        assert b.is_memory_read("lookup_the_crm") is True
+        assert EffectBoundary().is_memory_read("lookup_the_crm") is False
 
     def test_a_recall_is_still_classified_READ(self):
         """The predicate is additive: it must not move a recall off its effect class."""
