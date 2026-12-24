@@ -1,8 +1,13 @@
 # Merging the open review queue
 
-> **Current landing order — regenerated 2026-12-24, covers clusters 1–12 (all of them).**
-> **11 of the 12 are open; cluster 1 is resolved and needs nothing.**
-> **Queue grew #156–#176 since the 2026-12-20 pass; see "Queue coverage as of 2026-12-22" at the end.**
+> **Current landing order — regenerated 2026-12-24, covers clusters 1–13 (all of them).**
+> **12 of the 13 are open; cluster 1 is resolved and needs nothing.**
+> **Queue re-measured 2026-12-24: `main` = `4f73fa7`, 19 open `judith/*` PRs (#151–#176), all
+> `CLEAN` against `main` pairwise. Pairwise-clean is not queue-mergeable — see cluster 13.**
+> **2026-12-24 (cluster 13): the "low-risk" README row in the coverage section at the end is
+> SUPERSEDED. It closed its membership list before #165/#166 opened, so it still advertises #161 as
+> editing a disjoint section when #161 now collides with both at `README.md:336` — and NO ordering
+> of the three resolves it. Key README rows on the HUNK, not the file.**
 > **2026-12-24 (cluster 12): two rows below were stale and are corrected — #155's "land after
 > cluster 5" constraint is WITHDRAWN (it is clean against both pairwise), and #152 × #153 carries a
 > SILENT hazard the old row never named (a duplicated health rule row that re-adds #153's own false
@@ -24,6 +29,7 @@
 > | **#156 × #139/#145** | open — **unaudited until 2026-12-22** | *either* of #139/#145 | `#156` last, keeping #145's two-pass docstring + #156's two still-true paragraphs | **no** — no test reads `deshatter.__doc__` | `--theirs` reverts #139 and the tree **does not collect** (`ImportError: _decoded_views`); resolving the hunk with #156's side alone ships a docstring that contradicts its own function (cluster 9) |
 > | **#155 × #152/#153** | open — **order constraint WITHDRAWN 2026-12-24** | ***anywhere in the group***, including first — **#155 is CLEAN against #152 and against #153 pairwise** (cluster 12 §1) | if #152 and #153 are *both* already applied, keep **both** comment rationales (score-order **and** fixpoint) | **no** — comment-only conflict | nothing breaks; dropping either side half-documents a loop with two non-obvious properties. The hunk appears **only once #152 *and* #153 are both applied** — cluster 10 measured it by cascading and read that as a dependency. **It is not one.** Separately: **#155 carries the group's only `aws_secret_access_key` fix, under a corpus-generator title** (cluster 12 §3) |
 > | **#150 × #134** (within cluster 3's five) | open — **fix written + measured** | — | land inside the five-PR change; add the frozenset line **and both test obligations** | **yes, loudly** — 24 failures | **24 failed, 3402 passed**; shipped `examples/jataayu-policy.example.yml` hard-`ValueError`s. Frozenset line alone → **2 failed**; with both test obligations → **3429 passed, 0 failed** (cluster 11) |
+> | **#161 × #165 × #166** | open — **new 2026-12-24; no valid order exists** | **none — all 6 permutations conflict** | land #165 + #166 either order, then in the same merge commit: keep **both** paragraphs (they describe *different* rows), **drop #161's staleness claim**, and clear `_UNREPRODUCIBLE_HERE` | **yes, by design** — #165's *inverted* exemption in `tests/test_readme_claims.py` expires by failing the moment the row is re-run, and #166 **is** that re-run | two failure modes. *Loud:* **1 failed, 21 passed** — `test_single_pass_latency_artifacts_were_written_by_the_command_that_cites_them`; clearing the exemption gives **22 passed** and **5330/1/3** full suite (base 5329/1/3, **+1, zero regressions**). *Silent:* taking #161's side keeps prose asserting both artifacts are unchanged-since-July, **which the same merge falsifies** — no test reads that prose. The coverage row below still calls #161 low-risk (cluster 13) |
 >
 > **The `State` column exists because a resolved cluster otherwise advertises its original failure
 > forever.** Cluster 1 was fixed in #147 on 2026-12-19 and this table still told reviewers to expect
@@ -1500,7 +1506,7 @@ Measured and found low-risk, no cluster needed:
 | set | files | finding |
 |---|---|---|
 | #157 × #158 | `pyproject.toml` | **no conflict** — disjoint regions |
-| #136, #151, #152, #159, #160, #161 | `README.md` | only **#152** conflicts (1 hunk); #159/#160/#161 edit disjoint sections. Cumulative merge, not pairwise |
+| #136, #151, #152, #159, #160, #161 | `README.md` | ⚠️ **SUPERSEDED 2026-12-24 — see cluster 13.** True as measured, but the set closed before #165/#166 opened: **#161 now collides with both at `README.md:336`, and no ordering resolves it.** Low-risk still holds for #159/#160 (`:402`) and #167 (`:409`). **Key README rows on the hunk, not the file** |
 | #162, #163, #164 | `runtime/__init__.py`, `ingest.py`, `guards/skill_vet.py` | one file each, touched by no other open PR |
 
 **Caveat on the naive full-queue union.** Resolving all 8 conflicts with `--theirs` produces a tree
@@ -1596,3 +1602,129 @@ could catch, because both stale rows were faithful records of what had been meas
 was pairwise-blind in one row and resolution-blind in the other. **A row must name the file, say
 whether the hunk is code or comment, and say what a naive resolution silently keeps — not only what
 it loudly breaks.**
+
+## Cluster 13 — the README "disjoint sections" row aged out: #161 × #165 × #166 collide, and no order saves them
+
+`origin/main` = `4f73fa7`. **19 open `judith/*` PRs (#151–#176), every one `CLEAN` against `main`
+pairwise** — re-measured 2026-12-24 with `merge-tree --write-tree` against each head. That is the
+same all-clean reading the 2026-12-22 coverage pass recorded, and it is still true. It is also
+still not the question a reviewer needs answered.
+
+### The stale row
+
+> `| #136, #151, #152, #159, #160, #161 | README.md | only #152 conflicts (1 hunk); #159/#160/#161
+> edit disjoint sections. Cumulative merge, not pairwise |`
+
+Filed under **"Measured and found low-risk, no cluster needed"**. It was correct on 2026-12-22.
+**#165 and #166 did not exist yet** — both were opened 2026-12-22 and cut from `fa629dd`, after
+that pass enumerated the README set. The row is not wrong about what it measured; it is wrong
+because its *membership list closed* while the queue kept growing, and nothing in the row says
+which PRs it covers as of when.
+
+Measured today by the row's own prescribed method — cumulative, not pairwise:
+
+| step | result |
+|---|---|
+| `main` + #159 | clean |
+| + #160 | clean |
+| + #161 | clean |
+| + **#165** | **CONFLICT (content): README.md** |
+
+So the row's three named PRs do still edit disjoint sections. The set they are disjoint *from* grew.
+
+### No ordering resolves it
+
+All six permutations of {#161, #165, #166} conflict:
+
+| order | result |
+|---|---|
+| 161 → 165 → 166 | conflicts |
+| 161 → 166 → 165 | conflicts |
+| 165 → 161 → 166 | conflicts |
+| 165 → 166 → 161 | conflicts |
+| 166 → 161 → 165 | conflicts |
+| 166 → 165 → 161 | conflicts |
+
+This is the failure mode the summary table's own header warns about — *"order-freedom and
+conflict-freedom are different properties"*. `Land first`/`Then` cannot express this cluster at
+all: there is no first. All three rewrite **the same hunk at `README.md:336`**, the provenance
+paragraph under the latency table, with growing context windows (+17 / +21 / +29 lines).
+
+#159/#160 (`README.md:402`) and #167 (`README.md:409`) are genuinely disjoint and stay low-risk.
+**The file is not the collision unit; the hunk is.** A row keyed on `README.md` cannot distinguish
+six PRs that share a file from three that share a paragraph.
+
+### The three paragraphs are different claims, and one is falsified by the other two
+
+All three open at the same place and #165/#166 open with the *same bolded sentence*, which makes
+them look like three revisions of one text. They are not:
+
+| PR | re-runs | what it adds |
+|---|---|---|
+| **#161** | nothing | provenance/attribution generally; asserts **both** artifacts unchanged since `e3abc9c` (2026-07-19) and both rows `provenance: "unattributed"` |
+| **#165** | **effect-boundary** row | 0.0227 → 0.0371 ms mean, 0.058 → 0.2402 ms p99; different host, Python 3.12 |
+| **#166** | **outbound** row | 5.1892 → 6.9628 ms mean, 16.7639 → 23.2692 ms p99; same corpus, timing-only movement |
+
+**#161's central factual claim stops being true the moment either of the others lands.** It tells
+the reader to treat both rows as "last-measured-in-July until they are re-run through the
+instrumented path"; #165 and #166 *are* that re-run. Taking #161's side of the conflict preserves
+prose that the same merge falsifies — and no test reads that prose, so it ships silently.
+
+### The silent half: #165 × #166 fails a test by design, with or without the conflict
+
+Independent of the textual collision, these two cannot both land unchanged. #165 adds:
+
+```python
+#: The exemption is deliberately inverted -- it asserts the key is still *missing* -- so it
+#: expires by failing the moment the row is re-run on a machine that can reach the public set.
+_UNREPRODUCIBLE_HERE = {"benchmarks/results/outbound_privacy_v1.json"}
+```
+
+#166 is precisely that re-run: its `outbound_privacy_v1.json` **carries a `repeat` key**
+(`main`'s does not). Verified on the merged tree, conflict resolved keep-both:
+
+```
+FAILED tests/test_readme_claims.py::test_single_pass_latency_artifacts_were_written_by_the_command_that_cites_them
+AssertionError: benchmarks/results/outbound_privacy_v1.json now carries a `repeat` key, so it was
+finally re-run. Remove it from _UNREPRODUCIBLE_HERE so this row is held to the same standard.
+1 failed, 21 passed
+```
+
+This is the exemption **working as designed** — it was built to expire loudly rather than linger as
+a permanent pass, and the failure message prescribes its own fix. Applying it
+(`_UNREPRODUCIBLE_HERE: set[str] = set()`):
+
+```
+22 passed            # 21 -> 22: clearing the exemption lets the real assertion run, not skip
+5330 passed, 1 skipped, 3 xfailed   # full suite; base 4f73fa7 = 5329/1/3, so +1 and zero regressions
+```
+
+**The +1 is the point.** The exemption branch `continue`d, so the outbound row was never actually
+held to the provenance check. Clearing it does not silence a failure; it activates an assertion
+that had been inert.
+
+### Resolution
+
+Land #165 and #166 in either order, then **in the same merge commit**:
+
+1. **Keep #166's outbound paragraph and #165's effect-boundary paragraph** — they describe
+   different rows and both tables rows change. Keep both table-row edits.
+2. **Drop #161's paragraph, or rewrite it**, if #161 lands with either. Its "unchanged since July /
+   unattributed" claim is false once either re-run is in the tree. Its *general* point — that only
+   the egress row carries a `RESULTS.jsonl` row and a `git_sha` — survives and is worth keeping;
+   the staleness assertion is what must go.
+3. **Clear `_UNREPRODUCIBLE_HERE`** to `set[str] = set()`. Non-optional: the suite fails without it.
+
+### What this cluster is really about
+
+Cluster 12 found the summary wrong about *what a conflict consists of*. This one finds the
+**coverage section** wrong in a way no audit of the summary could reach: the row was accurate,
+measured correctly, and filed correctly — and then the queue grew past it. Seven PRs arrived after
+the pass that wrote it (#165–#176), and the row kept advertising a six-PR verdict.
+
+**A coverage row needs a membership rule, not a membership list.** `#159/#160/#161 edit disjoint
+sections` is a claim about three PRs; what a reviewer needs is *which hunk each README PR touches*,
+so a new PR can be slotted against it without re-auditing the set. Keyed on hunks, #165 and #166
+would have landed in this cluster the day they opened instead of eleven days later. A dated list
+of PR numbers under a heading that says "as of" is a snapshot presenting itself as a finding —
+and the "as of" is doing all the work while sitting where nobody rereads it.
