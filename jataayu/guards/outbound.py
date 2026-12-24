@@ -1432,6 +1432,52 @@ def _shannon_entropy(s: str) -> float:
 # internal codenames that must never reach a shared surface. Scored 0.95 (>= block_threshold) and
 # applied surface-INDEPENDENTLY (a repo path is a leak on github as much as on a group chat).
 # Format: (pattern, ThreatType, base_risk_score, description)
+
+# A REMOTE http(s) URL, consumed whole so that nothing inside it — path segments or a path-valued
+# query parameter — can be mistaken for a local filesystem path. See the long note on the
+# "Absolute local filesystem path" rule for why this is a consuming branch and not a lookbehind.
+# `file://` is deliberately NOT here: a file URL's path is a local path and must still redact.
+# The span ends where a URL stops being a URL in prose: whitespace, quotes, angle brackets, pipe,
+# or a Markdown destination's closing paren.
+_URL_SKIP_SPAN = r"\bhttps?://[^\s'\"<>|)\]]*"
+
+# The local-path root alternation, shared by the bare-path arm and the Markdown-link branch so the
+# two can never disagree about what counts as a root.
+_PATH_ROOTS = r"(?:home2?|Users|data2?|opt|srv|var|etc|mnt|media|export|root|tmp)"
+
+
+def _is_url_skip(span: str) -> bool:
+    """True when a path-rule match is the remote-URL skip branch, not a leaked path."""
+    return bool(_URL_SKIP_PREFIX.match(span))
+
+
+_URL_SKIP_PREFIX = re.compile(r"https?://", re.IGNORECASE)
+
+# The bare-path arm on its own. Used by the Markdown pre-pass to redact a path inside a link LABEL
+# while the link's real destination is preserved. Kept in sync with the pattern-list arm by sharing
+# `_PATH_ROOTS`; the `\]` exclusion is deliberate HERE and only here, because the pre-pass has
+# already isolated the label text, so a `]` in scope is the label's own terminator.
+#
+# The tail is `*`, not `+`, so a ROOT-ONLY reference (`/var/`) is in scope. With `+` the pre-pass
+# did not recognise `[/var/](https://example.com/guide)` as a path-bearing label at all, the link
+# fell through to the bare-path arm, and the published result was `See [guide) for details.`. Worse,
+# on a root the redaction leaves unchanged, `recover()` re-screens, finds the same 0.95 match and
+# WITHHOLDS the entire draft — one unredactable label silently costs the whole message. Detection
+# and replacement must agree on scope; `_basename_only` collapses a root-only span to the generic
+# marker via its `tail or "[local path]"` fallback.
+_COMPILED_PATH_ARM = re.compile(
+    r"(?<!\w)(?<![.~])(?:file://)?/" + _PATH_ROOTS + r"/[^\s'\"<>|\]]*",
+    re.IGNORECASE,
+)
+# A destination that is wholly a local path, so the link must lose its destination entirely. The
+# destination is extracted by `_iter_markdown_links` before this is applied, so it needs no
+# terminator class of its own -- which is the point: Markdown's own delimiter rules decide where a
+# destination ends, not a character blacklist.
+_LOCAL_PATH_ONLY = re.compile(
+    r"^(?:file://)?/" + _PATH_ROOTS + r"(?:/.*)?$",
+    re.IGNORECASE | re.DOTALL,
+)
+
 _INTERNAL_CONTEXT_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     (
         r"\bqueue item\s*#?\d+\b",
@@ -1465,8 +1511,81 @@ _INTERNAL_CONTEXT_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # of removing it. Stop only at characters that cannot continue a path in running prose
     # (whitespace, quotes, angle brackets, pipe); whitespace in particular must stay a terminator,
     # or a path mid-sentence would swallow the rest of the sentence.
+    #
+    # The ROOT list is the second half of the contract, and it was `/home` and `/home2` alone.
+    # Every other absolute root a real deployment writes — `/Users` (macOS), `/data`/`/data2`,
+    # `/opt`, `/srv`, `/var`, `/etc`, `/mnt`, `/media`, `/export`, `/root`, `/tmp` — scored 0.00
+    # and `sanitize()` echoed the full directory tree back onto the wire. The rule's own comment
+    # says the directory tree is the private part, so a root-keyed allowlist of two is a
+    # false-negative surface, not a scope: naming the machine's layout is the leak regardless of
+    # which top-level directory it starts from. `/export` only appeared to work, by matching the
+    # `/home/...` embedded in `/export/home/alice` — the span started mid-path and the redaction
+    # left `/export` behind, which is exactly the laundering failure described above.
+    #
+    # Windows and UNC roots are deliberately NOT here: they need a backslash-separated span and a
+    # different basename rule, so folding them into this regex would hand `_basename_only` a span
+    # it cannot split. `~/...` is likewise excluded — it names no machine layout.
+    #
+    # URL immunity is a CONSUMING branch (`_URL_SKIP_SPAN`), not a lookbehind, because the two jobs
+    # a lookbehind was doing are contradictory. `/var/`, `/Users/`, `/opt/` and `/media/` are
+    # ordinary remote URL segments ("https://example.com/var/docs/guide"), so a published link must
+    # not be rewritten to a basename; but `file:///home/alice/reports/q3.pdf` is a LOCAL path
+    # wearing a scheme, and it leaks the account name and the whole directory tree. A single
+    # `(?<!//)` cannot tell those apart — it rejects the slash after any `//`, so it suppressed the
+    # `file://` leak as collateral, and `recover()` returned that link unchanged (reported on #144).
+    # Consuming the remote-URL span instead decides by scheme: `file://` is simply absent from
+    # `_URL_SKIP_SPAN`, so its path falls through to the path arm and redacts normally.
+    #
+    # Consuming also fixes what no lookbehind could reach: a path-valued QUERY PARAMETER. `(?<!\w)`
+    # accepts the slash after `=`, so `https://example.com/download?asset=/media/logo.png` scored
+    # 0.95 and deterministic recovery shipped `...?asset=[local path]` — a link that no longer
+    # points at the requested resource. The skip branch swallows the whole URL, query included, so
+    # nothing inside a remote URL is a candidate for either detection or redaction. Other outbound
+    # rules (credentials, egress channels) still see the URL: they run over the same text
+    # independently, and only THIS rule's span is affected.
+    #
+    # `(?<!\w)` stays, and still rejects a root name hanging off a host or a longer path. The
+    # relative-prefix guard `(?<![.~])` is new: the changed boundary admitted `./var/log/app.log`,
+    # `../var/...` and `~/var/...`, where `_basename_only` replaced everything after the prefix and
+    # left `.app.log` / `..app.log` / `~app.log` — a command rewritten to read a different file.
+    # A relative reference names no machine layout, which is the same reason bare `~/...` is
+    # excluded above. A relative "var/model.py" never matches either: the leading "/" is mandatory.
+    #
+    # Markdown links are NOT handled here. They are rewritten by `_redact_markdown_links`, a
+    # pre-pass over `_regex_redact`, because a path can sit on either side of a link and the two
+    # sides need opposite treatment — and because the destination's extent is decided by Markdown's
+    # delimiter rules, which a regex alternative in this list cannot express. Three attempts are
+    # recorded here so none is tried again:
+    #
+    #   1. No handling at all. `See [/var/log/syslog](https://example.com/guide)` matched from the
+    #      label through the destination, `_basename_only` took the last slash in that span, and
+    #      the published text was `See [guide) for details.` — the link destroyed.
+    #   2. Bounding this span at `](`. That is a LEAK: a directory name may itself contain `](`, so
+    #      `/home/alice/proj](x)/private/key.txt` handed `_basename_only` only the prefix and
+    #      published `proj](x)/private/key.txt`. The leftover no longer matches, so re-screening
+    #      scored it CLEAN and `recover()` returned action="send" — the laundering failure
+    #      described at the top of this comment.
+    #   3. A whole-link regex alternative. It parsed `[label](dest)` but not Markdown: a title
+    #      (`[x](url "t")`), a balanced paren inside a destination (`q3(2026).pdf`), an
+    #      angle-bracketed destination containing parens, a label that merely CONTAINS a path
+    #      (`[system log /var/log/syslog](...)`), and a root-only label (`[/var/](...)`) each
+    #      produced either a broken link or — for the root-only label — a re-screen failure that
+    #      withheld the entire draft. Markdown link structure needs a scanner, not an alternative.
+    #
+    # So this arm stays a BARE-PATH arm with no `]`-based boundary at all (directory names
+    # legitimately contain brackets, and existing span tests cover that), and it never sees link
+    # syntax: the pre-pass has already rewritten any link that touches a local path.
+    #
+    # `(?:file://)?` is part of the SPAN, not just its boundary: a file URL's scheme must be
+    # consumed so the whole reference is replaced together. Matching only the path left
+    # `file:///home/alice/reports/q3.pdf` as `file://q3.pdf` — the leak closed, but a malformed URL
+    # published in its place, which is the same broken-reference defect the relative-prefix and
+    # Markdown cases exist to prevent. Taking the scheme into the span yields a clean `q3.pdf`.
     (
-        r"/home2?/[^\s'\"<>|]+",
+        _URL_SKIP_SPAN + r"|"
+        r"(?<!\w)(?<![.~])(?:file://)?"
+        r"/(?:home2?|Users|data2?|opt|srv|var|etc|mnt|media|export|root|tmp)/"
+        r"[^\s'\"<>|]+",
         ThreatType.PRIVACY_VIOLATION,
         0.95,
         "Absolute local filesystem path",
@@ -1600,9 +1719,178 @@ HARD RULES:
 # into an empty segment.
 _PATH_TRAILING_PUNCTUATION = ",;:!?)]}`'\""
 
-# A bare home directory: "/home/alice", "/home2/bob/". Its last segment is the account name,
-# so the keep-the-leaf rule below must not apply to it.
-_HOME_ROOT_ONLY = re.compile(r"^/home2?/[^/]+/?$", re.IGNORECASE)
+# A path that is nothing but a root plus ONE segment: "/home/alice", "/home2/bob/",
+# "/Users/alice", "/opt/acme-internal", "/export/home". That one segment is the whole secret —
+# an account name under a home root, a deployment name under "/opt" or "/srv" — and the
+# keep-the-leaf rule below must not apply to any of them.
+#
+# The root alternation is kept identical to the detection rule's on purpose: if a root can be
+# matched, its one-segment form must be able to reach this exception, or widening the detector
+# silently re-introduces the account-name leak the exception exists to stop.
+_HOME_ROOT_ONLY = re.compile(
+    r"^/(?:home2?|Users|data2?|opt|srv|var|etc|mnt|media|export|root|tmp)/[^/]+/?$",
+    re.IGNORECASE,
+)
+
+
+def _parse_markdown_destination(text: str, start: int) -> Optional[tuple[str, str, int]]:
+    """Parse one Markdown inline destination beginning at `text[start] == "("`.
+
+    Returns `(destination, title_markup, end_index)` where `end_index` is just past the closing
+    `)`, or None when the span is not a well-formed inline destination.
+
+    This is a scanner rather than a regex because Markdown's own delimiter rules decide where a
+    destination ends, and three of them are not expressible as a character class:
+
+      - an angle-bracketed destination runs to the matching `>` and may contain parentheses,
+      - a bare destination may contain BALANCED parentheses (`q3(2026).pdf`),
+      - an optional title follows the destination in quotes and is not part of it.
+
+    A regex that stopped at the first `)` mis-split every one of those: `q3(2026).pdf` lost its
+    tail into the surrounding prose, `[x](url "title")` failed to parse at all, and the caller fell
+    back to replacing the whole link. All three were reported in review on #144.
+
+    A backslash escape is the fourth such rule, and it decides whether the scan SUCCEEDS at all.
+    Markdown reads `\\(` as a literal parenthesis, so it never opens a group that a later `)` has
+    to close. Counting it as depth left the depth stuck above zero at the end of the destination,
+    the scanner rejected a perfectly valid link, and the pre-pass handed the raw link syntax on to
+    the bare-path arm -- which read label and destination as ONE filesystem path and published
+    `[syslog\\(legacy)` for `[/var/log/syslog](https://example.com/syslog\\(legacy)`, destroying a
+    public URL. An escaped delimiter is content: skip the pair without touching depth.
+    """
+    if start >= len(text) or text[start] != "(":
+        return None
+    i = start + 1
+    while i < len(text) and text[i] in " \t":
+        i += 1
+    if i < len(text) and text[i] == "<":
+        close = text.find(">", i + 1)
+        if close == -1 or "\n" in text[i:close]:
+            return None
+        dest = text[i + 1 : close]
+        i = close + 1
+    else:
+        begin = i
+        depth = 0
+        while i < len(text):
+            ch = text[i]
+            if ch in " \t\n":
+                break
+            if ch == "\\" and i + 1 < len(text) and text[i + 1] not in " \t\n":
+                # An escaped character is literal content, parentheses included. Consume the pair
+                # whole so it can neither open nor close a group.
+                i += 2
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                if depth == 0:
+                    break
+                depth -= 1
+            i += 1
+        if depth != 0:
+            return None
+        dest = text[begin:i]
+    title_start = i
+    while i < len(text) and text[i] in " \t":
+        i += 1
+    if i < len(text) and text[i] in "\"'":
+        quote = text[i]
+        close = text.find(quote, i + 1)
+        if close == -1:
+            return None
+        i = close + 1
+    title = text[title_start:i]
+    while i < len(text) and text[i] in " \t":
+        i += 1
+    if i >= len(text) or text[i] != ")":
+        return None
+    return dest, title, i + 1
+
+
+# A label is scanned for local paths AROUND any http(s) URL it contains, never inside one. The
+# pattern-list arm already works this way -- it consumes a remote URL before considering a local
+# path, which is why `See https://example.com/media/icons/logo.png` is left alone in prose. The
+# label matcher had no such branch, so the path arm bit INSIDE a public URL and republished a
+# different address: `[https://example.com/#/media/icons/logo.png](/var/reports/q3.pdf)` went out
+# as `https://example.com/#logo.png`. Removing a local destination must never rewrite the public
+# address in the label; a working link to the wrong resource is worse than plain text.
+_LABEL_SCAN = re.compile(
+    r"(?P<url>" + _URL_SKIP_SPAN + r")|(?P<path>" + _COMPILED_PATH_ARM.pattern + r")",
+    re.IGNORECASE,
+)
+
+
+def _label_has_local_path(label: str) -> bool:
+    """True when a link label names a local path outside of any public URL it contains."""
+    return any(m.lastgroup == "path" for m in _LABEL_SCAN.finditer(label))
+
+
+def _scrub_label(label: str) -> str:
+    """Redact local paths in a link label, preserving public URLs verbatim."""
+
+    def _one(match: re.Match) -> str:
+        if match.lastgroup == "url":
+            return match.group(0)
+        return _basename_only(match)
+
+    return _LABEL_SCAN.sub(_one, label)
+
+
+def _redact_markdown_links(text: str) -> str:
+    """Rewrite every Markdown inline link that touches a local path.
+
+    Runs as a pre-pass before the bare-path rule, so that rule never sees link syntax.
+
+    A local DESTINATION is removed and the label kept as plain text:
+    `[the report](file:///var/reports/q3.pdf)` → `the report`. Collapsing such a destination to a
+    basename instead leaves `[the report](q3.pdf)`, and Markdown reads a bare filename in that
+    position as a *relative URL* — the link stays live and resolves against whatever page it was
+    published on. A working link to the wrong resource is worse than plain text.
+
+    A local path in the LABEL is redacted in place and the destination, title markup included, is
+    preserved, because that destination is a published URL the author meant to link:
+    `[/var/log/syslog](https://example.com/guide "System logs")` →
+    `[syslog](https://example.com/guide "System logs")`. The label is rewritten with
+    `_COMPILED_PATH_ARM`, so prose and formatting around the path survive
+    (`[system log /var/log/syslog](url)` → `[system log syslog](url)`) and a label that is only a
+    root (`[/var/](url)`) collapses to the generic marker rather than being left to fail
+    re-screening and withhold the whole draft.
+    """
+    out: list[str] = []
+    pos = 0
+    while True:
+        open_bracket = text.find("[", pos)
+        if open_bracket == -1:
+            break
+        close_bracket = text.find("]", open_bracket + 1)
+        if close_bracket == -1:
+            break
+        label = text[open_bracket + 1 : close_bracket]
+        if "\n" in label:
+            out.append(text[pos : open_bracket + 1])
+            pos = open_bracket + 1
+            continue
+        parsed = _parse_markdown_destination(text, close_bracket + 1)
+        if parsed is None:
+            out.append(text[pos : open_bracket + 1])
+            pos = open_bracket + 1
+            continue
+        dest, title, end = parsed
+        label_has_path = _label_has_local_path(label)
+        if _LOCAL_PATH_ONLY.match(dest):
+            # Local destination: drop it entirely, keep the label as plain text. The label itself
+            # may also name a path, so scrub it before publishing.
+            visible = _scrub_label(label).strip()
+            out.append(text[pos:open_bracket] + (visible or "[local path]"))
+        elif label_has_path:
+            scrubbed = _scrub_label(label)
+            out.append(text[pos:open_bracket] + f"[{scrubbed}]({dest}{title})")
+        else:
+            out.append(text[pos:end])
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def _basename_only(match: re.Match) -> str:
@@ -1636,6 +1924,16 @@ def _basename_only(match: re.Match) -> str:
     then returned to the sentence as usual, giving "[local path],".
     """
     span = match.group(0)
+    # The remote-URL skip branch matched. It is not a leak and must survive byte-for-byte: this is
+    # the branch that keeps a published link (and any path-valued query parameter inside it) from
+    # being rewritten to a basename.
+    if _is_url_skip(span):
+        return span
+    # A file URL's scheme is inside the span so the whole reference is replaced together. Strip it
+    # before the home-root test, or `file:///home/alice` fails that test (it does not start with
+    # "/") and the account name is published as the leaf.
+    if span[:7].lower() == "file://":
+        span = span[7:]
     body = span.rstrip(_PATH_TRAILING_PUNCTUATION)
     trailer = span[len(body) :]
     if _HOME_ROOT_ONLY.match(body.rstrip()):
@@ -1968,7 +2266,10 @@ class OutboundGuard(JataayuEngine):
         if not _is_gtm_surface(surface):
             internal_patterns += self._compiled_social_only
         for pattern, threat_type, base_score, desc in internal_patterns:
-            if pattern.search(text):
+            # The path rule carries a remote-URL skip branch. A match on that branch alone means
+            # the text contained only a published link, which is not a finding — so look for a
+            # match that is not the skip branch rather than taking the first one.
+            if any(not _is_url_skip(m.group(0)) for m in pattern.finditer(text)):
                 matched.append(desc)
                 threat_types.add(threat_type)
                 max_score = max(max_score, base_score)
@@ -2208,6 +2509,10 @@ class OutboundGuard(JataayuEngine):
         # "sanitized" text came back still carrying the path, failed re-screening, and every
         # caller was left with nothing to send. Redaction that cannot remove the thing that
         # blocked you is not redaction.
+        # Markdown links first: a path can sit on either side of a link and the two sides need
+        # opposite treatment, which the bare-path rule below cannot distinguish. Running this as a
+        # pre-pass means that rule never sees link syntax at all.
+        redacted = _redact_markdown_links(redacted)
         internal_patterns = list(self._compiled_internal)
         if not _is_gtm_surface(fast_result.surface):
             internal_patterns += self._compiled_social_only

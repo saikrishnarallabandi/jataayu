@@ -697,16 +697,22 @@ class TestPathRedactionSpan:
         published — the gutted sentence `_basename_only` exists to prevent.
 
         The corpus row's own path moved to the home-root case below: "/home/app/" is a bare home
-        directory, so its leaf is an account name and the stricter rule suppresses it. The
-        detection pattern is "/home2?/..." — every path it matches begins at a home root — so
-        this test keeps the segment-preserving assertion on a path with DEPTH, where the leaf is
-        a real directory name rather than an account. That is what punctuation must not destroy.
+        directory, so its leaf is an account name and the stricter rule suppresses it. This test
+        keeps the segment-preserving assertion on a path with DEPTH, where the leaf is a real
+        directory name rather than an account. That is what punctuation must not destroy.
+
+        The sentence's other path, "/var/secrets/", is redacted too: the detection rule covers
+        every real filesystem root, not just home roots, and "/var/secrets" is a root plus one
+        segment, so it collapses to the generic marker. It was an inert decoy only while the rule
+        was keyed to "/home2?/...". Nothing about punctuation handling changes with it — that is
+        what the "releases)" assertion below pins.
         """
         text = "Checked /var/secrets/ and /home/app/releases/), keeping severity at 4."
         result = guard.check(text, surface="group-chat")
         redacted = guard._regex_redact(text, result)
-        assert redacted == "Checked /var/secrets/ and releases), keeping severity at 4."
+        assert redacted == "Checked [local path] and releases), keeping severity at 4."
         assert "/home" not in redacted
+        assert "/var/secrets" not in redacted
 
     def test_home_root_before_punctuation_suppresses_the_account_name(self, guard):
         """Peeling punctuation happens BEFORE the home-root test, or the account name escapes.
@@ -716,13 +722,19 @@ class TestPathRedactionSpan:
         end-of-string — so the leaf "app" would be published, which is exactly the account-name
         leak the home-root exception exists to stop. Peeling first makes the test see
         "/home/app/", and the trailer is returned to the sentence afterwards.
+
+        "/var/secrets/" collapses for the same reason as "/home/app/" — root plus one segment,
+        with no filename worth preserving — now that the rule covers every filesystem root. The
+        ordering claim under test is unaffected: it is about punctuation versus the one-segment
+        check, not about which roots reach that check.
         """
         text = "Checked /var/secrets/ and /home/app/), keeping severity at 4."
         result = guard.check(text, surface="group-chat")
         redacted = guard._regex_redact(text, result)
-        assert redacted == "Checked /var/secrets/ and [local path]), keeping severity at 4."
+        assert redacted == "Checked [local path] and [local path]), keeping severity at 4."
         assert "/home" not in redacted
         assert "app)" not in redacted
+        assert "secrets" not in redacted
 
     @pytest.mark.parametrize(
         "text,expected",
