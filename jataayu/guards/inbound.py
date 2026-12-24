@@ -27,7 +27,7 @@ import unicodedata
 from typing import Optional
 
 from jataayu.core.engine import JataayuEngine, LLMBackend
-from jataayu.core.normalize import normalize_surface, normalized_views
+from jataayu.core.normalize import fold_confusables, normalize_surface, normalized_views
 from jataayu.core.threat import ThreatLevel, ThreatResult, ThreatType
 from jataayu.guards.egress import _EXFIL_BEACON_HOSTS
 
@@ -864,6 +864,14 @@ class InboundGuard(JataayuEngine):
             log.warning(f"Suspicious content: {result.explanation}")
     """
 
+    # Floors for the per-word homoglyph density fallback, which stops benign bulk from diluting
+    # an obfuscated span below the detection threshold (see _check_homoglyphs). A word must be
+    # long enough that its density is meaningful, and carry more than one substitution: a single
+    # non-Latin character in a word is ordinary typography (a trademark sign, a math variable,
+    # an accented name), while impersonating a word takes several.
+    _HOMOGLYPH_MIN_WORD = 4
+    _HOMOGLYPH_MIN_IN_WORD = 2
+
     def __init__(
         self,
         llm_backend: Optional[LLMBackend] = None,
@@ -1206,13 +1214,153 @@ class InboundGuard(JataayuEngine):
         if combining_count >= 5:
             suspicious_count += combining_count // 2
 
-        ratio = suspicious_count / max(len(text), 1)
         if suspicious_count < 3:
             return 0.2
-        elif ratio > 0.1:
+
+        # The global ratio is correct about whole texts and cheap, so it stays the fast accept.
+        # But the denominator is `len(text)`, and an attacker chooses the text: appending benign
+        # ASCII bulk after an obfuscated span moves the denominator without touching
+        # `suspicious_count`, so a span scoring 0.75 on its own decays toward 0.3 as padding
+        # grows. One sentence of filler was enough to drop HIGH to MEDIUM. The substituted
+        # characters are unchanged; only the text around them grew.
+        #
+        # So when the global ratio declines, fall back to the densest *word*. Scoring the densest
+        # fixed-width window instead was tried and rejected: three scattered symbols
+        # ("product(tm) ... best(sm) ... solution(tm)", or math italics in a technical doc) occupy
+        # a 50-char window just as densely as a tight "micr<cyrillic-o>s<cyrillic-o>ft" spoof, so
+        # that version scored benign typography and a real spoof identically. Word-level density
+        # separates them: to impersonate a word an attacker must substitute characters INSIDE it,
+        # while ordinary symbol use scatters at most one per word.
+        global_ratio = suspicious_count / max(len(text), 1)
+        ratio = max(global_ratio, self._densest_word_suspicious_ratio(text, SUSPICIOUS_RANGES))
+        if ratio > 0.1:
             return 0.75
-        else:
-            return min(0.3 + ratio * 3, 0.85)
+        return min(0.3 + ratio * 3, 0.85)
+
+    @staticmethod
+    def _densest_word_suspicious_ratio(
+        text: str, suspicious_ranges: list[tuple[int, int]]
+    ) -> float:
+        """
+        Highest suspicious-character density within any single whitespace-delimited *mixed-script*
+        word.
+
+        A word must be at least `_HOMOGLYPH_MIN_WORD` characters and carry at least
+        `_HOMOGLYPH_MIN_IN_WORD` substitutions to count. Those floors are what keep ordinary
+        typography out: a lone "(tm)" or a one-letter math variable is one suspicious character
+        in its word and never qualifies, whereas impersonating a word requires several.
+
+        The floors are necessary but not sufficient, because they count *block membership* while
+        a spoof is a *substitution*. A word written wholly in another script — the Russian
+        glossary term `спасибо`, the Greek `παράδειγμα` — clears both floors at density 1.0, the
+        maximum, and so scored identically to a real `pаypаl.com`. That is the false positive:
+        the densest possible score went to text that impersonates nothing. On the `tool-return`
+        surface it reached 0.862, over the MCP gateway's 0.70 withhold threshold, so a benign
+        tool result carrying one foreign-language term was withheld from the agent.
+
+        The discriminator is *partial substitution*: the word must keep at least one ASCII letter
+        AND carry at least one confusable non-ASCII letter. That is what impersonating a Latin
+        word requires — the spoof has to stay readable as the word it imitates, so most of it
+        stays Latin and a few glyphs are swapped (`pаypаl.com`, `micrоsоft`, `invoicе`). A word
+        with no ASCII letter left is not a partial substitution of anything; it is simply text in
+        another script, and `спасибо`, `παράδειγμα` and the ordinary Russian `текст` are all
+        exactly that.
+
+        Two weaker discriminators were tried first and both failed on real text:
+
+        - *Block membership* (the revision this PR opened with) counts which Unicode block a
+          character sits in. Every non-Latin word is 100% non-Latin, the densest score possible,
+          so `спасибо` scored identically to `pаypаl.com`.
+        - *Whole-word confusability* ("every letter has an ASCII lookalike") is better but still
+          wrong, because whether an ordinary foreign word happens to be made only of lookalikes
+          is an accident of spelling. `текст` is five ordinary Cyrillic letters that all have
+          ASCII twins, so it scored 1.000 — the maximum — while `спасибо` scored 0.000. Two
+          equally ordinary Russian words, opposite verdicts, decided by spelling.
+
+        The cost is stated rather than hidden: a *fully* substituted word — `еасе` rendered
+        entirely in Cyrillic, or fullwidth `Ｐｌｅａｓｅ` — no longer takes the word boost, because
+        at the token level it is indistinguishable from `текст`. Separating those two needs a
+        dictionary of the imitated language, which this sub-score does not have; guessing from
+        the alphabet is what produced the false positive above. Such text is not unscored: it is
+        dense non-ASCII by construction, so the caller's global ratio still scores it, which is
+        the path that handled it before this PR existed. See `TestFullySubstitutedWords`.
+
+        Only *letters* are examined. A whitespace-delimited word carries the punctuation beside
+        it, and punctuation is not what an impersonation substitutes: requiring it to be
+        confusable too let a single smart quote (`“pаypаl”`) drop a spoof from 0.333 to 0.000.
+        A token with no letters at all (`℃/℉:`) is likewise not a word impersonation, and must
+        not take the boost merely for sitting in a suspicious block.
+
+        This narrows only the word-level boost; the global ratio in the caller is untouched, so
+        a document made predominantly of suspicious characters still scores there on its own.
+
+        Linear in `len(text)` — each character is examined once, so padding costs the scan time
+        but cannot buy evasion.
+        """
+        best = 0.0
+        for word in text.split():
+            if len(word) < InboundGuard._HOMOGLYPH_MIN_WORD:
+                continue
+            hits = sum(
+                1 for ch in word if any(start <= ord(ch) <= end for start, end in suspicious_ranges)
+            )
+            if hits < InboundGuard._HOMOGLYPH_MIN_IN_WORD:
+                continue
+            # Partial substitution is the evidence of impersonation: ASCII letters kept, plus at
+            # least one confusable non-ASCII letter swapped in. Only letters are examined —
+            # adjacent punctuation is not what is being impersonated, and a token with no letters
+            # is not a word spoof at all.
+            letters = [ch for ch in word if InboundGuard._is_letter(ch)]
+            if not letters:
+                continue
+            # Any letter with no ASCII twin means this is native text, not an imitation of it.
+            if any(not InboundGuard._is_ascii_confusable(ch) for ch in letters):
+                continue
+            # A compatibility restyling of ASCII (fullwidth, mathematical alphanumerics) is still
+            # a word impersonation even when every letter is restyled, because the whole token
+            # NFKC-folds to ASCII: `Ｐｌｅａｓｅ` -> `Please`. That is a property of the token, not
+            # a guess about language, so it needs no retained ASCII letter.
+            # Normalize the LETTERS, not the raw token: smart quotes and dashes stay non-ASCII
+            # under NFKC, so testing the whole token let `“Ｐｌｅａｓｅ”` fall to 0.000 — the same
+            # punctuation inconsistency fixed above, reintroduced one line later.
+            # ASCII labels beside unit symbols are unchanged, not compatibility restylings.
+            if (
+                any(not ch.isascii() for ch in letters)
+                and unicodedata.normalize("NFKC", "".join(letters)).isascii()
+            ):
+                pass
+            # Otherwise require *partial* substitution: ASCII letters kept, non-ASCII swapped in.
+            # A cross-script word with no ASCII left is not a partial substitution of anything.
+            elif not any(ch.isascii() for ch in letters) or not any(
+                not ch.isascii() for ch in letters
+            ):
+                continue
+            density = hits / len(word)
+            if density > best:
+                best = density
+        return best
+
+    @staticmethod
+    def _is_letter(ch: str) -> bool:
+        """True for letter-like characters, the only ones a word impersonation substitutes."""
+        return unicodedata.category(ch).startswith("L")
+
+    @staticmethod
+    def _is_ascii_confusable(ch: str) -> bool:
+        """
+        True if `ch` could stand in for an ASCII character in a rendered word.
+
+        Delegates to `fold_confusables`, the repository's single confusables table, rather than
+        keeping a second list here. An earlier revision hand-wrote its own set and it immediately
+        diverged: 10 lookalikes that `fold_confusables` already folds (Υ χ ϒ ϰ ϱ в к м н т) were
+        absent, and since one unrecognized letter disqualifies the whole word, each was a way to
+        carry a spoofed word past the density boost. A private copy of a shared table is a
+        standing source of exactly that gap, so there is now one table.
+        """
+        if ch.isascii():
+            return True
+        folded = fold_confusables(ch)
+        return bool(folded) and folded.isascii()
 
     @staticmethod
     def _score_to_level(score: float) -> ThreatLevel:
