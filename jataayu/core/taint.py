@@ -1059,14 +1059,29 @@ class TaintTracker:
         if len(self._taint_registry) <= self._max_entries:
             return
 
-        candidates = [
-            e for tid, e in self._taint_registry.items() if tid != protect and not e.retired
-        ]
+        # One pass, not three. The registry is bounded by the *tombstone* allowance
+        # (``_TOMBSTONE_FLOOR``, 10_000), not by ``max_entries``, so once a session has retired
+        # enough entries this dict stays large for the rest of its life. Walking it three times
+        # per ``mark_tainted`` -- candidates, live_count, then every tombstone in
+        # ``_prune_tombstones`` -- made registration O(n) in the retained ledger and the whole
+        # churn loop quadratic: 1_000 marks took 0.14s, 5_000 took 4.1s, 10_030 took 18.9s.
+        # Collecting both figures in a single sweep keeps the constant down, and the early exit
+        # below keeps the tombstone sweep off the hot path entirely.
+        candidates = []
+        live_count = 0
+        tombstone_count = 0
+        for tid, e in self._taint_registry.items():
+            if e.retired:
+                tombstone_count += 1
+                continue
+            live_count += 1
+            if tid != protect:
+                candidates.append(e)
         # Coldest first. access_seq is a strict total order, so no tiebreak is needed.
         candidates.sort(key=lambda e: e.access_seq)
 
-        live_count = sum(1 for e in self._taint_registry.values() if not e.retired)
         overflow = live_count - self._max_entries
+        retired_now = 0
         for entry in candidates[:overflow]:
             # Release the bytes, keep the fact. See the docstring: a forgotten taint lowers a
             # later score, so it must remain visible as an unresolved flow.
@@ -1077,12 +1092,13 @@ class TaintTracker:
             # window shared with a live entry survives, keyed to that entry alone.
             self._tail_index_remove(entry.taint_id)
             entry.retired = True
+            retired_now += 1
             self._evicted_count += 1
             self._evicted_hashes.add(entry.content_hash)
 
-        self._prune_tombstones()
+        self._prune_tombstones(tombstone_count + retired_now)
 
-    def _prune_tombstones(self) -> None:
+    def _prune_tombstones(self, tombstone_count: Optional[int] = None) -> None:
         """
         Bound the tombstone ledger itself, oldest-first.
 
@@ -1093,9 +1109,16 @@ class TaintTracker:
         Pruning is by ``access_seq``, not age, for the same reason retirement is: ordering by age
         drops the longest-lived record first, which is exactly the record most likely to still
         matter.
+
+        ``tombstone_count`` is the caller's already-computed tally, passed so the common case --
+        a ledger comfortably inside the allowance, which is every call until the 10_000th
+        retirement -- costs a comparison instead of a full scan of the registry. Omitting it
+        recounts, so an external caller stays correct; only the hot path needs to supply it.
         """
-        tombstones = [e for e in self._taint_registry.values() if e.retired]
         allowance = max(self._max_entries * _TOMBSTONE_RATIO, _TOMBSTONE_FLOOR)
+        if tombstone_count is not None and tombstone_count - allowance <= 0:
+            return
+        tombstones = [e for e in self._taint_registry.values() if e.retired]
         excess = len(tombstones) - allowance
         if excess <= 0:
             return
@@ -1127,13 +1150,38 @@ class TaintTracker:
         the substring and paraphrase cases a live entry would catch. That is a real and
         deliberate limitation: retirement loses fidelity. ``evicted_count`` stays the signal that
         a caller wanting no loss at all should raise ``max_entries``.
+
+        **The hash ledger is the authority here, not the registry row.** ``_prune_tombstones``
+        bounds the *row* table but deliberately never forgets a hash, so under sustained churn a
+        payload can be in ``_evicted_hashes`` with its row already dropped. Requiring both — as
+        this did — made that case return no match and report MEDIUM/unblocked for bytes the
+        tracker still knows were tainted: precisely the silent downgrade (0.95 -> 0.60) that
+        retirement exists to prevent, reached one level down through pruning instead of through
+        eviction. When the hash is known and no row survives, a synthetic tombstone carries the
+        verdict. It is deliberately minimal: the row's source and propagation path are gone with
+        it, so the honest report is "an untracked untrusted flow", not a specific provenance.
         """
         if not self._evicted_hashes:
             return []
         digest = _content_digest(param_text)
         if digest not in self._evicted_hashes:
             return []
-        return [e for e in self._taint_registry.values() if e.retired and e.content_hash == digest]
+        matches = [
+            e for e in self._taint_registry.values() if e.retired and e.content_hash == digest
+        ]
+        if matches:
+            return matches
+        # Row pruned, hash retained: still fail closed. See the docstring.
+        return [
+            TaintEntry(
+                taint_id=f"pruned_{digest}",
+                content_hash=digest,
+                source=TaintSource.UNKNOWN_EXTERNAL,
+                propagation_path=["pruned-tombstone"],
+                retired=True,
+                access_seq=self._next_seq(),
+            )
+        ]
 
     def was_evicted(self, content: str) -> bool:
         """True if content with this exact hash was previously tracked and then evicted."""
@@ -1325,6 +1373,14 @@ class TaintTracker:
             entry.touch(self._next_seq())
         for entry in value_taints:
             entry.touch(self._next_seq())
+        # A tombstone matched by hash alone belongs here for the same reason, and used not to be:
+        # it kept the access_seq it was created with, leaving the one tombstone just proven
+        # relevant to a live attack as the COLDEST row in the ledger and so first to be pruned.
+        # Repeating the attack under churn therefore walked it off the table and downgraded the
+        # verdict. Keep anything that decided this call warm, whether or not a caller named it.
+        for entry in retired_taints:
+            if entry.taint_id in self._taint_registry:
+                entry.touch(self._next_seq())
 
         if primary is not None:
             taint_state = TaintState(
