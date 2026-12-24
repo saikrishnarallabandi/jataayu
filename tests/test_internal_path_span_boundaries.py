@@ -15,8 +15,13 @@ publishes a broken reference while a span one character too narrow publishes a l
 2.  A dot- or tilde-RELATIVE reference (`./var/...`, `../var/...`, `~/var/...`). These name no
     machine layout, and recovery left `.app.log` / `..app.log` / `~app.log` behind -- a command
     rewritten to read a different file.
-3.  A MARKDOWN link whose label is a local path. The span ran through `](` and the destination, so
-    `_basename_only` took the last slash in the whole span and published `See [guide) for details.`
+3.  A MARKDOWN link touching a local path, on either side. As a label, the span ran through `](`
+    and the destination, so `_basename_only` took the last slash in the whole span and published
+    `See [guide) for details.` As a destination, shortening to a basename leaves a live link --
+    Markdown reads a bare filename there as a relative URL. Both are handled by a whole-link
+    branch; the first attempt instead bounded the bare-path span at `](`, which was itself a leak
+    (a directory name may contain `](`) and is pinned against by
+    `test_brackets_inside_a_directory_name_stay_inside_the_span`.
 4.  A `file://` URL under a home directory -- the one FALSE NEGATIVE. `(?<!//)` was carrying both
     "skip remote URLs" and nothing else, so it suppressed this leak as collateral and `recover()`
     returned the account name and full directory tree unchanged.
@@ -138,11 +143,11 @@ def test_absolute_path_still_fires_when_a_relative_one_is_nearby(guard):
 
 
 def test_markdown_link_label_redacts_without_eating_the_destination(guard):
-    """The span must stop at `](`, keeping the link delimiter and URL intact.
+    """A path used as the LABEL loses the path; the published destination survives.
 
-    `[^\\s'\\"<>|]+` cannot stop at `]` -- directory names legitimately contain brackets -- so the
-    span ran through the label's close AND the destination. `_basename_only` then used the last
-    slash in that combined span, publishing `See [guide) for details.`
+    Without the whole-link branch the bare span ran through the label's close AND the destination,
+    so `_basename_only` used the last slash in that combined span and published
+    `See [guide) for details.` -- the link destroyed.
     """
     text = "See [/var/log/syslog](https://example.com/guide) for details."
     assert _path_hit(guard.check(text, surface="github-pr"))
@@ -151,17 +156,64 @@ def test_markdown_link_label_redacts_without_eating_the_destination(guard):
     assert recovered.text == "See [syslog](https://example.com/guide) for details."
 
 
-def test_bracket_inside_a_directory_name_is_still_part_of_the_span(guard):
-    """Only the two-character `](` ends the span; a lone `]` stays inside the path.
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("See [the report](file:///var/reports/q3.pdf).", "See the report."),
+        ("See [the report](/var/reports/q3.pdf).", "See the report."),
+        ("See [the report](<file:///var/reports/q3.pdf>).", "See the report."),
+    ],
+)
+def test_markdown_link_with_a_local_destination_loses_the_destination(guard, text, expected):
+    """A local DESTINATION must be removed, not shortened to a basename.
 
-    Guards against "fix" the review explicitly warned against -- globally stopping at `]` -- which
-    would strand the tail of a bracketed directory name in the output.
+    Markdown reads a bare filename in the destination position as a *relative URL*, so collapsing
+    `[the report](file:///var/reports/q3.pdf)` to `[the report](q3.pdf)` leaves a live link that
+    resolves against whatever page it was published on -- a working link to the wrong resource,
+    which is worse than plain text. Angle-bracketed destinations are the same construct.
     """
-    text = "Config at /opt/my[beta]/conf.yml here."
     assert _path_hit(guard.check(text, surface="github-pr"))
     recovered = guard.recover(text, surface="github-pr")
-    assert recovered.text == "Config at conf.yml here."
-    assert "my[beta]" not in recovered.text
+    assert recovered.action == "send"
+    assert recovered.text == expected
+    assert "](" not in recovered.text
+
+
+def test_markdown_link_to_a_bare_home_directory_keeps_its_label(guard):
+    """A home-directory destination is dropped; the author's label is not the account name."""
+    recovered = guard.recover("See [home](/home/alice).", surface="github-pr")
+    assert recovered.text == "See home."
+    assert "alice" not in recovered.text
+
+
+def test_markdown_link_whose_destination_is_remote_is_untouched(guard):
+    """The link branch must only fire when a side is actually a local path."""
+    text = "See [the guide](https://example.com/var/docs/guide) ok."
+    assert not _path_hit(guard.check(text, surface="github-pr"))
+    assert guard.recover(text, surface="github-pr").text == text
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("Config at /opt/my[beta]/conf.yml here.", "Config at conf.yml here."),
+        ("Config at /opt/my](secret)/conf.yml here.", "Config at conf.yml here."),
+        ("Path /home/alice/proj](x)/private/key.txt leaks.", "Path key.txt leaks."),
+    ],
+)
+def test_brackets_inside_a_directory_name_stay_inside_the_span(guard, text, expected):
+    """The bare-path arm carries NO `]`-based boundary, because a directory name may contain one.
+
+    Bounding the bare span at `](` -- the first attempt at the label case above -- handed
+    `_basename_only` only the prefix of `/home/alice/proj](x)/private/key.txt` and published
+    `proj](x)/private/key.txt`: a laundered leak, since the leftover no longer matches the rule and
+    re-screening scores it CLEAN. Markdown is handled by the whole-link branch instead, which
+    leaves this arm free to consume brackets.
+    """
+    assert _path_hit(guard.check(text, surface="github-pr"))
+    recovered = guard.recover(text, surface="github-pr")
+    assert recovered.action == "send"
+    assert recovered.text == expected
 
 
 # --- 4. file:// URLs: the false negative -------------------------------------------------------

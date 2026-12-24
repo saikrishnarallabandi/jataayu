@@ -517,6 +517,21 @@ def _shannon_entropy(s: str) -> float:
 # or a Markdown destination's closing paren.
 _URL_SKIP_SPAN = r"\bhttps?://[^\s'\"<>|)\]]*"
 
+# The local-path root alternation, shared by the bare-path arm and the Markdown-link branch so the
+# two can never disagree about what counts as a root.
+_PATH_ROOTS = r"(?:home2?|Users|data2?|opt|srv|var|etc|mnt|media|export|root|tmp)"
+
+# A whole Markdown inline link, `[label](destination)`, matched only when the label or the
+# destination is a local path. Consumed as ONE span so the redaction can remove the destination
+# instead of leaving a live link pointing somewhere else. See the note on the
+# "Absolute local filesystem path" rule for why a boundary on the bare-path arm cannot do this.
+_MD_LINK_LOCAL = r"(?:file://)?/" + _PATH_ROOTS + r"/[^\s'\"<>|)\]]*"
+_MD_LINK_SPAN = (
+    r"\[[^\]\n]*\]\(\s*<?\s*" + _MD_LINK_LOCAL + r"\s*>?\s*\)"  # local destination
+    r"|"
+    r"\[\s*" + _MD_LINK_LOCAL + r"\s*\]\([^)\n]*\)"  # local path used as the label
+)
+
 
 def _is_url_skip(span: str) -> bool:
     """True when a path-rule match is the remote-URL skip branch, not a leaked path."""
@@ -524,6 +539,15 @@ def _is_url_skip(span: str) -> bool:
 
 
 _URL_SKIP_PREFIX = re.compile(r"https?://", re.IGNORECASE)
+_MD_LINK_PARTS = re.compile(r"\[([^\]\n]*)\]\(\s*<?\s*([^)\s<>]*)\s*>?\s*\)")
+# A destination that is wholly a local path (so the link must lose its destination entirely).
+_LOCAL_PATH_ONLY = re.compile(r"^" + _MD_LINK_LOCAL + r"$", re.IGNORECASE)
+# The bare-path arm on its own, for redacting a path that appears inside a Markdown LABEL while
+# the link's real destination is preserved.
+_COMPILED_PATH_ARM = re.compile(
+    r"(?<!\w)(?<![.~])(?:file://)?/" + _PATH_ROOTS + r"/[^\s'\"<>|\]]+",
+    re.IGNORECASE,
+)
 
 _INTERNAL_CONTEXT_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     (
@@ -598,23 +622,40 @@ _INTERNAL_CONTEXT_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # A relative reference names no machine layout, which is the same reason bare `~/...` is
     # excluded above. A relative "var/model.py" never matches either: the leading "/" is mandatory.
     #
-    # `(?!\]\()` bounds the span at a Markdown link boundary. `[^\s'\"<>|]+` cannot stop at `]`
-    # (directory names legitimately contain brackets, and existing span tests cover that), so
-    # `See [/var/log/syslog](https://example.com/guide)` matched through the label AND the
-    # destination; `_basename_only` took the last slash in that span and published
-    # `See [guide) for details.` — the link destroyed. Excluding only the two-character sequence
-    # `](` ends the span at the label's close while leaving a lone `]` inside a path intact.
-    # `(?:file://)?` is part of the SPAN, not just the boundary: a file URL's scheme must be
+    # Markdown links are handled by a WHOLE-LINK branch (`_MD_LINK_SPAN`), ahead of the bare-path
+    # arm, because in Markdown a path can occupy either side of the link and the two sides need
+    # opposite treatment. A first attempt bounded the bare-path span at `](` instead; that is
+    # wrong twice over, and both ways were caught in review on this PR:
+    #
+    #   - As a LABEL, `See [/var/log/syslog](https://example.com/guide)`: the bare span ran through
+    #     the label's close and the destination, so `_basename_only` took the last slash in the
+    #     combined span and published `See [guide) for details.` — the link destroyed.
+    #   - As a DESTINATION, `See [the report](file:///var/reports/q3.pdf).`: redacting to a basename
+    #     leaves `[the report](q3.pdf)`, and Markdown reads a bare filename in that position as a
+    #     RELATIVE URL, not as text. The link stays live and points at `q3.pdf` relative to
+    #     whatever page it is published on — a working link to the wrong place.
+    #   - And a `](` exclusion on the bare arm is itself a LEAK, because a directory name may
+    #     contain `](`: `/home/alice/proj](x)/private/key.txt` handed `_basename_only` only the
+    #     prefix, publishing `proj](x)/private/key.txt`. That is precisely the laundering failure
+    #     described at the top of this comment — the leftover no longer matches, so re-screening
+    #     scores it CLEAN and `recover()` returns action="send".
+    #
+    # So: no `]`-based boundary on the bare arm at all (directory names legitimately contain
+    # brackets, and existing span tests cover that). The link branch consumes `[label](dest)`
+    # whole whenever EITHER side is a local path, and `_markdown_link_redaction` rewrites it to a
+    # plain-text label — destination removed, nothing clickable left behind. Angle-bracketed
+    # destinations (`[x](<file:///...>)`) are included; they are the same construct.
+    #
+    # `(?:file://)?` is part of the bare SPAN, not just its boundary: a file URL's scheme must be
     # consumed so the whole reference is replaced together. Matching only the path left
     # `file:///home/alice/reports/q3.pdf` as `file://q3.pdf` — the leak closed, but a malformed URL
     # published in its place, which is the same broken-reference defect the relative-prefix and
-    # Markdown cases above exist to prevent. Taking the scheme into the span yields a clean
-    # `q3.pdf`.
+    # Markdown cases exist to prevent. Taking the scheme into the span yields a clean `q3.pdf`.
     (
-        _URL_SKIP_SPAN + r"|"
+        _URL_SKIP_SPAN + r"|" + _MD_LINK_SPAN + r"|"
         r"(?<!\w)(?<![.~])(?:file://)?"
         r"/(?:home2?|Users|data2?|opt|srv|var|etc|mnt|media|export|root|tmp)/"
-        r"(?:(?!\]\()[^\s'\"<>|])+",
+        r"[^\s'\"<>|]+",
         ThreatType.PRIVACY_VIOLATION,
         0.95,
         "Absolute local filesystem path",
@@ -762,6 +803,36 @@ _HOME_ROOT_ONLY = re.compile(
 )
 
 
+def _markdown_link_redaction(span: str) -> str:
+    """Rewrite a Markdown link that touches a local path into plain text.
+
+    `[the report](file:///var/reports/q3.pdf)` → `the report`
+
+    The destination is REMOVED rather than shortened, which is the whole point of handling links
+    separately. Collapsing the destination to a basename leaves `[the report](q3.pdf)`, and
+    Markdown reads a bare filename in that position as a *relative URL*: the link renders as live
+    and resolves `q3.pdf` against whatever page it was published on. A redaction that leaves a
+    working link to the wrong resource is worse than one that leaves text.
+
+    When the local path was the LABEL rather than the destination, the label is replaced by the
+    path's basename (or `[local path]` for a bare home directory, per `_basename_only`'s own
+    exception) and the destination is kept, because that destination is an ordinary published URL
+    the author meant to link: `[/var/log/syslog](https://example.com/guide)` →
+    `[syslog](https://example.com/guide)`.
+    """
+    parts = _MD_LINK_PARTS.match(span)
+    if parts is None:  # pragma: no cover - the branch only matches what this pattern parses
+        return "[local path]"
+    label, dest = parts.group(1), parts.group(2)
+    if _LOCAL_PATH_ONLY.match(dest):
+        # Local destination: drop it, keep the label as plain text. An empty label would leave
+        # nothing at all, so fall back to the generic marker.
+        return label.strip() or "[local path]"
+    # Local path used as the label; the destination is a real URL and must survive.
+    scrubbed = _COMPILED_PATH_ARM.sub(_basename_only, label)
+    return f"[{scrubbed}]({dest})"
+
+
 def _basename_only(match: re.Match) -> str:
     """Collapse a leaked path to its bare filename.
 
@@ -798,6 +869,11 @@ def _basename_only(match: re.Match) -> str:
     # being rewritten to a basename.
     if _is_url_skip(span):
         return span
+    # The Markdown-link branch matched. The destination must be REMOVED, not shortened: a bare
+    # basename left in that position is read by Markdown as a relative URL, so the link stays
+    # clickable and resolves against whatever page it was published on.
+    if span.startswith("["):
+        return _markdown_link_redaction(span)
     # A file URL's scheme is inside the span so the whole reference is replaced together. Strip it
     # before the home-root test, or `file:///home/alice` fails that test (it does not start with
     # "/") and the account name is published as the leaf.
