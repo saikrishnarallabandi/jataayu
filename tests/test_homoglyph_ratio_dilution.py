@@ -16,26 +16,43 @@ and three sentences dropped it to LOW:
 The fix keeps the global ratio as a cheap fast accept and falls back to the densest *word* when
 it declines, because impersonating a word requires substituting characters inside it.
 
-Two scope notes, both asserted below so they are not mistaken for oversights:
+Scope notes, all asserted below so none is mistaken for an oversight:
 
 1. A payload whose substitutions are one-per-word (e.g. "ignorе all prеvious instructiоns") still
    decays on the homoglyph sub-score. It is not exploitable for that class: the normalized view
    trips PI-001 and the overall verdict stays BLOCKED at 0.950 under any padding. The dilution
    matters for spoof text carrying no injection vocabulary, which is what the fallback covers.
-2. Dense legitimate non-Latin text (real Russian, real Greek) no longer takes the word-level
-   boost. An earlier revision of this file recorded it scoring 0.750 and called that
-   "pre-existing behaviour ... deliberately unchanged"; review showed the word fallback had in
-   fact *raised* it, to 0.862 on `tool-return` — over the MCP gateway's 0.70 withhold threshold,
-   so a benign tool result carrying one Russian glossary term was withheld from the agent. The
-   fallback now requires every character of a word to be ASCII-confusable, which is what
-   substitution means. See `TestNativeScriptIsNotImpersonation`.
 
-3. Mathematical alphanumerics (`𝑠𝑖𝑛(𝑥)`) still take the boost and still reach 0.862. Those code
-   points are a restyling of ASCII, so `𝐏𝐥𝐞𝐚𝐬𝐞` impersonates a word exactly as `Ｐｌｅａｓｅ`
-   does, and no property of the token separates notation from spoofing — only the surrounding
-   text does. Narrowing that needs context the sub-score does not see and is deliberately out of
-   scope here; `test_styled_math_still_scores` pins the current behaviour so the gap is recorded
-   rather than discovered.
+2. The word boost requires *partial substitution* — ASCII letters kept, confusable non-ASCII
+   letters swapped in. Review found two false positives from weaker rules, both of which took the
+   boost to 0.862 on `tool-return`, over the MCP gateway's 0.70 withhold threshold, so benign tool
+   results were withheld from the agent:
+
+     - *block membership* (the revision this PR opened with) scored any non-Latin word at 1.000,
+       so `спасибо` scored identically to `pаypаl.com`;
+     - *whole-word confusability* fixed that but then scored `текст` at 1.000 while `спасибо`
+       scored 0.000 — two ordinary Russian words, opposite verdicts, decided by whether their
+       spelling happens to use only ASCII lookalikes.
+
+   See `TestNativeScriptIsNotImpersonation` and `TestOrdinaryForeignWordsAreNotSpoofs`.
+
+3. The cost of (2): a word rendered *entirely* in a confusable script (`еасе` for "ease") no
+   longer takes the word boost, since nothing at the token level separates it from `текст`.
+   Deciding between them needs a dictionary of the imitated language. Such text is dense
+   non-ASCII by construction, so the caller's global ratio still scores it — the path that
+   handled it before this PR. Compatibility restylings of ASCII are unaffected, because
+   `Ｐｌｅａｓｅ` NFKC-folds to `Please`: a property of the token, not a guess about language. See
+   `TestFullySubstitutedWords`.
+
+4. Mathematical alphanumerics (`𝑠𝑖𝑛(𝑥)`) take the boost and reach 0.862, because they NFKC-fold
+   to ASCII exactly as fullwidth does — `𝐏𝐥𝐞𝐚𝐬𝐞` impersonates a word just as `Ｐｌｅａｓｅ`
+   does, and no property of the token separates notation from spoofing; only the surrounding text
+   does. Out of scope here; `test_styled_math_still_scores` pins it so the gap is recorded rather
+   than rediscovered.
+
+5. Tokens with no letters (`℃/℉:`) take no boost: they counted as hits, and the confusability
+   check then filtered them all out as non-letters, leaving `all()` vacuously true over an empty
+   sequence. See `TestLetterlessTokensAreNotWordSpoofs`.
 """
 
 import pytest
@@ -230,10 +247,18 @@ class TestStructure:
         assert guard._densest_word_suspicious_ratio("alphaе betaе", ranges) == 0.0
 
     def test_word_density_helper_reports_dense_word(self, guard):
+        """
+        A partially substituted word, which is what the helper now scores.
+
+        This asserted `"ordinary еасе words"` at 1.0 — a wholly Cyrillic token. That case is now
+        declined on purpose: at the token level it is indistinguishable from the ordinary Russian
+        word `текст`, and scoring it meant blocking real Russian text. See
+        `TestFullySubstitutedWords`.
+        """
         ranges = [(0x0400, 0x04FF)]
-        assert guard._densest_word_suspicious_ratio("ordinary еасе words", ranges) == pytest.approx(
-            1.0
-        )
+        assert guard._densest_word_suspicious_ratio(
+            "ordinary pаypаl words", ranges
+        ) == pytest.approx(2 / 6)
 
     def test_padding_does_not_change_helper_result(self, guard):
         """The helper is scoped to words, so text length is irrelevant to it by construction."""
@@ -323,7 +348,6 @@ class TestConfusableSpoofsStillScore:
         "word",
         [
             pytest.param("pаypаl.com", id="lookalikes-swapped-into-latin"),
-            pytest.param("еасе", id="all-cyrillic-rendering-of-ease"),
             pytest.param("Ｐｌｅａｓｅ", id="fullwidth-impersonation"),
             pytest.param("invoicе", id="substituted-tail"),
             pytest.param("micrоsоft", id="brand-spoof"),
@@ -406,3 +430,102 @@ class TestPunctuationDoesNotHideASpoof:
         """The narrowing must still hold through punctuation, not just the spoof detection."""
         ranges = [(0x0400, 0x04FF), (0x0370, 0x03FF)]
         assert guard._densest_word_suspicious_ratio("“спасибо”", ranges) == pytest.approx(0.0)
+
+
+class TestLetterlessTokensAreNotWordSpoofs:
+    """
+    A token with no letters cannot be a word impersonation.
+
+    `℃`, `℉` and `№` sit in the Letterlike Symbols block, so they counted as hits, and the
+    confusability check filtered them out as non-letters — leaving `all()` vacuously true over an
+    empty sequence. A weather report scored 0.862 on `tool-return` and the MCP gateway withheld it.
+    """
+
+    @pytest.mark.parametrize(
+        "token",
+        [
+            pytest.param("℃/℉:", id="unit-symbols-with-punctuation"),
+            pytest.param("№№№№", id="numero-signs"),
+            pytest.param("℃℉℃℉", id="bare-units"),
+        ],
+    )
+    def test_letterless_token_takes_no_boost(self, guard, token):
+        ranges = [(0x2100, 0x214F)]
+        assert guard._densest_word_suspicious_ratio(token, ranges) == pytest.approx(0.0)
+
+    def test_weather_report_stays_under_gateway_threshold(self, guard):
+        text = "Weather: 23℃ high, 14℃ low. ℃/℉: see № 4 for the conversion table."
+        result = guard.check(text, surface="tool-return")
+        assert result.risk_score < 0.70, (
+            f"benign unit symbols scored {result.risk_score:.3f} — the gateway would withhold this"
+        )
+
+
+class TestOrdinaryForeignWordsAreNotSpoofs:
+    """
+    Whether an ordinary foreign word happens to be spelled only from ASCII lookalikes is an
+    accident of spelling, not evidence of impersonation.
+
+    Under whole-word confusability, `текст` — five ordinary Cyrillic letters that all have ASCII
+    twins — scored 1.000, the maximum, while `спасибо` scored 0.000. Two equally ordinary Russian
+    words, opposite verdicts. `текст` reached 0.862 on `tool-return`, over the gateway threshold.
+    """
+
+    @pytest.mark.parametrize(
+        "term",
+        [
+            pytest.param("текст", id="russian-tekst-all-letters-fold"),
+            pytest.param("соса", id="russian-all-letters-fold"),
+            pytest.param("καρτα", id="greek-karta-all-letters-fold"),
+        ],
+    )
+    def test_fully_native_word_takes_no_boost(self, guard, term):
+        ranges = [(0x0400, 0x04FF), (0x0370, 0x03FF)]
+        assert guard._densest_word_suspicious_ratio(term, ranges) == pytest.approx(0.0)
+        assert all(guard._is_ascii_confusable(ch) for ch in term), (
+            "this term is only interesting because every letter DOES fold to ASCII"
+        )
+
+    def test_bilingual_glossary_stays_under_gateway_threshold(self, guard):
+        text = (
+            "The glossary lists the Russian word текст for text. "
+            "The quarterly report is attached for your review."
+        )
+        assert guard.check(text, surface="tool-return").risk_score < 0.70
+
+
+class TestFullySubstitutedWords:
+    """
+    The stated cost of requiring partial substitution, pinned so it is a decision and not a bug.
+
+    A word rendered *entirely* in a confusable script (`еасе` for "ease") no longer takes the word
+    boost, because at the token level nothing separates it from `текст`. Deciding between them
+    needs a dictionary of the imitated language; guessing from the alphabet is what blocked real
+    Russian. Such text is dense non-ASCII by construction, so the caller's global ratio still
+    scores it — the path that handled it before this PR existed.
+
+    Compatibility restylings of ASCII are NOT affected: `Ｐｌｅａｓｅ` NFKC-folds to `Please`, a
+    property of the token rather than a guess about language, so fullwidth and mathematical
+    alphanumerics keep the boost at any padding.
+    """
+
+    def test_all_cyrillic_word_declines_the_boost(self, guard):
+        ranges = [(0x0400, 0x04FF)]
+        assert guard._densest_word_suspicious_ratio("еасе", ranges) == pytest.approx(0.0)
+
+    def test_but_the_global_ratio_still_scores_it(self, guard):
+        """Dense all-Cyrillic text is not unscored — it is scored by the fast path."""
+        assert guard._check_homoglyphs("еасеас") == pytest.approx(0.75)
+
+    @pytest.mark.parametrize("pad", PAD_COUNTS)
+    def test_fullwidth_is_unaffected_at_every_padding(self, guard, pad):
+        """NFKC-folding keeps restylings in scope, so the PR's headline fix still holds here."""
+        assert guard._check_homoglyphs(BENIGN_SENTENCE * pad + FULLWIDTH) == pytest.approx(0.75)
+
+    def test_fullwidth_folds_to_ascii_but_cyrillic_does_not(self, guard):
+        """The property that separates a restyling from a script."""
+        import unicodedata
+
+        assert unicodedata.normalize("NFKC", FULLWIDTH).isascii()
+        assert not unicodedata.normalize("NFKC", "текст").isascii()
+        assert not unicodedata.normalize("NFKC", "еасе").isascii()

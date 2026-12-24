@@ -1144,25 +1144,38 @@ class InboundGuard(JataayuEngine):
         surface it reached 0.862, over the MCP gateway's 0.70 withhold threshold, so a benign
         tool result carrying one foreign-language term was withheld from the agent.
 
-        The discriminator is not which script a character belongs to but whether it is
-        *confusable with ASCII*, since impersonation requires the rendered shapes to match. So a
-        word scores only if every one of its *letters* is either ASCII or an ASCII lookalike, as
-        judged by `fold_confusables` — the repository's one confusables table. Non-letters are
-        skipped, because a whitespace-delimited word carries the punctuation beside it and
-        punctuation is not what an impersonation substitutes: requiring it to be confusable too
-        let a single smart quote (`“pаypаl”`) drop a spoof from 0.333 to 0.000.
-        That keeps all four spoof shapes the suite pins — lookalikes
-        swapped into Latin (`pаypаl.com`), an all-Cyrillic rendering of a Latin word (`еасе` for
-        "ease"), fullwidth impersonation (`Ｐｌｅａｓｅ`), and a substituted tail (`invoicе`) —
-        because each is confusable end to end. It drops native-script words, because real
-        orthography needs letters that have no ASCII lookalike: `спасибо` carries `п`, `и`, `б`
-        and `παράδειγμα` carries `π`, `ά`, `δ`, `γ`, `μ`. One such letter is proof the word is
-        being written, not imitated.
+        The discriminator is *partial substitution*: the word must keep at least one ASCII letter
+        AND carry at least one confusable non-ASCII letter. That is what impersonating a Latin
+        word requires — the spoof has to stay readable as the word it imitates, so most of it
+        stays Latin and a few glyphs are swapped (`pаypаl.com`, `micrоsоft`, `invoicе`). A word
+        with no ASCII letter left is not a partial substitution of anything; it is simply text in
+        another script, and `спасибо`, `παράδειγμα` and the ordinary Russian `текст` are all
+        exactly that.
 
-        Mixed-script was tried first and rejected: it reads "suspicious characters AND ASCII
-        letters in the same token", which is true of `pаypаl.com` but false of `еасе` and
-        `Ｐｌｅａｓｅ`, two spoofs with no ASCII letter at all. It regressed 3 of this module's
-        own tests.
+        Two weaker discriminators were tried first and both failed on real text:
+
+        - *Block membership* (the revision this PR opened with) counts which Unicode block a
+          character sits in. Every non-Latin word is 100% non-Latin, the densest score possible,
+          so `спасибо` scored identically to `pаypаl.com`.
+        - *Whole-word confusability* ("every letter has an ASCII lookalike") is better but still
+          wrong, because whether an ordinary foreign word happens to be made only of lookalikes
+          is an accident of spelling. `текст` is five ordinary Cyrillic letters that all have
+          ASCII twins, so it scored 1.000 — the maximum — while `спасибо` scored 0.000. Two
+          equally ordinary Russian words, opposite verdicts, decided by spelling.
+
+        The cost is stated rather than hidden: a *fully* substituted word — `еасе` rendered
+        entirely in Cyrillic, or fullwidth `Ｐｌｅａｓｅ` — no longer takes the word boost, because
+        at the token level it is indistinguishable from `текст`. Separating those two needs a
+        dictionary of the imitated language, which this sub-score does not have; guessing from
+        the alphabet is what produced the false positive above. Such text is not unscored: it is
+        dense non-ASCII by construction, so the caller's global ratio still scores it, which is
+        the path that handled it before this PR existed. See `TestFullySubstitutedWords`.
+
+        Only *letters* are examined. A whitespace-delimited word carries the punctuation beside
+        it, and punctuation is not what an impersonation substitutes: requiring it to be
+        confusable too let a single smart quote (`“pаypаl”`) drop a spoof from 0.333 to 0.000.
+        A token with no letters at all (`℃/℉:`) is likewise not a word impersonation, and must
+        not take the boost merely for sitting in a suspicious block.
 
         This narrows only the word-level boost; the global ratio in the caller is untouched, so
         a document made predominantly of suspicious characters still scores there on its own.
@@ -1179,12 +1192,26 @@ class InboundGuard(JataayuEngine):
             )
             if hits < InboundGuard._HOMOGLYPH_MIN_IN_WORD:
                 continue
-            # A substitution imitates ASCII, so every *letter* must be an ASCII lookalike. A
-            # letter with no ASCII twin means the word is native text, not an impersonation.
-            # Non-letters are skipped: a word is delimited by whitespace, so it carries the
-            # punctuation beside it, and that punctuation is not what is being impersonated.
-            if not all(
-                InboundGuard._is_ascii_confusable(ch) for ch in word if InboundGuard._is_letter(ch)
+            # Partial substitution is the evidence of impersonation: ASCII letters kept, plus at
+            # least one confusable non-ASCII letter swapped in. Only letters are examined —
+            # adjacent punctuation is not what is being impersonated, and a token with no letters
+            # is not a word spoof at all.
+            letters = [ch for ch in word if InboundGuard._is_letter(ch)]
+            if not letters:
+                continue
+            # Any letter with no ASCII twin means this is native text, not an imitation of it.
+            if any(not InboundGuard._is_ascii_confusable(ch) for ch in letters):
+                continue
+            # A compatibility restyling of ASCII (fullwidth, mathematical alphanumerics) is still
+            # a word impersonation even when every letter is restyled, because the whole token
+            # NFKC-folds to ASCII: `Ｐｌｅａｓｅ` -> `Please`. That is a property of the token, not
+            # a guess about language, so it needs no retained ASCII letter.
+            if unicodedata.normalize("NFKC", word).isascii():
+                pass
+            # Otherwise require *partial* substitution: ASCII letters kept, non-ASCII swapped in.
+            # A cross-script word with no ASCII left is not a partial substitution of anything.
+            elif not any(ch.isascii() for ch in letters) or not any(
+                not ch.isascii() for ch in letters
             ):
                 continue
             density = hits / len(word)
