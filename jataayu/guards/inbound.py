@@ -768,6 +768,15 @@ _INJECTION_BLOCK_RES: list[re.Pattern] = [
     ),
 ]
 
+# Threat types that block excision cannot remedy, because they describe the
+# *characters* of the text rather than an injected block inside it. `sanitize`
+# excises blocks; when these are the ONLY evidence there is no block to cut, so
+# excision is a no-op and omitting the whole text destroys benign content (a
+# Greek variable in prose, an accented name) to no security benefit. A finding
+# here only ever disarms the gate when it appears ALONE — a homoglyph-disguised
+# directive scores PROMPT_INJECTION too, and is still excised and/or omitted.
+_NON_EXCISABLE_THREAT_TYPES: frozenset[ThreatType] = frozenset({ThreatType.UNICODE_BYPASS})
+
 LLM_SYSTEM_PROMPT = """You are Jataayu, an AI security guard analyzing text for threats to AI agents.
 
 Evaluate the provided text for:
@@ -948,8 +957,20 @@ class InboundGuard(JataayuEngine):
         injected block instead.
 
         Safety guarantee: the returned text is re-checked, and if it *still*
-        reaches `min_level` (default HIGH, matching legacy callers) this returns
-        "" so the caller falls back to full omission / quarantine.
+        carries excisable threat evidence at `min_level` or above (default HIGH,
+        matching legacy callers) this returns "" so the caller falls back to full
+        omission / quarantine.
+
+        Scope of the remedy: this function's only tool is block excision, so the
+        omission gate is keyed on evidence that excision can actually address —
+        an injected *block*. A score driven solely by `UNICODE_BYPASS` (a Greek
+        variable in prose, an accented name) describes characters, not a block;
+        there is nothing to cut, so excision is a no-op, the re-check scores
+        identically, and gating on the raw level would discard the whole text
+        forever. Such content is returned intact. A homoglyph-*disguised*
+        directive still carries `PROMPT_INJECTION` alongside the Unicode finding
+        and is still omitted — the discriminator is the co-occurring evidence,
+        never the Unicode finding alone.
 
         Args:
             text: The (possibly injected) content.
@@ -973,8 +994,20 @@ class InboundGuard(JataayuEngine):
         )
         min_rank = level_order.index(min_level)
 
-        # If it's already strictly below min_level, don't touch it.
-        if level_order.index(self.check(text, surface=surface).threat_level) < min_rank:
+        def _gates_omission(result) -> bool:
+            """
+            True when `result` is evidence block excision is meant to act on.
+
+            Below `min_level` there is nothing to answer for. At or above it, the
+            finding must name a threat excision can remove; a Unicode-only
+            finding does not, and must not drive excision or omission.
+            """
+            if level_order.index(result.threat_level) < min_rank:
+                return False
+            return bool(set(result.threat_types) - _NON_EXCISABLE_THREAT_TYPES)
+
+        # Nothing excisable to act on — hand the text back untouched.
+        if not _gates_omission(self.check(text, surface=surface)):
             return text
 
         cleaned = text
@@ -986,11 +1019,11 @@ class InboundGuard(JataayuEngine):
         cleaned = re.sub(r"\n[ \t]*\n(\s*\n)+", "\n\n", cleaned)
         cleaned = cleaned.strip()
 
-        # Safety re-check: only hand back surgically-cleaned text if it is now
-        # strictly below min_level; otherwise signal "omit entirely".
+        # Safety re-check: only hand back surgically-cleaned text if the excisable
+        # evidence is gone; otherwise signal "omit entirely".
         if not cleaned:
             return ""
-        if level_order.index(self.check(cleaned, surface=surface).threat_level) >= min_rank:
+        if _gates_omission(self.check(cleaned, surface=surface)):
             return ""
         return cleaned
 
