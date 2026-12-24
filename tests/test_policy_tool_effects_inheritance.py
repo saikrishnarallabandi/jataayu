@@ -132,10 +132,11 @@ class TestBothBlocksAreStillValidated:
 
 
 class TestTheCompletenessTestGapThatAllowedThis:
-    def test_tool_effects_is_the_only_non_list_non_bool_inherited_field(self):
-        """`test_every_list_field_on_agentpolicy_is_covered` skips `tool_effects`
-        because it is a dict. That skip is only safe while this is the one such field —
-        a second one would need its own inheritance test, as this one now has.
+    def test_every_dict_field_has_its_own_per_key_inheritance_test(self):
+        """`test_every_list_field_on_agentpolicy_is_covered` skips dict fields, so each one
+        must carry its own per-key inheritance test. `tool_effects` has the suite above;
+        `memory_read` (2026-12-15, issue #131) has TestMemoryReadInheritsPerKey below. A third
+        dict field added without such a test must fail here.
         """
         import dataclasses
 
@@ -147,7 +148,7 @@ class TestTheCompletenessTestGapThatAllowedThis:
             for f in dataclasses.fields(AgentPolicy)
             if f.name not in ("name", "extra") and isinstance(getattr(blank, f.name), dict)
         }
-        assert dicty == {"tool_effects"}
+        assert dicty == {"tool_effects", "memory_read"}
 
     def test_every_inherited_field_resolves_from_defaults(self):
         """One assertion over every field, so the next field added to AgentPolicy
@@ -157,6 +158,14 @@ class TestTheCompletenessTestGapThatAllowedThis:
         from jataayu.config.policy import AgentPolicy
 
         blank = AgentPolicy(name="x")
+        # Each dict field validates its own value type, so the probe cannot use one literal for
+        # all of them: `memory_read` takes bools and rejects an effect-class string by design.
+        # Keyed by field name rather than guessed, so a new dict field fails the completeness
+        # test above (which names the field) instead of failing opaquely here on validation.
+        dict_probe_values = {
+            "tool_effects": {"org.tool": "shell"},
+            "memory_read": {"org.tool": True},
+        }
         defaults, probes = {}, {}
         for f in dataclasses.fields(AgentPolicy):
             if f.name in ("name", "extra", "mode"):
@@ -166,8 +175,9 @@ class TestTheCompletenessTestGapThatAllowedThis:
                 defaults[f.name] = not value
                 probes[f.name] = not value
             elif isinstance(value, dict):
-                defaults[f.name] = {"org.tool": "shell"}
-                probes[f.name] = {"org.tool": "shell"}
+                probe = dict_probe_values[f.name]
+                defaults[f.name] = dict(probe)
+                probes[f.name] = dict(probe)
             elif isinstance(value, list):
                 defaults[f.name] = ["sentinel"]
                 probes[f.name] = ["sentinel"]
@@ -180,3 +190,101 @@ class TestTheCompletenessTestGapThatAllowedThis:
             assert got == expected, f"{field_name} did not inherit from defaults:"
             if isinstance(expected, (list, dict)):
                 assert got is not defaults[field_name], f"{field_name} aliases defaults:"
+
+
+class TestRecallValidationRunsOnEveryBlock:
+    """`memory_read:` is validated and canonicalized where it is WRITTEN, not where it is used.
+
+    Two defects, one root cause: the validator was a closure inside `_parse_agent`, and the
+    per-key merge keyed on raw tool names.
+
+    1. A defaults-only policy was never validated at all — `_parse_agent` does not run until
+       something asks for an agent — so a malformed recall value loaded clean and raised from
+       `get_agent_policy()` on every authorization request instead of at load.
+    2. Merging on raw keys handed `EffectBoundary` one declaration from each block whose names
+       collapse to a single canonical tool. Its collision check — which is about two entries in
+       ONE block silently discarding a declaration — cannot tell that apart from a genuine
+       ambiguity, so a case-differing agent override made every request for that agent raise.
+    """
+
+    def test_a_malformed_recall_value_in_defaults_only_raises_at_load(self):
+        with pytest.raises(ValueError, match="defaults: memory_read"):
+            PolicyLoader.from_dict(
+                {"version": 1, "defaults": {"memory_read": {"crm.lookup": "true"}}}
+            )
+
+    def test_a_defaults_only_policy_still_resolves_its_recall_map(self):
+        """Keyed by the operator's own spelling, and the declaration reaches the predicate.
+
+        This asserted the stored key was the CANONICAL name, which turned out to be the defect
+        itself: `normalize_tool_name` is not idempotent, so a stored canonical key gets a
+        second fold inside `EffectBoundary` that `is_memory_read` does not give the called
+        name. The canonical name is the MERGE key; what matters here is that the declaration
+        is honoured, so ask the predicate rather than the dict.
+        """
+        policy = PolicyLoader.from_dict(
+            {"version": 1, "defaults": {"memory_read": {"Vector_Store.Search": True}}}
+        )
+        agent = policy.get_agent_policy("")
+        assert agent.memory_read == {"Vector_Store.Search": True}
+        boundary = EffectBoundary(policy=agent)
+        assert boundary.is_memory_read("Vector_Store.Search") is True
+        assert boundary.is_memory_read("vector_store.search") is True
+
+    def test_an_agent_override_differing_only_in_case_wins_instead_of_raising(self):
+        agent = PolicyLoader.from_dict(
+            {
+                "version": 1,
+                "defaults": {"memory_read": {"CRM.Lookup": True}},
+                "agents": {"svc": {"memory_read": {"crm.lookup": False}}},
+            }
+        ).get_agent_policy("svc")
+        assert agent.memory_read == {"crm.lookup": False}
+        # The boundary is what used to reject this policy outright; build it and ask.
+        assert EffectBoundary(policy=agent).is_memory_read("CRM.Lookup") is False
+
+    def test_two_colliding_entries_in_one_block_are_still_rejected(self):
+        with pytest.raises(ValueError, match="differ only in case"):
+            PolicyLoader.from_dict(
+                {
+                    "version": 1,
+                    "defaults": {"memory_read": {"CRM.Lookup": True, "crm.lookup": False}},
+                }
+            )
+
+    def test_a_collision_inside_an_agent_block_names_that_agent(self):
+        with pytest.raises(ValueError, match=r"agents\.svc: memory_read"):
+            PolicyLoader.from_dict(
+                {"version": 1, "agents": {"svc": {"memory_read": {"X.Y": True, "x.y": False}}}}
+            )
+
+    def test_a_non_string_recall_key_is_rejected(self):
+        with pytest.raises(ValueError, match="must be tool-name strings"):
+            PolicyLoader.from_dict({"version": 1, "defaults": {"memory_read": {7: True}}})
+
+    def test_a_non_mapping_recall_block_is_rejected(self):
+        with pytest.raises(ValueError, match="memory_read must be a mapping"):
+            PolicyLoader.from_dict({"version": 1, "defaults": {"memory_read": ["crm.lookup"]}})
+
+    def test_a_malformed_recall_value_in_defaults_is_not_blamed_on_the_agent(self):
+        with pytest.raises(ValueError, match="defaults: memory_read") as exc:
+            PolicyLoader.from_dict(
+                {
+                    "version": 1,
+                    "defaults": {"memory_read": {"crm.lookup": "true"}},
+                    "agents": {"svc": {}},
+                }
+            )
+        assert "agents.svc" not in str(exc.value)
+
+    def test_discarded_secondary_defaults_are_validated_where_written(self, tmp_path):
+        """from_dir keeps the FIRST file's defaults, so a check that ran only on the winner
+        would drop a later file's malformed recall map before anything looked at it."""
+        (tmp_path / "00-first.yml").write_text(
+            "version: 1\ndefaults:\n  memory_read:\n    good.tool: true\n"
+        )
+        (tmp_path / "01-second.yml").write_text(
+            'version: 1\ndefaults:\n  memory_read:\n    bad.tool: "yes"\n'
+        )
+        with pytest.raises(ValueError, match="01-second.yml: defaults: memory_read"):
+            PolicyLoader.from_dir(str(tmp_path))
