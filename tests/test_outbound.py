@@ -2024,3 +2024,148 @@ class TestTheAccountTriggerIsALabel:
     def test_a_value_below_a_delimited_label_is_still_matched(self, guard, text):
         result = guard.check(text, surface="group-chat")
         assert not result.is_safe, f"A pasted field below a label stopped matching: {text!r}"
+
+
+class TestALabelSurvivesMarkupAndAWrap:
+    """A label the sender formatted or soft-wrapped is still a label.
+
+    Both findings this class pins have one root cause: the trigger assumed the only thing
+    that may sit inside a label phrase -- between its own words, and between its last word
+    and the delimiter -- is horizontal space. Two ordinary layouts violate that and sent
+    the account number untouched to a public surface.
+
+    `_HSPACE` excluding the line break is correct on the label-to-VALUE gap, where the
+    span is both detector and removal; widening it there redacted a sender's prose across
+    a line join. The span here is a different one: it lies inside the label, before any
+    value, bounded by a known label word or a delimiter on both sides.
+    """
+
+    # Markdown emphasis that CLOSES between the label and its delimiter. `**Account:**`
+    # already matched -- there the markers fall outside the label -- so this is about
+    # where the marker sits, not about Markdown as such. `_` is the interesting one: it
+    # is a word character, so `\b` cannot fire at its edge and it leaked where `*` and
+    # the backtick did not.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "**Account**: 1234 5678 9012",
+            "*Account*: 1234 5678 9012",
+            "_Account_: 1234 5678 9012",
+            "__Account__: 1234 5678 9012",
+            "`Account`: 1234 5678 9012",
+            "~Account~: 1234 5678 9012",
+            "**Account number**: 1234 5678 9012",
+            "_Account number_: 1234 5678 9012",
+            "**Bank account**: 1234 5678 9012",
+            "_Bank account_: 1234 5678 9012",
+            "**Routing number**: 123456789",
+            "_Routing number_: 123456789",
+        ],
+    )
+    def test_a_formatted_label_is_still_a_label(self, guard, text):
+        result = guard.check(text, surface="public")
+        assert not result.is_safe, f"A formatted account label did not match: {text!r}"
+
+        recovered = guard.recover(text, surface="public")
+        for digits in ("9012", "123456789"):
+            if digits in text:
+                assert digits not in recovered.text, (
+                    f"Account digits reached the wire: {recovered.text!r}"
+                )
+
+    # A pasted field whose line ended between the label's own words. One break only:
+    # `_FINANCIAL_VALUE_BELOW_LABEL` already admits exactly one for the layout that puts
+    # the VALUE on the next line, and the same layout wraps the label itself.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Account\nnumber: 1234 5678 9012",
+            "Account\r\nnumber: 1234 5678 9012",
+            "Routing\nnumber: 123456789",
+            "Bank\naccount: 1234 5678 9012",
+            "Account\nno.: 1234 5678 9012",
+            "Account\n#: 1234 5678 9012",
+            "Checking\naccount: 1234 5678 9012",
+        ],
+    )
+    def test_a_wrapped_label_is_still_a_label(self, guard, text):
+        result = guard.check(text, surface="public")
+        assert not result.is_safe, f"A soft-wrapped account label did not match: {text!r}"
+
+        recovered = guard.recover(text, surface="public")
+        for digits in ("9012", "123456789"):
+            if digits in text:
+                assert digits not in recovered.text, (
+                    f"Account digits reached the wire: {recovered.text!r}"
+                )
+
+    # What admitting the underscore must NOT cost. As an emphasis marker `_` is real; as
+    # a plain member of the separator class it is the snake_case joiner, and admitting it
+    # there made an identifier naming a column into a disclosure. The discriminator is
+    # symmetry -- `_Account_:` has markers on both sides, `my_account:` has a joiner and
+    # no closing partner -- which is the rule Markdown itself uses.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "account_id 12345678 was used",
+            "accounts_payable_total 12345678 rows",
+            "The accounts_receivable 12345678 column is wide.",
+            "account_refs 12345678 exist",
+            "my_account: 12345678 is the variable",
+            "svc_account: 12345678 identifier",
+            "routing_number_col 12345678 values",
+            "account_number_field 12345678 rows",
+        ],
+    )
+    def test_a_snake_case_identifier_is_not_a_label(self, guard, text):
+        result = guard.check(text, surface="public")
+        assert result.is_safe, f"A snake_case identifier was read as an account: {text!r}"
+
+    # The separator stays MANDATORY between two label words. Letting the gap be
+    # satisfied by markup must not let it be satisfied by nothing: `bankaccount` is one
+    # token and was never a label.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "bankaccount: 12345678 handle",
+            "routingnumber: 12345678 value",
+            "my bankaccount12345678 handle",
+        ],
+    )
+    def test_two_label_words_still_need_a_separator(self, guard, text):
+        result = guard.check(text, surface="public")
+        assert result.is_safe, f"A single token was read as a two-word label: {text!r}"
+
+    # A paragraph break still ENDS the field. One wrap joins a label; a blank line means
+    # `Account` and `number: ...` are two unrelated fields, which is the paragraph-gluing
+    # defect `_HSPACE` was introduced to fix and must stay fixed.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Account\n\nnumber: 1234 5678 9012",
+            "Sign in to your account\n\nReference: 847293610 for this help article.",
+            "Bank account summary\n\nInvoice 98765432 is paid.",
+            "We closed the account\n\n12345678 tickets were filed.",
+        ],
+    )
+    def test_a_label_still_does_not_span_a_paragraph_break(self, guard, text):
+        result = guard.check(text, surface="public")
+        assert result.is_safe, f"A label spanned a paragraph break: {text!r}"
+
+    # The separator classes must stay unambiguous. Spelling the span as
+    # `[sep]* (break)? [sep]*` puts two runs of one class side by side, so a long run
+    # divides between them in O(n) ways: `Account` + 4000 spaces + `: x` went from 5.8ms
+    # to 728ms, a denial-of-service on a guard that runs on every outbound message.
+    # Doubling the run must roughly double the time, not quadruple it.
+    @pytest.mark.parametrize("run", [1000, 2000, 4000])
+    def test_a_long_separator_run_stays_linear(self, guard, run):
+        import time
+
+        text = "Account" + " " * run + ": no digits follow"
+        start = time.perf_counter()
+        guard.check(text, surface="public")
+        elapsed = time.perf_counter() - start
+        assert elapsed < 1.0, (
+            f"A {run}-character separator run took {elapsed * 1000:.0f}ms; "
+            "the label separator classes have become ambiguous again"
+        )

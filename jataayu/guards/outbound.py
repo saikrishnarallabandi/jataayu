@@ -252,6 +252,97 @@ _FINANCIAL_FOREIGN_QUALIFIERS = (
     r"(?:audits?|logs?|tickets?|cases?|jobs?|runs?|builds?|requests?|sessions?|batch"
     r"|batches|tasks?|incidents?|reviews?|approvals?|vendors?|suppliers?|merchants?)"
 )
+# What may sit INSIDE a label phrase -- between its own words, and between its last word
+# and the delimiter that introduces the value.
+#
+# `_HSPACE` deliberately stops at the line break, and on the label-to-VALUE gap it must:
+# that span is both detector and removal, so admitting a line join there redacted a
+# sender's prose across it (see `_LINEBREAK_CHARS`). This span is a different one. It
+# lies entirely INSIDE the label, before any value, bounded by a known label word or a
+# delimiter on both sides -- so widening it cannot swallow prose the way the value gap
+# did. Two real layouts break a label that only tolerates horizontal space:
+#
+#   - markup that CLOSES between the word and the delimiter -- `**Account**: 1234...`,
+#     `*Account*:`, `_Account_:`, `` `Account`: ``. (`**Account:** 1234...` already
+#     matched: there the markers sit outside the label, not between it and the colon.
+#     So this is about where the marker falls, not about Markdown as such.)
+#   - a soft-wrapped multiword label -- a pasted field whose line ended between the
+#     words: `Account\nnumber: 1234...`, `Routing\nnumber: 1234...`.
+#
+# A SINGLE break, mirroring `_FINANCIAL_VALUE_BELOW_LABEL`, which already admits exactly
+# one for the pasted layout that puts the value on the next line; the same layout wraps
+# the label itself. Not a repeated class: a blank line ends the field, and `Account`
+# followed by a paragraph and then `number: ...` is two unrelated fields.
+#
+# The markup set is the inline emphasis/code markers only. `#` is excluded -- it is a
+# delimiter the follower already accepts in its own right, and a leading `#` is a
+# Markdown heading rather than a closing marker.
+# Written so the second run is reachable ONLY THROUGH the break, never beside it. The
+# obvious spelling -- `[sep]* (break)? [sep]*` -- puts two runs of the same class next to
+# each other with nothing between them when the break is absent, so a long separator run
+# can be divided between them in O(n) ways and the engine tries every one before failing.
+# That made `Account` + 4000 spaces + `: x` take 728ms against 5.8ms before this change:
+# quadratic, on a guard that runs on every outbound message. Hoisting the second run
+# inside the optional group leaves exactly one way to match any given input.
+_LABEL_INNER = (
+    r"(?:["
+    + _HSPACE_CHARS
+    + r"*`~]*(?:(?:\r\n|["
+    + _LINEBREAK_CHARS
+    + r"])["
+    + _HSPACE_CHARS
+    + r"*`~]*)?)"
+)
+# Underscore gets its own treatment, and deliberately NOT a place in the two gaps above.
+#
+# As an emphasis marker it is real -- `_Account_: 1234...` leaked while `*Account*:` and
+# `` `Account`: `` did not, purely because `_` is a word character and `\b` therefore
+# cannot fire at its edge. But as a plain member of those classes it is also the
+# snake_case joiner, and admitting it there made `account_id 12345678 was used` a
+# disclosure: an identifier naming a column, matched through the `ids?` arm.
+#
+# So underscore counts only where Markdown actually puts an emphasis marker -- SYMMETRIC
+# around the label, markers on BOTH sides. `_Account_:` has them; `account_id` has one
+# joiner and no closing partner. That is the discriminator, and it is the one Markdown
+# itself uses. Applied as an optional wrapper around the whole label rather than widening
+# a gap inside it, so no arm gains `_` as a word joiner.
+# The opening marker REPLACES the leading `\b` rather than preceding it: `\b` evaluated
+# after consuming the `_` sits between two word characters and never fires. Dropping the
+# boundary outright is not an option either -- it would match inside `myaccount: 1234`.
+# So the label's own start boundary is spelled out.
+#
+# `_` must BLOCK the lookbehind, not merely be absent from it. `search` scans forward, so
+# a lookbehind that only rejects `[0-9A-Za-z]` lets `my_account: 12345678` match by
+# starting at the `account` -- the character behind it is the snake_case `_`, which such a
+# class permits. Excluding `_` as well is what separates `_Account_:` (marker at a true
+# word start) from `my_account:` (joiner mid-identifier); both arms carry the exclusion,
+# so neither the marker run nor the bare start can be reached from inside an identifier.
+_LABEL_EMPH_OPEN = r"(?:(?<![0-9A-Za-z_])_{1,2}|(?<![0-9A-Za-z_]))"
+_LABEL_EMPH_CLOSE = r"(?:_{1,2}(?![0-9A-Za-z]))?"
+
+# The same span BETWEEN two words of a label, where a separator is mandatory: `bank`
+# and `account` are one label only if something divides them, or `bankaccount` -- and
+# any `...bank` immediately followed by `account...` inside a longer token -- becomes a
+# label it never was. One break or markup run satisfies it; zero characters do not.
+#
+# Single-pass for the same reason as `_LABEL_INNER`: the two-alternative spelling made
+# the horizontal-space prefix matchable by either arm, so a long run between two label
+# words was re-divided on every backtrack. One leading run, then an optional
+# break-or-markup tail, then the mandatory-separator requirement enforced by a lookahead
+# over the whole span rather than by a `+` that overlaps the other arm.
+_LABEL_WORD_GAP = (
+    r"(?=["
+    + _HSPACE_CHARS
+    + _LINEBREAK_CHARS
+    + r"*`~])(?:["
+    + _HSPACE_CHARS
+    + r"]*(?:(?:\r\n|["
+    + _LINEBREAK_CHARS
+    + r"]|[*`~])["
+    + _HSPACE_CHARS
+    + r"*`~]*)?)"
+)
+
 # What marks a BARE `account`/`acct` as a label rather than a noun in a sentence.
 #
 # The bare arm is the one the idioms reach: `take into account that 12000000 people use
@@ -276,16 +367,13 @@ _FINANCIAL_FOREIGN_QUALIFIERS = (
 # and not a sentence that merely mentions an account.
 _BARE_ACCOUNT_LABEL_FOLLOWER = (
     r"(?:"
-    # delimiter, or the value directly
-    r"[" + _HSPACE_CHARS + r"]*(?:[:=#]|\d)"
+    # delimiter, or the value directly. The delimiter may be reached across closing
+    # markup or one wrap (`**Account**:`); a value reached DIRECTLY may not -- `\d`
+    # here is the no-delimiter arm, and letting it cross a break would make any
+    # `account` at a line end a label for whatever digits open the next line.
+    r"(?:" + _LABEL_INNER + r"[:=#]|[" + _HSPACE_CHARS + r"]*\d)"
     # a parenthetical annotation, then a delimiter
-    r"|["
-    + _HSPACE_CHARS
-    + r"]*\([^)"
-    + _LINEBREAK_CHARS
-    + r"]{0,20}\)["
-    + _HSPACE_CHARS
-    + r"]*[:=]"
+    r"|[" + _HSPACE_CHARS + r"]*\([^)" + _LINEBREAK_CHARS + r"]{0,20}\)" + _LABEL_INNER + r"[:=]"
     # a copula/preposition whose complement is the value: prose, then digits, on one line
     # `of` is deliberately absent: it is the idiom's own preposition (`on account of the
     # outage ... 12000000 requests failed`) and no label reads `account of <value>`.
@@ -930,13 +1018,39 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         #      number` and `account number` are already unambiguous labels and keep the
         #      full prose gap, so the 58-character phrasing that widened the gap to 80 is
         #      untouched. This narrows the arm that admits idioms and nothing else.
-        r"\b((?:bank|checking|savings|chequing|current|deposit|brokerage)"
-        + _HSPACE
-        + r"+acc(?:oun)?ts?\b"
-        r"|routing" + _HSPACE + r"+numbers?\b"
-        r"|acc(?:oun)?ts?" + _HSPACE + r"*(?:(?:numbers?|ids?|reference|refs?)\b|no\.?|#)"
-        r"|acc(?:oun)?ts?\b(?=" + _BARE_ACCOUNT_LABEL_FOLLOWER + r")"
+        #
+        #      A multiword label may also be reached across ONE line break or closing
+        #      markup (`Routing\nnumber:`, `**Account number**:`) -- see `_LABEL_INNER`.
+        #      `_LABEL_WORD_GAP` still REQUIRES a separator, so `bankaccount` is not
+        #      newly a label; it only stops demanding that the separator be a space.
+        #
+        #      `_LABEL_EMPH_OPEN`/`_CLOSE` admit SYMMETRIC underscore emphasis around the
+        #      whole label (`_Account_:`), which `\b` cannot see past because `_` is a
+        #      word character. They are not part of the gaps: as a bare joiner `_` made
+        #      `account_id 12345678` a disclosure via the `ids?` arm.
+        _LABEL_EMPH_OPEN
+        + r"((?:bank|checking|savings|chequing|current|deposit|brokerage)"
+        + _LABEL_WORD_GAP
+        + r"acc(?:oun)?ts?(?![0-9A-Za-z])"
+        r"|routing" + _LABEL_WORD_GAP + r"numbers?(?![0-9A-Za-z])"
+        r"|acc(?:oun)?ts?"
+        + _LABEL_INNER
+        + r"(?:(?:numbers?|ids?|reference|refs?)(?![0-9A-Za-z])|no\.?|#)"
+        #      The bare arm's trailing boundary is `(?![0-9A-Za-z])` rather than `\b`:
+        #      `_` is a word character, so `\b` cannot fire before the closing `_` of
+        #      `_Account_:` and the emphasis arm was unreachable. The lookahead that
+        #      follows still does the real work of distinguishing label from idiom, and
+        #      the explicit class keeps `Accounting`/`accountant` out exactly as `\b` did.
+        r"|acc(?:oun)?ts?(?![0-9A-Za-z])(?="
+        + _LABEL_EMPH_CLOSE
+        + _BARE_ACCOUNT_LABEL_FOLLOWER
+        + r")"
         r")"
+        # A closing emphasis run belongs to the LABEL, not to the gap before the value:
+        # consumed once here so every arm gets it, rather than inside each arm's own
+        # trailing boundary. The bare arm additionally checks it inside its lookahead,
+        # because there the follower must be found PAST the marker.
+        + _LABEL_EMPH_CLOSE
         + _FINANCIAL_GAP
         + _financial_value(
             _FINANCIAL_NOT_A_TIME_RANGE + r"\d(?:(?:[-" + _HSPACE_CHARS + r"]*|:)\d){7,}",
