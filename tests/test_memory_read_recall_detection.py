@@ -379,3 +379,25 @@ class TestMemoryReadInheritsPerKey:
         """A recognised field left out of the `extra` exclusion list appears in both places."""
         agent = self._policy({"memory_read": {"local.recall": True}}).get_agent_policy("svc")
         assert "memory_read" not in agent.extra
+
+
+@pytest.mark.parametrize(
+    "name", ["vector_store.search", "vector_store.query", "vector_store.retrieve"]
+)
+def test_namespaced_store_recall_preserves_sleeper_chain(name):
+    assert EffectBoundary().is_memory_read(name) is True
+    assert "sleeper_memory_poisoning" in _patterns(_poisoning_trace(name))
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "vector_store.upsert",
+        "vector_store.save_and_search",
+        "vector_store.delete",
+        "vector_store",
+        "vector_store.search.delete",
+    ],
+)
+def test_namespaced_store_mutations_are_not_recalls(name):
+    assert EffectBoundary().is_memory_read(name) is False

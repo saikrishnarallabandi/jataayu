@@ -1072,16 +1072,19 @@ class EffectBoundary:
         # read verb happens to match, which is luck, not a guard. Note `index` is in BOTH the
         # store set and the mutate set (`index_lookup` is a recall, `index_write` is not), so
         # this ordering is load-bearing, not defensive.
-        if (tset & _RETRIEVAL_STORE_TOKENS) and not (tset & _MEMORY_WRITE_VERBS):
+        # Namespaces identify the store; only the final segment describes its operation.
+        # In particular, `store` in `vector_store.search` is not a write verb.
+        operation = set(_name_tokens(folded.rsplit(".", 1)[-1]))
+        if (tset & _RETRIEVAL_STORE_TOKENS) and not (operation & _MEMORY_WRITE_VERBS):
             verbs_r, trailing_r, head_r = _verb_tokens(folded)
             # `index` is in BOTH the store set and the mutate set, and POSITION cannot separate
             # the two senses -- `index_lookup` and `index_write` both put it in head position.
             # The TRAILING verb is what disambiguates, so an explicit read verb anywhere wins
             # over an ambiguous store/mutate token, and a mutate verb that is not also a store
             # token vetoes outright (`chroma.add`, `db.insert`, `vector_upsert`).
-            if tset & (_RETRIEVAL_MUTATE_VERBS - _RETRIEVAL_STORE_TOKENS):
+            if operation & (_RETRIEVAL_MUTATE_VERBS - _RETRIEVAL_STORE_TOKENS):
                 return False
-            if (head_r | verbs_r | tset) & _RETRIEVAL_READ_VERBS:
+            if (head_r | verbs_r | operation) & _RETRIEVAL_READ_VERBS:
                 return True
             # No read verb, and a store-and-mutate token present: `reindex_corpus`.
             if trailing_r in _RETRIEVAL_MUTATE_VERBS:
