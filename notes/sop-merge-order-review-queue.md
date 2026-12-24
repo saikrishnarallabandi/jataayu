@@ -14,7 +14,7 @@
 > | Pair | State | Land first | Then | Guarded by a test? | What goes wrong if resolved naively |
 > |---|---|---|---|---|---|
 > | #147 × #144 | **RESOLVED** — `edfaf99` on #147 | *either* | *either* | **yes**, now | *was* 20 failures in `test_outbound_placeholder_gate.py`; re-measured on the merged pair **3487 passed, 1 skipped, 3 xfailed, 0 failed** (2026-12-20). Nothing to do; cluster 1 |
-> | #110 × #137 | open | **neither — one combined change** | land `#137 + #110` together, with the real fix (revised order, step 3) | **yes — loudly**: 3 tests in #110's `tests/test_composition.py` | **a security regression, not a 2-line edit.** #137's `continue` suppresses the cross-skill combo, reopening the endorsement-laundering path #110 closes. **Both** one-line resolutions are wrong, and the conflict lands on **whichever is second** — so no order avoids it; report, do not `continue` (cluster 2) |
+> | #110 × #137 | open | **neither — one combined change** | land `#137 + #110` together, with the real fix (revised order, step 3) | **yes — loudly**: 3 tests in #110's `tests/test_composition.py` | **a security regression that #137 ships ALONE** (measured 2026-12-24): on pristine `pr137`, adding a self-contained skill takes an endorsed combo `MALICIOUS → REVIEW` and empties `trust_transfer` — the `continue` strips the combo before the trust-transfer loop reads `risky_combinations`. #137's own 68/68 suite never endorses a skill, so the ceiling collapse is unasserted. **Both** one-line resolutions are wrong and the conflict lands on **whichever is second**; report, do not `continue`, and gate on #110's suite (cluster 2) |
 > | #143 × #134/#135 | open | **neither — one combined change** | land `#134 + #135 + #143 + #146 + #150` as a single reviewed change (revised order, step 2), fixing the `name` round-trip inside it | **no** — no round-trip assertion exists on either branch | **4 failures** in `tests/test_policy_copy_guarantee_exits.py`: `to_dict()` output stops loading — `ValueError: agents.a1: 'name': no guard reads this key` (cluster 3; re-measured 2026-12-19 second pass) |
 > | #134 × #135 | open — **fix written, unowned** | *neither* — fix spans both | apply cluster 4's two test edits **in the merge commit or in whichever PR lands second** | no | **2 failures**, `test_policy_unknown_keys.py::test_every_recognized_key_has_a_near_miss_case` + `test_memory_read_recall_detection.py::test_it_is_not_swept_into_extra` — and the frozenset line alone silences the `ValueError` while leaving `memory_read` non-functional. **The fix is written and measured 2 → 0** (cluster 4); what is missing is a branch it can compile on, not the fix |
 > | #152 × #153 | open — **hazard restated 2026-12-24** | **#152** | #153, keeping **exactly one** `"Health/medical information"` row — **#153's narrowed pattern**, plus #152's three specific rules (cluster 12 §2) | **partly** — #152's order guard catches the ordering error; **nothing catches the duplicated row** | two distinct failure modes. *Loud:* **3 failures** on the naive order (#153's rule left in first position) — `test_specific_rules_precede_the_broad_one`, `test_trigger_first_order_is_caught`, the `diabetes` case of `test_condition_does_not_survive_sanitization`. *Silent, and worse:* both PRs **replace the same base row**, so "keep both" re-adds base's bare-word pattern next to #153's anchored one and **restores the exact `race condition` / `error treatment` false positive #153 exists to delete — suite still green** (cluster 5 + cluster 12 §2) |
@@ -433,6 +433,52 @@ reviewer must write the report-don't-`continue` fix, not resolve a conflict. The
 `neither — one combined change`, matching revised-order step 3. A sequenced row here is the most
 expensive cell in the document: it invites exactly the one-line resolution that reopens the
 endorsement-laundering path.
+
+#### The laundering defect is in #137 ALONE — it does not need #110 to land (measured 2026-12-24)
+
+The section above states the regression as a *merge* outcome, provable only by running #110's tests
+against the combined tree. It is stronger than that: **#137 on its own, with its own 68/68 green
+suite, downgrades an endorsed dangerous combo from MALICIOUS to REVIEW and erases the
+`trust_transfer` finding.** No merge, no #110, no conflict required.
+
+Measured on `refs/jt/pr137` (`9921716`) in a clean worktree, `jataayu.__file__` asserted inside it:
+
+| skillset | verdict | `trust_transfer` | `risky_combinations` | `self_contained_combos` |
+|---|---|---|---|---|
+| endorsed `reads_secrets` + `network_write` | `MALICIOUS` | 1 | 1 | 0 |
+| …plus a self-contained `reads_secrets`+`network_write` skill | **`REVIEW`** | **0** | **0** | 1 |
+
+Same two inputs on `refs/jt/pr110` (`18e0b91`): `MALICIOUS` / 1 / 1 both times. Adding a *more*
+dangerous skill makes #137 score the set safer **and** drops the finding that named the endorsed
+contributor.
+
+**Mechanism — an ordering dependency between two loops, not a verdict-rollup bug.** In
+`check_skillset`, the trust-transfer loop iterates `risky_combinations` and annotates
+`endorsed_contributors`. #137's `continue` removes the combo from that list *before* the loop runs,
+so the endorsement check never sees it and `trust_transfer` stays empty — and `_rollup` returns
+`MALICIOUS` only via `policy_violations`, `trust_transfer`, or an individually-MALICIOUS skill.
+`self_contained_combos` floors the verdict at `REVIEW`, so the ceiling is gone with it.
+
+This is why "report, don't `continue`" is the correct fix and a list-choice question is not: the
+combo must stay visible to the trust-transfer pass whatever list finally reports it.
+
+**Why #137's own suite is green.** `test_composition_intra_skill_verdict_gap.py` covers the
+SAFE→REVIEW direction it was written for and asserts the floor rises; nothing in it endorses a
+skill, so the MALICIOUS→REVIEW *ceiling collapse* is unasserted in either direction. Both PRs' suites
+are faithful records of what each was built to prove. Measured suites, pristine heads, CI's exact
+argv (`ruff check` / `ruff format --check jataayu integrations tests examples demo benchmarks
+training utils`, ruff 0.16.10): **#137 — 3244 passed / 1 skipped / 3 xfailed**, both lint gates
+clean; **#110 — 3206 passed / 1 skipped / 3 xfailed**.
+
+**Consequence for merge order: #137 must not land alone.** The runbook already refuses to sequence
+this pair, and that refusal is now load-bearing for a second reason — it is not only that *merging*
+them needs a real fix, it is that **#137 unaccompanied ships the regression**, and only #110's tests
+assert against it. Whoever lands #137 writes the report-don't-`continue` fix and gates on #110's
+full suite, in the same change.
+
+Pairwise conflict status for the rest of this island, `git merge-tree --write-tree`, same heads:
+**#110 × #142 → exit 0 (clean)** and **#137 × #142 → exit 0 (clean)**; only #110 × #137 conflicts
+(`jataayu/guards/composition.py`). #142 is independent of both and may land in any position.
 
 ### Cluster 3 — #143 × #134/#135, 4 failures — `to_dict()` output no longer loads
 
