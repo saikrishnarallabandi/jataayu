@@ -209,6 +209,7 @@ def jataayu_sanitize_inbound(
     surface: str = "unknown",
     *,
     use_llm: bool = False,
+    min_level: ThreatLevel = ThreatLevel.LOW,
 ) -> str:
     """
     Surgically remove an injected block from inbound content while preserving the
@@ -219,14 +220,29 @@ def jataayu_sanitize_inbound(
         content: External content to clean.
         surface: The source surface. Affects risk scoring strictness.
         use_llm: Enable LLM slow-path. Default False (fast regex-only).
+        min_level: Lowest ThreatLevel that triggers excision and must be cleared by
+            the post-clean re-check. Defaults to ``ThreatLevel.LOW`` so that *any*
+            scoring content is excised and re-verified — see the note below on why
+            this differs from ``InboundGuard.sanitize``'s own ``HIGH`` default.
 
     Returns:
         The cleaned text, or "" if the injection could not be cleanly excised (in
         which case the caller should omit the content entirely). A non-empty result
         is guaranteed not to trip the fast-path detector. See InboundGuard.sanitize
         for the safety contract.
+
+    Note:
+        ``InboundGuard.sanitize`` defaults ``min_level`` to ``HIGH`` for legacy
+        callers, and returns sub-``HIGH`` input *verbatim* without excising
+        anything. This wrapper documents an unconditional guarantee instead, so it
+        must pass a floor low enough to honour it: at ``HIGH``, content scoring
+        MEDIUM — an injection block the detector flags but does not block — was
+        handed back with the block intact, and the returned text tripped the very
+        detector this function promises it will not trip.
     """
-    return _get_inbound_guard(use_llm=use_llm).sanitize(content, surface=surface)
+    return _get_inbound_guard(use_llm=use_llm).sanitize(
+        content, surface=surface, min_level=min_level
+    )
 
 
 def reset_guards() -> None:
@@ -301,7 +317,7 @@ def jataayu_check_skillset(
     Returns:
         dict with keys: verdict ('SAFE'|'REVIEW'|'MALICIOUS'), skills,
         per_skill_capabilities, aggregate_capabilities, risky_combinations,
-        policy_violations, individually_flagged, explanation.
+        self_contained_combos, policy_violations, individually_flagged, explanation.
     """
     from jataayu.guards.composition import check_skillset
 
