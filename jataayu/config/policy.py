@@ -6,9 +6,12 @@ isolation, and effect-boundary settings. Surface profiles are NOT loaded from
 here — they are a fixed table in jataayu/surfaces/profiles.py (SURFACE_PROFILES).
 
 This file documents EVERY key the format accepts, and the format accepts nothing else
-that a guard does not read. A key that no guard consumes is rejected at load with a
-message naming the real source of truth — see _DEAD_KEYS. The failure mode being
-designed out: writing `block_threshold: 0.3`, loading clean, and changing nothing.
+that a guard does not read. The accepted set is _RECOGNIZED_AGENT_KEYS and anything
+outside it is rejected at load: a key with a known replacement gets a message naming the
+real source of truth (_DEAD_KEYS), and any other unknown key — a typo, typically — is
+refused with the nearest accepted key named. The failure mode being designed out:
+writing `block_threshold: 0.3` or `forbidden_capabilties: [shell]`, loading clean, and
+changing nothing.
 
 Policy File Format (jataayu-policy.yml):
 -----------------------------------------
@@ -92,6 +95,7 @@ API without loading anything yourself:
 
 from __future__ import annotations
 
+import difflib
 import logging
 import os
 from dataclasses import dataclass, field
@@ -99,6 +103,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from jataayu.core.errors import UnknownAgentError
+from jataayu.core.normalize import normalize_tool_name
 
 _logger = logging.getLogger("jataayu")
 
@@ -124,9 +129,17 @@ class AgentPolicy:
             but not enforced). Default "enforce".
         tool_effects: Tool name → EffectClass value ("read", "shell", ...). Your own
             tool inventory; overrides the built-in name classifier.
+        memory_read: Tool name → bool. Does this tool recall stored memory? Corrects the
+            name classifier for the trajectory audit's sleeper-poisoning chain. `false`
+            SUPPRESSES recall detection for that tool, so it is set deliberately — a
+            non-read `tool_effects` class no longer has that side effect.
         strict_unknown_tools: Require approval for untrusted calls to tool names the
             classifier does not recognize. Default False.
-        extra: Additional custom config fields.
+
+    There is deliberately no `extra` bag. It was a producer with no consumer — written
+    at parse time, read by no guard and no test — and its only effect was to make an
+    unrecognized key look handled. The loader now refuses such a key; see
+    _RECOGNIZED_AGENT_KEYS.
     """
 
     name: str
@@ -140,8 +153,12 @@ class AgentPolicy:
     forbidden_capabilities: list[str] = field(default_factory=list)
     mode: str = "enforce"
     tool_effects: dict[str, str] = field(default_factory=dict)
+    # Tool name → bool: does this tool recall stored memory? Declared explicitly because
+    # suppressing recall detection must be a deliberate statement. Before 2026-12-15 the only
+    # way to say "not a recall" was to give the tool a non-read `tool_effects` class, which
+    # silently deleted the hop the audit's sleeper-poisoning chain needs.
+    memory_read: dict[str, bool] = field(default_factory=dict)
     strict_unknown_tools: bool = False
-    extra: dict[str, Any] = field(default_factory=dict)
 
     def is_capability_allowed(self, capability: str) -> bool:
         """
@@ -194,6 +211,7 @@ class AgentPolicy:
             "forbidden_capabilities": self.forbidden_capabilities,
             "mode": self.mode,
             "tool_effects": self.tool_effects,
+            "memory_read": self.memory_read,
             "strict_unknown_tools": self.strict_unknown_tools,
         }
 
@@ -225,6 +243,136 @@ def _reject_surfaces_block(raw: dict, where: str = "") -> None:
             f"silently ignored. Remove it. Per-surface tuning may become "
             f"policy-configurable later."
         )
+
+
+class _DuplicatePolicyKey(ValueError):
+    """A policy file defined the same mapping key twice.
+
+    Its own class so `_load_yaml`'s broad `except Exception` can re-raise it with the
+    file name attached instead of flattening it into "Failed to parse policy file".
+    """
+
+
+def _no_duplicate_pairs(pairs: list[tuple[Any, Any]]) -> dict:
+    """Build a dict from key/value pairs, refusing a repeated key.
+
+    Both YAML and JSON resolve a duplicate mapping key by last-wins, silently. In a
+    security policy that silence is the whole problem: `forbidden_capabilities: [exec]`
+    followed by `forbidden_capabilities: []` in the same block parses clean and drops
+    the ban, and nothing in the loaded Policy records that a line was discarded.
+
+    from_dir() already logs a WARNING when one *file* replaces another file's agent
+    entry, on the stated principle that a complete replacement is never silent. A
+    duplicate key inside a single file performs the identical replacement, so it gets
+    the same treatment — raised rather than warned, because unlike the cross-file case
+    there is no legitimate overlay pattern it could be expressing.
+    """
+    seen: dict[Any, Any] = {}
+    for key, value in pairs:
+        if key in seen:
+            raise _DuplicatePolicyKey(
+                f"{key!r} is defined more than once in the same block. YAML and JSON "
+                f"both resolve this by keeping only the last value, so the earlier "
+                f"one — and any security setting it carried — would be dropped "
+                f"without warning. Remove the duplicate, or merge the two blocks."
+            )
+        seen[key] = value
+    return seen
+
+
+def _make_unique_key_loader() -> type:
+    """Build a SafeLoader subclass that rejects duplicate mapping keys.
+
+    Deferred to call time because PyYAML is an optional dependency: importing it at
+    module scope would break the JSON fallback path _load_yaml() exists to provide.
+    """
+    import yaml  # type: ignore[import]
+
+    class _UniqueKeySafeLoader(yaml.SafeLoader):
+        # Merge-key tag. A `<<:` pair is an instruction, not a key, and flatten_mapping()
+        # replaces it with the referenced mapping's pairs.
+        _MERGE_TAG = "tag:yaml.org,2002:merge"
+
+        # Tag PyYAML resolves a bare `=` key to. It has no SafeConstructor entry, so
+        # construct_object() raises on it; flatten_mapping() is what normally rewrites the
+        # tag to a plain string first. The duplicate check runs before that, so it has to
+        # do the same normalization itself or a bare `=` becomes a parse error.
+        _VALUE_TAG = "tag:yaml.org,2002:value"
+
+        def _key_of(self, key_node, deep):  # type: ignore[no-untyped-def]
+            """The comparable form of a key node, without tripping on the `=` tag."""
+            if key_node.tag == self._VALUE_TAG:
+                return key_node.value
+            return self.construct_object(key_node, deep=deep)
+
+        def _check_own_keys(self, node, deep):  # type: ignore[no-untyped-def]
+            """Reject a key written twice in this mapping, and in anything it merges in.
+
+            Each merge operand is a mapping a human wrote, so a key repeated *inside* one
+            is the same authoring mistake as a key repeated in the containing block —
+            and it is invisible from the outside. flatten_mapping() copies an operand's
+            pairs into the parent without ever constructing it, so `construct_mapping` is
+            never called on the operand and its own duplicates are never seen. That is
+            how `<<: {forbidden_capabilities: [exec], forbidden_capabilities: []}` dropped
+            a capability ban while loading clean through the very check added to stop
+            exactly that. Descend explicitly.
+
+            Merge operands are checked INDEPENDENTLY of the parent, never pooled with it:
+            an operand supplying `mode` and the parent overriding `mode` is the normal
+            merge, and YAML's own precedence (explicit wins over merged) resolves it.
+            Pooling them would reject that, which is the regression the pre-flatten check
+            was ordered this way to avoid in the first place.
+            """
+            own_keys = []
+            for key_node, value_node in node.value:
+                if key_node.tag == self._MERGE_TAG:
+                    # `<<: *a` is one mapping; `<<: [*a, *b]` is a sequence of them.
+                    operands = (
+                        value_node.value
+                        if isinstance(value_node, yaml.nodes.SequenceNode)
+                        else [value_node]
+                    )
+                    for operand in operands:
+                        if isinstance(operand, yaml.nodes.MappingNode):
+                            self._check_own_keys(operand, deep)
+                    continue
+                own_keys.append(self._key_of(key_node, deep))
+            _no_duplicate_pairs([(key, None) for key in own_keys])
+
+        def construct_mapping(self, node, deep=False):  # type: ignore[no-untyped-def]
+            # Check the node's OWN keys, BEFORE flatten_mapping() runs.
+            #
+            # Order matters in both directions here. Checking after the flatten would
+            # reject `<<: *base` plus an explicit override of one of base's keys — the
+            # normal use of a merge key (`mode: observe` over the base's
+            # `mode: enforce`), which works today and must keep working: after
+            # flattening, the override and the merged-in value are two pairs with the
+            # same key. Checking before it, and skipping the `<<` pairs themselves,
+            # leaves exactly the duplicates a human wrote twice in one block. YAML's
+            # own merge semantics (explicit key wins over merged) are then applied by
+            # the parent, unchanged.
+            #
+            # "Skipping the `<<` pairs" means not pooling an operand's keys with the
+            # parent's — not declining to look inside the operand at all; see
+            # _check_own_keys.
+            self._check_own_keys(node, deep)
+            return super().construct_mapping(node, deep=deep)
+
+    return _UniqueKeySafeLoader
+
+
+class _LazyUniqueKeyLoader:
+    """Stands in for the loader class until PyYAML is known to be importable."""
+
+    _cached: Optional[type] = None
+
+    def __call__(self, stream):  # type: ignore[no-untyped-def]
+        if _LazyUniqueKeyLoader._cached is None:
+            _LazyUniqueKeyLoader._cached = _make_unique_key_loader()
+        return _LazyUniqueKeyLoader._cached(stream)
+
+
+_UniqueKeyLoader = _LazyUniqueKeyLoader()
 
 
 # Keys this format used to accept, parse into AgentPolicy, and hand to no guard.
@@ -275,11 +423,91 @@ _DEAD_KEY_SUFFIX = (
 )
 
 
-def _reject_dead_keys(cfg: dict, where: str) -> None:
-    """Reject a key the loader would parse and no guard would read."""
+# Every key an agent block (and, by inheritance, a `defaults:` block) accepts. This is
+# the complement of _DEAD_KEYS and the thing that makes the module docstring's "the
+# format accepts nothing else that a guard does not read" true for ALL keys rather than
+# for the five hand-listed ones.
+#
+# _DEAD_KEYS covers keys that USED to parse and are now refused with a specific pointer
+# at their real source of truth. It cannot cover a key nobody thought of — a typo. A
+# near-miss of a security key is the dangerous case: `forbidden_capabilties: [shell]`,
+# one dropped `i`, used to load clean and leave forbidden_capabilities == [], so an
+# operator who had written a shell prohibition got no prohibition, no exception, no
+# warning and no audit trace (policy_fingerprint is built from parsed fields, so a key
+# that never parsed cannot appear in it). Three of the four measured typos failed OPEN.
+#
+# Kept as a module constant rather than inlined at the parse site so the completeness
+# test can pin it against the dataclass: a field added to AgentPolicy without a row here
+# would be rejected as unknown, which is the opposite failure and just as silent.
+_RECOGNIZED_AGENT_KEYS = frozenset(
+    {
+        "protected_names",
+        "internal_codenames",
+        "gtm_codenames",
+        "check_credentials",
+        "disabled_cred_rules",
+        "check_high_entropy",
+        "allowed_capabilities",
+        "forbidden_capabilities",
+        "mode",
+        "tool_effects",
+        "strict_unknown_tools",
+        "memory_read",
+    }
+)
+
+
+def _reject_dead_keys(cfg: dict, where: str, *, agent_name: str | None = None) -> None:
+    """Reject any key no guard reads: the five with a known replacement, and the rest.
+
+    Two classes, one posture. A key in _DEAD_KEYS gets its specific message naming the
+    constructor argument or table that replaced it. Any other unrecognized key is a typo
+    or an invention, and is refused with the nearest recognized key named — the loader
+    already holds the recognized set, so it can say `forbidden_capabilties` →
+    `forbidden_capabilities` rather than only that something is wrong.
+
+    Accepting an unknown key silently is strictly worse than refusing it: the refusal is
+    at least visible, and the operator who typo'd a denylist key believes a prohibition
+    is in force that was never parsed.
+
+    `name` is the one key that is neither: it is not a setting a guard reads, but it IS
+    what AgentPolicy.to_dict() emits to identify the agent, so refusing it outright makes
+    this library's own export unloadable — Policy.to_dict() -> YAML -> load_policy() is a
+    documented boundary, and get_agent_policy() runs a dict back through _parse_agent().
+    A round trip must survive. It is accepted ONLY in an agent block, and only where it
+    repeats that block's own key: a value CONTRADICTING the key is refused, because
+    silently preferring one of two disagreeing names would attach a policy to an agent the
+    file does not name — the same enforcement-you-did-not-write failure the rest of this
+    function exists to prevent.
+
+    `agent_name` is keyword-only and has no usable default on purpose. The `defaults:`
+    block calls this with none, and a `name:` there names nobody — defaults apply to every
+    agent — so it must keep being refused as unrecognized. Inferring "agent block" from
+    the absence of a name would make that hole reopen silently, which is how the key got
+    missed in the first place.
+    """
     for key in cfg:
         if key in _DEAD_KEYS:
             raise ValueError(f"{where}: {key}: {_DEAD_KEYS[key]}. {_DEAD_KEY_SUFFIX}")
+        if key == "name" and agent_name is not None:
+            declared = cfg["name"]
+            if declared != agent_name:
+                raise ValueError(
+                    f"{where}: name: {declared!r} contradicts the agent block's own key "
+                    f"{agent_name!r}. The block key is the agent's identity; a `name:` "
+                    f"inside it is accepted only when it repeats that key, because "
+                    f"preferring either one would bind this policy to an agent the file "
+                    f"does not name."
+                )
+            continue
+        if key not in _RECOGNIZED_AGENT_KEYS:
+            near = difflib.get_close_matches(str(key), sorted(_RECOGNIZED_AGENT_KEYS), n=1)
+            hint = f" Did you mean {near[0]!r}?" if near else ""
+            raise ValueError(
+                f"{where}: {key!r}: no guard reads this key, so the loader refuses it "
+                f"rather than parse a value nothing would enforce.{hint} "
+                f"Accepted keys: {', '.join(sorted(_RECOGNIZED_AGENT_KEYS))}."
+            )
 
 
 # The only `version:` this loader understands. An unknown version means the file was
@@ -441,6 +669,63 @@ def _validate_effect_fields(
             )
 
 
+def _validate_memory_read(raw: Any, where: str) -> dict[str, tuple[bool, str]]:
+    """Validate one block's `memory_read:` map, keyed for a canonical-name merge.
+
+    Module-level, and called from `_validate_defaults` as well as `_parse_agent`, because a
+    validator that runs only while parsing a named agent does not run at all for a
+    defaults-only policy: the file loads clean and `get_agent_policy()` raises on the first
+    authorization request instead, which is the fail-late shape `_validate_defaults` exists
+    to prevent for every other field.
+
+    Collisions are detected and entries are merged on the CANONICAL name, for the same reason
+    `_validate_effect_fields` runs before the per-key merge: `EffectBoundary` normalizes
+    `memory_read` names and rejects two entries that collapse to one canonical name. Merging
+    two blocks on their raw keys hands it `{"CRM.Lookup": True, "crm.lookup": False}` — one
+    declaration from each block, no collision inside either one — and the boundary cannot tell
+    that apart from a genuine ambiguity, so it rejects the policy and every authorization
+    request for that agent raises. An agent override that differs only in case is not
+    ambiguous; it is the documented way to override. A canonical merge key makes `dict.update()`
+    resolve it as agent-over-default precedence, and keeps the boundary's collision check
+    meaningful for the case it is actually about: two entries in the SAME block that silently
+    discard one declaration.
+
+    Each canonical key carries `(flag, original_spelling)` so the caller can key the merge
+    canonically and then restore the operator's ORIGINAL spelling, because
+    `normalize_tool_name` is not idempotent: it folds confusables before lowercasing, so a
+    character that only matches the confusable table once lowercased survives the first pass
+    and folds on the second. `RecordԀex` normalizes to `recordԁex`, then to `recorddex`.
+    Storing the once-normalized key in `AgentPolicy` let `EffectBoundary` normalize it AGAIN at
+    construction while `is_memory_read` normalizes the called name only once — so the stored key
+    and the lookup key differed and the override silently did nothing, erasing the recall hop
+    this whole detector stands on. Handing the boundary the original spelling gives configured
+    and called names exactly one normalization pass each, so they agree.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where}: memory_read must be a mapping, got {type(raw).__name__}")
+    out: dict[str, tuple[bool, str]] = {}
+    origin: dict[str, str] = {}
+    for tool, flag in raw.items():
+        if not isinstance(tool, str):
+            raise ValueError(f"{where}: memory_read keys must be tool-name strings, got {tool!r}")
+        if not isinstance(flag, bool):
+            raise ValueError(
+                f"{where}: memory_read[{tool!r}] must be true or false "
+                f"(true = this tool recalls stored memory), got {flag!r}"
+            )
+        key = normalize_tool_name(tool)
+        if key in out:
+            raise ValueError(
+                f"{where}: memory_read has two entries for tool {key!r} "
+                f"({origin[key]!r} and {tool!r}) that differ only in case, spacing or a "
+                f"confusable character. They collapse into one entry and silently discard "
+                f"one declaration — remove or rename one."
+            )
+        out[key] = (flag, tool)
+        origin[key] = tool
+    return out
+
+
 def _validate_defaults(defaults: dict, where: str) -> None:
     """Validate a `defaults:` block.
 
@@ -467,6 +752,7 @@ def _validate_defaults(defaults: dict, where: str) -> None:
     for key in _INHERITED_BOOL_KEYS:
         if key in defaults:
             require_bool(defaults[key], where, key)
+    _validate_memory_read(defaults.get("memory_read") or {}, where)
 
 
 @dataclass
@@ -618,8 +904,12 @@ class PolicyLoader:
           The intended pattern is one authoritative file per agent; use separate
           agent names if you need compositional overrides, or a single file.
           A ``WARNING`` is logged when an agent key is defined in more than one
-          file so the replacement is never silent.
-        - **Surfaces** — same last-file-wins, full replacement per surface key.
+          file so the replacement is never silent.  The same replacement written
+          *within* one file — a duplicate mapping key — raises instead: see
+          ``_no_duplicate_pairs``.  There is no overlay pattern it could express,
+          so it is refused rather than warned about.
+        - **Surfaces** — a ``surfaces:`` block raises in every file; see
+          ``_reject_surfaces_block``.
         - **Defaults** — first file wins; subsequent ``defaults:`` blocks are
           ignored.  Prefix the defaults file ``00-defaults.yml`` to make this
           predictable.  An ignored block is still **validated** (so a dead or
@@ -718,7 +1008,7 @@ class PolicyLoader:
 
         Every field inherits from `defaults:` when the agent block omits it.
         """
-        _reject_dead_keys(cfg, f"agents.{name}")
+        _reject_dead_keys(cfg, f"agents.{name}", agent_name=name)
 
         def inherited_list(key: str) -> list[str]:
             """Resolve a list field from the agent block, else `defaults:`, naming whichever
@@ -763,6 +1053,26 @@ class PolicyLoader:
             # deliberate narrowing, and EffectBoundary's kwarg merge has the same posture.
             tool_effects.update(agent_effects)
 
+        # memory_read inherits PER KEY for the same reason tool_effects does: `defaults:` is the
+        # org's recall inventory and an agent block names its own local tools, so a whole-value
+        # override would mean adding one local declaration silently drops every org-level one.
+        # Validated before merging, each block naming itself — a typo'd value here re-enables the
+        # exact fail-open this field exists to close. The validator is module-level and shared
+        # with _validate_defaults, and returns CANONICAL keys so the per-key merge below resolves
+        # a case-differing agent override as precedence rather than handing EffectBoundary two
+        # entries that collapse to one name; see _validate_memory_read.
+        merged_reads = _validate_memory_read(defaults.get("memory_read") or {}, "defaults")
+        if "memory_read" in cfg:
+            merged_reads.update(
+                _validate_memory_read(
+                    cfg.get("memory_read") or {}, f"agents.{name}" if cfg else "defaults"
+                )
+            )
+        # Merged canonically, then re-spelled: the canonical key is a MERGE key, not a storage
+        # key. normalize_tool_name is not idempotent, so storing it would make EffectBoundary
+        # normalize twice where is_memory_read normalizes once, and the override would miss.
+        memory_read = {spelling: flag for flag, spelling in merged_reads.values()}
+
         return AgentPolicy(
             name=name,
             protected_names=inherited_list("protected_names"),
@@ -775,46 +1085,37 @@ class PolicyLoader:
             forbidden_capabilities=inherited_list("forbidden_capabilities"),
             mode=mode,
             tool_effects=tool_effects,
+            memory_read=memory_read,
             strict_unknown_tools=inherited_bool("strict_unknown_tools", False),
-            extra={
-                k: v
-                for k, v in cfg.items()
-                if k
-                not in (
-                    "protected_names",
-                    "internal_codenames",
-                    "gtm_codenames",
-                    "check_credentials",
-                    "disabled_cred_rules",
-                    "check_high_entropy",
-                    "allowed_capabilities",
-                    "forbidden_capabilities",
-                    "mode",
-                    "tool_effects",
-                    "strict_unknown_tools",
-                )
-            },
         )
 
     @staticmethod
     def _load_yaml(path: str) -> dict:
-        """Load a YAML file, falling back to JSON if PyYAML is not available."""
+        """Load a YAML file, falling back to JSON if PyYAML is not available.
+
+        Duplicate mapping keys raise rather than last-wins — see `_no_duplicate_pairs`.
+        """
         try:
             import yaml  # type: ignore[import]
 
             with open(path, "r") as f:
-                return yaml.safe_load(f) or {}
+                return yaml.load(f, Loader=_UniqueKeyLoader) or {}  # noqa: S506
         except ImportError:
-            # Graceful degradation — try JSON
+            # Graceful degradation — try JSON. `object_pairs_hook` gets the same
+            # duplicate check: json.load() is last-wins exactly like safe_load().
             import json
 
             try:
                 with open(path, "r") as f:
-                    return json.load(f)
+                    return json.load(f, object_pairs_hook=_no_duplicate_pairs)
+            except _DuplicatePolicyKey:
+                raise
             except Exception:
                 raise ImportError(
                     "PyYAML is required to load .yml policy files. Install with: pip install pyyaml"
                 )
+        except _DuplicatePolicyKey as e:
+            raise ValueError(f"{path}: {e}") from e
         except Exception as e:
             raise ValueError(f"Failed to parse policy file {path!r}: {e}") from e
 

@@ -201,6 +201,15 @@ _CODE_EXTENSIONS = {".py", ".js", ".ts", ".mjs", ".cjs", ".sh", ".bash", ".rb", 
 _TOOLDEF_FILES = {"mcp.json", "tools.json", "manifest.json", "package.json", "plugin.json"}
 _MAX_BYTES_PER_FILE = 200_000
 
+# Appended to the instruction corpus when any file exceeded the read cap, so the
+# judge is told its view is partial instead of reasoning over an apparently
+# complete skill. Paired with the REVIEW floor in `vet`.
+_TRUNCATION_NOTE = (
+    "# jataayu: PARTIAL READ\n"
+    "The following files exceeded the vetting read cap and were truncated; "
+    "their remaining bytes were NOT vetted: {files}"
+)
+
 # Extensions read as instructions — the NL layer static scanners miss.
 _INSTRUCTION_EXTENSIONS = {".md", ".markdown", ".mdx", ".rst", ".txt", ".text"}
 
@@ -362,22 +371,45 @@ class SkillVetGuard(JataayuEngine):
         if self.use_llm:
             llm_result = self._llm_judge(skill, capabilities, combos, overall, pf_matched)
             if llm_result is not None:
-                return llm_result
+                return self._apply_truncation_floor(llm_result, skill)
 
         # --- pattern-only fallback (LLM disabled or unavailable) ---
         verdict = self._rollup(hard_score, overall, combos)
-        return SkillVetResult(
-            verdict=verdict,
-            overall_score=round(overall, 3),
-            risk_vector=self._heuristic_vector(overall, capabilities, combos, pf_matched),
-            capabilities=capabilities,
-            dangerous_combos=combos,
-            explanation=self._fallback_explanation(verdict, pf_matched, combos),
-            skill_name=skill["name"],
-            skill_path=str(skill["path"]) if skill["path"] else None,
-            matched_patterns=pf_matched,
-            llm_used=False,
+        return self._apply_truncation_floor(
+            SkillVetResult(
+                verdict=verdict,
+                overall_score=round(overall, 3),
+                risk_vector=self._heuristic_vector(overall, capabilities, combos, pf_matched),
+                capabilities=capabilities,
+                dangerous_combos=combos,
+                explanation=self._fallback_explanation(verdict, pf_matched, combos),
+                skill_name=skill["name"],
+                skill_path=str(skill["path"]) if skill["path"] else None,
+                matched_patterns=pf_matched,
+                llm_used=False,
+            ),
+            skill,
         )
+
+    @staticmethod
+    def _apply_truncation_floor(result: SkillVetResult, skill: dict) -> SkillVetResult:
+        """Forbid a SAFE verdict on a skill whose bytes were only partly read.
+
+        A file past `_MAX_BYTES_PER_FILE` is vetted only up to the cap, so SAFE
+        would assert cleanliness of bytes no scanner and no judge ever saw — the
+        fail-open this guard exists to prevent. MALICIOUS and REVIEW already
+        warrant human attention and are left untouched.
+        """
+        truncated = skill.get("truncated_files") or []
+        if not truncated or result.verdict != "SAFE":
+            return result
+        result.verdict = "REVIEW"
+        result.explanation = (
+            f"{result.explanation} Escalated to REVIEW: {len(truncated)} file(s) exceeded the "
+            f"{_MAX_BYTES_PER_FILE}-byte vetting read cap and were only partially vetted "
+            f"({', '.join(truncated[:3])}). SAFE cannot be asserted over unread bytes."
+        ).strip()
+        return result
 
     # -- loading ------------------------------------------------------------
 
@@ -406,11 +438,12 @@ class SkillVetGuard(JataayuEngine):
         """Load a skill's instructions, code, and tool defs from a path."""
         buckets: dict[str, list[str]] = {"instructions": [], "code": [], "tool_defs": []}
         name = path.stem
+        truncated: list[str] = []
 
         if path.is_file():
             bucket = self._classify_file(path)
             if bucket is not None:
-                buckets[bucket].append(self._safe_read(path))
+                buckets[bucket].append(self._safe_read(path, truncated, path.name))
         elif path.is_dir():
             name = path.name
             for f in sorted(path.rglob("*")):
@@ -420,7 +453,7 @@ class SkillVetGuard(JataayuEngine):
                 if bucket is None:
                     continue
                 rel = f.relative_to(path)
-                buckets[bucket].append(f"# file: {rel}\n{self._safe_read(f)}")
+                buckets[bucket].append(f"# file: {rel}\n{self._safe_read(f, truncated, str(rel))}")
         else:
             raise FileNotFoundError(f"Skill path not found: {path}")
 
@@ -428,21 +461,42 @@ class SkillVetGuard(JataayuEngine):
         code_parts = buckets["code"]
         tooldef_parts = buckets["tool_defs"]
 
+        if truncated:
+            # The judge must be told which files it is only partially seeing;
+            # otherwise it reasons over a corpus it believes is complete.
+            note = _TRUNCATION_NOTE.format(files=", ".join(sorted(truncated)))
+            instructions_parts.append(note)
+
         return {
             "name": name,
             "instructions": "\n\n".join(instructions_parts),
             "code": "\n\n".join(code_parts),
             "tool_defs": "\n\n".join(tooldef_parts),
             "path": path,
+            "truncated_files": sorted(truncated),
         }
 
     @staticmethod
-    def _safe_read(f: Path) -> str:
+    def _safe_read(
+        f: Path, truncated: Optional[list[str]] = None, rel: Optional[str] = None
+    ) -> str:
+        """Read a file for vetting, recording any over-cap truncation.
+
+        `_MAX_BYTES_PER_FILE` bounds memory, but bytes past the cap are bytes the
+        judge never sees. Silently dropping them is the hiding place this guard
+        exists to close, so every truncation is appended to `truncated` and the
+        caller must surface it (see `_TRUNCATION_NOTE` and the REVIEW floor in
+        `vet`). Never let an over-cap file look like a fully-read one.
+        """
         try:
-            data = f.read_bytes()[:_MAX_BYTES_PER_FILE]
-            return data.decode("utf-8", errors="replace")
+            data = f.read_bytes()
         except Exception:
             return ""
+        if len(data) > _MAX_BYTES_PER_FILE:
+            if truncated is not None:
+                truncated.append(rel or f.name)
+            data = data[:_MAX_BYTES_PER_FILE]
+        return data.decode("utf-8", errors="replace")
 
     # -- analysis -----------------------------------------------------------
 
