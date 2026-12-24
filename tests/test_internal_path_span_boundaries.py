@@ -1,0 +1,204 @@
+"""The local-path rule must redact a leaked path without breaking the text around it.
+
+Widening the filesystem roots (#144) made the "Absolute local filesystem path" row reachable by
+four kinds of text it should never have touched, and unreachable by one it must always catch. All
+five were reported as review findings on that PR and all five are asserted here through
+`recover()` -- not just `check()` -- because `recover()` is what actually goes on the wire, and
+the failure mode in every case was `action="send"` with mangled or leaking content.
+
+The rule is dual-use: `_scan` only needs it to FIRE, but `_regex_redact` substitutes over its match
+span via `_basename_only`. So the SPAN is the contract, and a span that is one character too wide
+publishes a broken reference while a span one character too narrow publishes a leak.
+
+1.  A path-valued QUERY PARAMETER inside a remote URL. `?asset=/media/logo.png` scored 0.95 and
+    recovery shipped `?asset=[local path]` -- a link that no longer points at the resource.
+2.  A dot- or tilde-RELATIVE reference (`./var/...`, `../var/...`, `~/var/...`). These name no
+    machine layout, and recovery left `.app.log` / `..app.log` / `~app.log` behind -- a command
+    rewritten to read a different file.
+3.  A MARKDOWN link whose label is a local path. The span ran through `](` and the destination, so
+    `_basename_only` took the last slash in the whole span and published `See [guide) for details.`
+4.  A `file://` URL under a home directory -- the one FALSE NEGATIVE. `(?<!//)` was carrying both
+    "skip remote URLs" and nothing else, so it suppressed this leak as collateral and `recover()`
+    returned the account name and full directory tree unchanged.
+
+The fix replaced the `(?<!//)` lookbehind with a consuming remote-URL branch, because one
+lookbehind cannot both skip `https://example.com/var/...` and catch `file:///home/alice/...`.
+Hence `test_remote_url_skip_branch_is_not_a_finding`: the skip branch must never be reported as a
+finding on its own, or every published link becomes a block.
+"""
+
+import pytest
+
+from jataayu.guards.outbound import OutboundGuard, PrivacyConfig
+
+PATH_FINDING = "Absolute local filesystem path"
+
+
+@pytest.fixture
+def guard():
+    # Deterministic only: these assert the regex span and `_basename_only`, and an LLM repair pass
+    # would mask which of the two produced the output.
+    return OutboundGuard(PrivacyConfig(use_llm=False))
+
+
+def _path_hit(result):
+    return any(PATH_FINDING in p for p in result.matched_patterns)
+
+
+# --- 1. path-valued query parameters inside a remote URL --------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Download it from https://example.com/download?asset=/media/logo.png please.",
+        "Fetch https://example.com/get?path=/var/cache/x.json now.",
+        "See https://example.com/a?from=/opt/x&to=/srv/y for the diff.",
+    ],
+)
+def test_path_valued_query_parameter_is_not_a_local_path(guard, text):
+    """A slash after `=` is still inside the URL.
+
+    `(?<!\\w)` accepts the slash following `=`, so the value matched as an absolute path and
+    deterministic recovery substituted over it, leaving a link to nowhere.
+    """
+    result = guard.check(text, surface="github-pr")
+    assert not _path_hit(result), f"query value misread as a local path: {result.matched_patterns}"
+    recovered = guard.recover(text, surface="github-pr")
+    assert recovered.action == "send"
+    assert recovered.text == text
+
+
+def test_url_path_after_punctuation_is_not_a_local_path(guard):
+    """A parenthesised URL is still a URL; the skip branch must survive the leading `(`."""
+    text = "See (https://example.com/var/docs/guide) for details."
+    assert not _path_hit(guard.check(text, surface="github-pr"))
+    assert guard.recover(text, surface="github-pr").text == text
+
+
+def test_remote_url_skip_branch_is_not_a_finding(guard):
+    """The skip branch is a span, not a leak.
+
+    It is an alternative inside the path rule's own regex, so a naive `pattern.search()` reports
+    the rule as fired on text that contains nothing but a published link. `_scan` must look for a
+    match that is NOT the skip branch.
+    """
+    text = "Docs at https://example.com/var/docs/guide are public."
+    result = guard.check(text, surface="github-pr")
+    assert not _path_hit(result)
+    assert result.risk_score == 0.0
+
+
+def test_a_real_leak_beside_a_url_still_fires(guard):
+    """The skip branch must not swallow a leak that shares the sentence with a link."""
+    text = "See https://example.com/var/docs and also /home/bob/key.txt here."
+    assert _path_hit(guard.check(text, surface="github-pr"))
+    recovered = guard.recover(text, surface="github-pr")
+    assert "https://example.com/var/docs" in recovered.text
+    assert "/home/bob" not in recovered.text
+    assert "key.txt" in recovered.text
+
+
+# --- 2. dot- and tilde-relative references -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Run `cat ./var/log/app.log` from the checkout.",
+        "Run `cat ../var/log/app.log` now.",
+        "Open ~/var/log/app.log to see.",
+        "Config lives in ./etc/app/conf.yml here.",
+    ],
+)
+def test_relative_references_are_not_absolute_paths(guard, text):
+    """A relative reference names no machine layout, so there is nothing to redact.
+
+    Recovery previously replaced everything after the prefix, leaving `.app.log` / `..app.log` /
+    `~app.log` -- a command that now reads a different file. Bare `~/...` is excluded from the rule
+    for the same reason.
+    """
+    result = guard.check(text, surface="github-pr")
+    assert not _path_hit(result), f"relative path misread as absolute: {result.matched_patterns}"
+    recovered = guard.recover(text, surface="github-pr")
+    assert recovered.action == "send"
+    assert recovered.text == text
+
+
+def test_absolute_path_still_fires_when_a_relative_one_is_nearby(guard):
+    """The relative-prefix guard must not disarm the rule for a genuine absolute path."""
+    text = "Copy ./conf.yml over /etc/app/conf.yml on the box."
+    assert _path_hit(guard.check(text, surface="github-pr"))
+    recovered = guard.recover(text, surface="github-pr")
+    assert "/etc/app" not in recovered.text
+    assert "./conf.yml" in recovered.text
+
+
+# --- 3. Markdown links -------------------------------------------------------------------------
+
+
+def test_markdown_link_label_redacts_without_eating_the_destination(guard):
+    """The span must stop at `](`, keeping the link delimiter and URL intact.
+
+    `[^\\s'\\"<>|]+` cannot stop at `]` -- directory names legitimately contain brackets -- so the
+    span ran through the label's close AND the destination. `_basename_only` then used the last
+    slash in that combined span, publishing `See [guide) for details.`
+    """
+    text = "See [/var/log/syslog](https://example.com/guide) for details."
+    assert _path_hit(guard.check(text, surface="github-pr"))
+    recovered = guard.recover(text, surface="github-pr")
+    assert recovered.action == "send"
+    assert recovered.text == "See [syslog](https://example.com/guide) for details."
+
+
+def test_bracket_inside_a_directory_name_is_still_part_of_the_span(guard):
+    """Only the two-character `](` ends the span; a lone `]` stays inside the path.
+
+    Guards against "fix" the review explicitly warned against -- globally stopping at `]` -- which
+    would strand the tail of a bracketed directory name in the output.
+    """
+    text = "Config at /opt/my[beta]/conf.yml here."
+    assert _path_hit(guard.check(text, surface="github-pr"))
+    recovered = guard.recover(text, surface="github-pr")
+    assert recovered.text == "Config at conf.yml here."
+    assert "my[beta]" not in recovered.text
+
+
+# --- 4. file:// URLs: the false negative -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        (
+            "The report is at file:///home/alice/reports/q3.pdf today.",
+            "The report is at q3.pdf today.",
+        ),
+        ("See <file:///var/log/syslog> now.", "See <syslog> now."),
+        ("FILE:///home/bob/x.txt caps.", "x.txt caps."),
+    ],
+)
+def test_file_url_path_is_a_local_path(guard, text, expected):
+    """A `file://` URL's path IS a local path and must redact.
+
+    This is the security half of the finding: `(?<!//)` rejected the slash after ANY `//`, so it
+    suppressed this leak while skipping remote URLs, and `recover()` returned the account name and
+    the whole directory tree unchanged. The scheme is consumed as part of the span so the whole
+    reference is replaced together -- redacting the path alone left a malformed `file://q3.pdf`.
+    """
+    assert _path_hit(guard.check(text, surface="github-pr"))
+    recovered = guard.recover(text, surface="github-pr")
+    assert recovered.action == "send"
+    assert recovered.text == expected
+
+
+def test_file_url_to_a_bare_home_directory_hides_the_account_name(guard):
+    """The `_HOME_ROOT_ONLY` leaf exception must survive the consumed scheme.
+
+    `file:///home/alice` does not start with "/", so the home-root test fails against the raw span
+    and `_basename_only` keeps the leaf -- publishing the account name, which is the exact leak the
+    exception exists to stop. The scheme is stripped before that test.
+    """
+    recovered = guard.recover("file:///home/alice is the root.", surface="github-pr")
+    assert recovered.text == "[local path] is the root."
+    assert "alice" not in recovered.text

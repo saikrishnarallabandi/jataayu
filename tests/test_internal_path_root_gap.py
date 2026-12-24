@@ -117,8 +117,8 @@ def test_detection_and_leaf_exception_share_one_root_alternation():
 def test_url_paths_are_not_local_filesystem_paths(guard, text):
     """Pin asymmetry (2): widening the roots made the URL guard load-bearing.
 
-    Without the `(?<!\\w)(?<!//)` lookbehinds these score 0.95 and `_basename_only` rewrites the
-    URL's path to a bare segment -- a published link mangled into nonsense.
+    Without the remote-URL skip branch these score 0.95 and `_basename_only` rewrites the URL's
+    path to a bare segment -- a published link mangled into nonsense.
     """
     result = guard.check(text, surface="github-pr")
     assert not _path_hit(result), f"URL misread as a local path: {result.matched_patterns}"

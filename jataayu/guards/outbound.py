@@ -508,6 +508,23 @@ def _shannon_entropy(s: str) -> float:
 # internal codenames that must never reach a shared surface. Scored 0.95 (>= block_threshold) and
 # applied surface-INDEPENDENTLY (a repo path is a leak on github as much as on a group chat).
 # Format: (pattern, ThreatType, base_risk_score, description)
+
+# A REMOTE http(s) URL, consumed whole so that nothing inside it — path segments or a path-valued
+# query parameter — can be mistaken for a local filesystem path. See the long note on the
+# "Absolute local filesystem path" rule for why this is a consuming branch and not a lookbehind.
+# `file://` is deliberately NOT here: a file URL's path is a local path and must still redact.
+# The span ends where a URL stops being a URL in prose: whitespace, quotes, angle brackets, pipe,
+# or a Markdown destination's closing paren.
+_URL_SKIP_SPAN = r"\bhttps?://[^\s'\"<>|)\]]*"
+
+
+def _is_url_skip(span: str) -> bool:
+    """True when a path-rule match is the remote-URL skip branch, not a leaked path."""
+    return bool(_URL_SKIP_PREFIX.match(span))
+
+
+_URL_SKIP_PREFIX = re.compile(r"https?://", re.IGNORECASE)
+
 _INTERNAL_CONTEXT_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     (
         r"\bqueue item\s*#?\d+\b",
@@ -556,18 +573,48 @@ _INTERNAL_CONTEXT_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # different basename rule, so folding them into this regex would hand `_basename_only` a span
     # it cannot split. `~/...` is likewise excluded — it names no machine layout.
     #
-    # The leading `(?<!\w)(?<!//)` is REQUIRED, and only became required once the roots widened.
-    # `/home/` almost never appears inside a URL path, so the two-root rule was immune to URLs by
-    # accident; `/var/`, `/Users/`, `/opt/` and `/media/` are ordinary URL segments
-    # ("https://example.com/var/docs/guide"), and without the guard every such link scored 0.95 as
-    # a local path and had its path component rewritten to a basename by `_basename_only` — a
-    # published URL mangled into nonsense. `(?<!//)` rejects a segment that directly follows a
-    # scheme's "//" and `(?<!\w)` rejects one hanging off a host or a longer path, while a path in
-    # running prose (start of string, after a space, quote or bracket) still matches. A relative
-    # "var/model.py" never matches: the leading "/" is mandatory.
+    # URL immunity is a CONSUMING branch (`_URL_SKIP_SPAN`), not a lookbehind, because the two jobs
+    # a lookbehind was doing are contradictory. `/var/`, `/Users/`, `/opt/` and `/media/` are
+    # ordinary remote URL segments ("https://example.com/var/docs/guide"), so a published link must
+    # not be rewritten to a basename; but `file:///home/alice/reports/q3.pdf` is a LOCAL path
+    # wearing a scheme, and it leaks the account name and the whole directory tree. A single
+    # `(?<!//)` cannot tell those apart — it rejects the slash after any `//`, so it suppressed the
+    # `file://` leak as collateral, and `recover()` returned that link unchanged (reported on #144).
+    # Consuming the remote-URL span instead decides by scheme: `file://` is simply absent from
+    # `_URL_SKIP_SPAN`, so its path falls through to the path arm and redacts normally.
+    #
+    # Consuming also fixes what no lookbehind could reach: a path-valued QUERY PARAMETER. `(?<!\w)`
+    # accepts the slash after `=`, so `https://example.com/download?asset=/media/logo.png` scored
+    # 0.95 and deterministic recovery shipped `...?asset=[local path]` — a link that no longer
+    # points at the requested resource. The skip branch swallows the whole URL, query included, so
+    # nothing inside a remote URL is a candidate for either detection or redaction. Other outbound
+    # rules (credentials, egress channels) still see the URL: they run over the same text
+    # independently, and only THIS rule's span is affected.
+    #
+    # `(?<!\w)` stays, and still rejects a root name hanging off a host or a longer path. The
+    # relative-prefix guard `(?<![.~])` is new: the changed boundary admitted `./var/log/app.log`,
+    # `../var/...` and `~/var/...`, where `_basename_only` replaced everything after the prefix and
+    # left `.app.log` / `..app.log` / `~app.log` — a command rewritten to read a different file.
+    # A relative reference names no machine layout, which is the same reason bare `~/...` is
+    # excluded above. A relative "var/model.py" never matches either: the leading "/" is mandatory.
+    #
+    # `(?!\]\()` bounds the span at a Markdown link boundary. `[^\s'\"<>|]+` cannot stop at `]`
+    # (directory names legitimately contain brackets, and existing span tests cover that), so
+    # `See [/var/log/syslog](https://example.com/guide)` matched through the label AND the
+    # destination; `_basename_only` took the last slash in that span and published
+    # `See [guide) for details.` — the link destroyed. Excluding only the two-character sequence
+    # `](` ends the span at the label's close while leaving a lone `]` inside a path intact.
+    # `(?:file://)?` is part of the SPAN, not just the boundary: a file URL's scheme must be
+    # consumed so the whole reference is replaced together. Matching only the path left
+    # `file:///home/alice/reports/q3.pdf` as `file://q3.pdf` — the leak closed, but a malformed URL
+    # published in its place, which is the same broken-reference defect the relative-prefix and
+    # Markdown cases above exist to prevent. Taking the scheme into the span yields a clean
+    # `q3.pdf`.
     (
-        r"(?<!\w)(?<!//)/(?:home2?|Users|data2?|opt|srv|var|etc|mnt|media|export|root|tmp)/"
-        r"[^\s'\"<>|]+",
+        _URL_SKIP_SPAN + r"|"
+        r"(?<!\w)(?<![.~])(?:file://)?"
+        r"/(?:home2?|Users|data2?|opt|srv|var|etc|mnt|media|export|root|tmp)/"
+        r"(?:(?!\]\()[^\s'\"<>|])+",
         ThreatType.PRIVACY_VIOLATION,
         0.95,
         "Absolute local filesystem path",
@@ -746,6 +793,16 @@ def _basename_only(match: re.Match) -> str:
     then returned to the sentence as usual, giving "[local path],".
     """
     span = match.group(0)
+    # The remote-URL skip branch matched. It is not a leak and must survive byte-for-byte: this is
+    # the branch that keeps a published link (and any path-valued query parameter inside it) from
+    # being rewritten to a basename.
+    if _is_url_skip(span):
+        return span
+    # A file URL's scheme is inside the span so the whole reference is replaced together. Strip it
+    # before the home-root test, or `file:///home/alice` fails that test (it does not start with
+    # "/") and the account name is published as the leaf.
+    if span[:7].lower() == "file://":
+        span = span[7:]
     body = span.rstrip(_PATH_TRAILING_PUNCTUATION)
     trailer = span[len(body) :]
     if _HOME_ROOT_ONLY.match(body.rstrip()):
@@ -1078,7 +1135,10 @@ class OutboundGuard(JataayuEngine):
         if not _is_gtm_surface(surface):
             internal_patterns += self._compiled_social_only
         for pattern, threat_type, base_score, desc in internal_patterns:
-            if pattern.search(text):
+            # The path rule carries a remote-URL skip branch. A match on that branch alone means
+            # the text contained only a published link, which is not a finding — so look for a
+            # match that is not the skip branch rather than taking the first one.
+            if any(not _is_url_skip(m.group(0)) for m in pattern.finditer(text)):
                 matched.append(desc)
                 threat_types.add(threat_type)
                 max_score = max(max_score, base_score)
