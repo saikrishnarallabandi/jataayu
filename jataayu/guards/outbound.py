@@ -1113,16 +1113,13 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         ["financial"],
     ),
     # Health information
+    #
+    # Specific condition/treatment rules come FIRST, and the broad personal-anchor
+    # rule comes LAST (load-bearing order: `_regex_redact` applies patterns in list
+    # order, so a broad rule firing first would delete the anchor a specific rule
+    # needs, leaving the diagnosis unredacted).
     (
-        # The rule above matches only the medical *vocabulary* word, so the redactor it
-        # feeds removed exactly that word and left the diagnosis standing: "I was diagnosed
-        # with type 2 diabetes" sanitized to "I was [REDACTED] with type 2 diabetes". Every
-        # health row in outbound_privacy_v1 scored HIGH and still shipped its condition.
-        # Detecting a disclosure you cannot remove is the same hole the credential and
-        # internal-path redactors were fixed for: what can block a message must be within
-        # reach of what repairs it.
-        #
-        # So claim the condition alongside its trigger. The gap is bounded and may not cross
+        # Claim the condition alongside its trigger. The gap is bounded and may not cross
         # a sentence/clause terminator, so a trigger in one sentence cannot claim a noun in
         # the next. The trailing noun phrase is capped at three words: long enough for
         # "type 2 diabetes" and "stage 4 lung cancer", short enough not to swallow the
@@ -1176,13 +1173,18 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         ["health"],
     ),
     (
-        # Ordered AFTER the two specific rules above, and that order is load-bearing.
-        # `_regex_redact` applies these patterns in list order to the text it is
-        # progressively rewriting, so a broad rule that fires first deletes the anchor a
-        # specific rule needs: redacting "diagnosed" out of "diagnosed with type 2
-        # diabetes" left the condition rule nothing to match, and the diagnosis shipped.
-        # Specific-before-broad keeps each rule's anchor intact for the rule that needs it.
-        r"\b(diagnosed|diagnosis|condition|disorder|syndrome|disease|illness|suffers?\s+from|treatment|prescription|medication|therapy|therapist|counseling)\b",
+        # Ordered AFTER the three specific rules above (specific-before-broad).
+        # The medical vocabulary below is shared with ordinary technical English
+        # ("race condition", "error treatment", "memory disorder", "strict treatment"),
+        # so it requires a personal anchor (possessive, personal copula, or clinician)
+        # except for unambiguously medical phrasings.
+        r"\b(my|his|her|their|your)\s+(\w+\s+){0,3}"
+        r"(diagnosis|condition|disorder|syndrome|disease|illness|treatment|prescription|medication|therapy|therapist|counseling)\b"
+        r"|\b(i|he|she|they|you)\s+(was|were|am|is|are|has|have|had)\s+(\w+\s+){0,3}"
+        r"(diagnosed|suffers?\s+from|prescribed|undergoing)\b"
+        r"|\b(diagnosed\s+with|suffers?\s+from|prescription\s+for|in\s+therapy\s+for)\b"
+        r"|\b(doctor|physician|psychiatrist|psychologist|oncologist|therapist)\s+(\w+\s+){0,3}"
+        r"(recommended|prescribed|diagnosed|advised)\b",
         ThreatType.PRIVACY_VIOLATION,
         0.65,
         "Health/medical information",
