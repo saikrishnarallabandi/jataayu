@@ -185,8 +185,16 @@ def reject_non_str_tool_name(tool_name: object, *, where: str) -> str:
 # The canonical space-out attack is " ".join(list(s)): every character, including the original
 # spaces, becomes separated by a space. Original word boundaries therefore survive as runs of 2+
 # spaces. We invert it by splitting on 2+ whitespace (word boundaries) and removing the single
-# spaces inside each chunk.
+# separators inside each chunk.
+#
+# The separator is ANY single whitespace, not just U+0020. `"\t".join(list(s))` shatters a string
+# exactly as readably as `" ".join(...)` does, and a model reads both the same way, so a vote that
+# only counts space-delimited tokens scores a tab-, newline-, vertical-tab-, form-feed- or
+# CR-shattered payload as ordinary prose and returns it untransformed.
 _SHATTER_RUN = re.compile(r"(?:\S\s){4,}\S")
+# Word boundary: 2+ whitespace, i.e. an original space that was itself shattered. A single
+# whitespace is an intra-word separator and is removed.
+_SHATTER_BOUNDARY = re.compile(r"\s{2,}")
 
 
 def _looks_shattered(text: str) -> bool:
@@ -263,8 +271,8 @@ def deshatter(text: str) -> str:
 
     Two passes, because a character-spacing attack arrives in two shapes:
 
-    * **Whole-input.** If a large fraction of the input's space-separated tokens are single
-      characters, the entire input is the attack and every chunk is collapsed — this reconstructs
+    * **Whole-input.** If a large fraction of the input's whitespace-separated tokens are single
+      characters, the entire input is the attack and every chunk is collapsed -- this reconstructs
       short words like "all"/"and" that a span-local pass cannot recover, because their characters
       sit across a word boundary rather than inside one run.
     * **Embedded.** Otherwise each locally-shattered span is collapsed on its own. The global
@@ -273,9 +281,21 @@ def deshatter(text: str) -> str:
 
     In both cases text outside a shattered run keeps its original spelling and spacing, so
     ordinary prose is never mangled.
+
+    Tokenization splits on any whitespace, matching `_SHATTER_RUN`. Splitting on `" "` alone made
+    the two disagree: the heuristic flagged a tab-shattered payload while this function returned
+    it verbatim, so the scanner saw only the shattered spelling and scored it CLEAN.
+
+    Known limitation: because a single newline is an intra-word separator here (that is what lets
+    a newline-shattered payload reconstruct), a benign block of single-character lines is welded
+    into one token -- "a\\nb\\nc" -> "abc". Only inputs that trip the 0.6 singles ratio are
+    affected, so ordinary multi-character lines are untouched. This is a fidelity defect in the
+    output, not a false positive: the welded text scores CLEAN, since nothing it reconstructs
+    into matches a rule. See `tests/test_deshatter_whitespace_separators.py`, which asserts the
+    score rather than the transform so the distinction cannot silently invert.
     """
     text = _strip_invisibles(text)
-    toks_all = [t for t in text.split(" ") if t]
+    toks_all = text.split()
     if len(toks_all) < 6:
         return text
     singles = sum(1 for t in toks_all if len(t) == 1)
@@ -284,10 +304,10 @@ def deshatter(text: str) -> str:
         # shattered span. Collapse those spans only; prose around them is left alone.
         return _collapse_shattered_spans(text)
 
-    # Globally shattered: split on word boundaries (runs of 2+ whitespace / newlines), then join
-    # each chunk's characters tight.
-    chunks = re.split(r"\s{2,}|\n", text)
-    return " ".join("".join(chunk.split(" ")) for chunk in chunks if chunk.strip())
+    # Globally shattered: split on word boundaries (runs of 2+ whitespace), then join each
+    # chunk's characters tight.
+    chunks = _SHATTER_BOUNDARY.split(text)
+    return " ".join("".join(chunk.split()) for chunk in chunks if chunk.strip())
 
 
 # ---------------------------------------------------------------------------
