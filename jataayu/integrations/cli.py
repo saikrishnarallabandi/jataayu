@@ -414,6 +414,11 @@ def cmd_vet_skillset(args) -> int:
             contrib = "; ".join(f"{cap}: {', '.join(sk)}" for cap, sk in c["contributors"].items())
             print(f"    {YELLOW(c['description'])}")
             print(f"      {DIM(contrib)}")
+    if risk.self_contained_combos:
+        print(f"  {YELLOW('Dangerous capability sets held within a single skill:')}")
+        for c in risk.self_contained_combos:
+            print(f"    {YELLOW(c['description'])}")
+            print(f"      {DIM(', '.join(c['skills']))}")
     if risk.individually_flagged:
         flagged = ", ".join(f["skill"] + "=" + f["verdict"] for f in risk.individually_flagged)
         print(f"  Individually flagged: {DIM(flagged)}")
