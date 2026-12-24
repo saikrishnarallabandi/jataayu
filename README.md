@@ -336,18 +336,29 @@ fails the build if a published number stops matching its file. Only the egress r
 re-run under `--repeat`, so only it carries per-run values; the other two are single-pass numbers
 and are labelled as such rather than presented as medians.
 
+**Rows are not all measured on the same machine, so do not compare them against each other.** The
+outbound row was re-run on 2026-12-22, on a different host (Python 3.12) than the header above
+describes, because its artifact predated the runner the command names and so was not that command's
+output. That is why its mean rose from 5.1892 ms and its p99 from 16.7639 ms: a change of hardware
+and of artifact provenance, not a measured slowdown in the library. Both figures describe the same
+corpus — the runner reported `gretelai/synthetic_pii_finance_multilingual` and the same 480/430/50
+split before and after, not the 92-message curated set it falls back to when the download is
+unavailable. Detection moved by a single message (tp 277 -> 278, recall 0.6442 -> 0.6465) and was
+byte-identical across four consecutive runs, so what varies on this row is its timing, not what it
+detects.
+
 | Guard | mean | p99 | repeat | corpus | reproduce |
 |---|---|---|---|---|---|
 | **Effect boundary** (`jataayu_authorize_action`) | **0.0227 ms** | 0.058 ms | 1 (single pass) | 300 actions | `python benchmarks/run_effect_boundary_bench.py --dataset benchmarks/data/effect_boundary_v1.jsonl --baselines none detector effect both --out benchmarks/results/effect_boundary_v1.json` |
 | **Egress channel** (`jataayu_check_egress`) | **0.0938 ms** | 0.1911 ms | 5 (median of) | 35 messages | `python benchmarks/run_egress_bench.py --data benchmarks/data/egress_v1.jsonl --surface github-comment --repeat 5 --out benchmarks/results/egress_v1.json` |
-| **Outbound privacy** (`jataayu_check_outbound`) | **5.1892 ms** | **16.7639 ms** | 1 (single pass) | 480 messages, downloaded | `python benchmarks/run_outbound_privacy_bench.py --out benchmarks/results/outbound_privacy_v1.json` |
+| **Outbound privacy** (`jataayu_check_outbound`) | **6.9628 ms** | **23.2692 ms** | 1 (single pass) | 480 messages, downloaded | `python benchmarks/run_outbound_privacy_bench.py --out benchmarks/results/outbound_privacy_v1.json` |
 
 Earlier revisions of this table published 0.027 / 0.056 / 5.55 ms as a "median of 10 runs". No
 committed artifact carries ten passes, and the egress figure in particular was **1.7x faster than
 its own recorded run** — so those numbers are withdrawn in favour of the ones above, which the
 build now enforces.
 
-**Read the outbound row's tail, not its mean.** Its p99 is ~3.2x its own mean and ~290x the
+**Read the outbound row's tail, not its mean.** Its p99 is ~3.3x its own mean and ~400x the
 effect boundary's p99: it runs 48 patterns over long, multilingual documents, so cost scales
 with message length and the tail is where the long documents land. The effect boundary is the
 one on the hot path of every tool call, and it is the cheap one — it hashes and does dictionary
