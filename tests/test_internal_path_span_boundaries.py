@@ -304,6 +304,80 @@ def test_bracketed_text_that_is_not_a_link_is_left_alone(guard):
     assert recovered.text == "See [brackets] and x.txt here."
 
 
+# --- 3c. a public destination must survive redaction intact ------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        (
+            r"See [/var/log/syslog](https://example.com/syslog\(legacy) for details.",
+            r"See [syslog](https://example.com/syslog\(legacy) for details.",
+        ),
+        (
+            r"[/var/log/syslog](https://example.com/a\)b)",
+            r"[syslog](https://example.com/a\)b)",
+        ),
+    ],
+)
+def test_escaped_parenthesis_in_a_destination_is_literal(guard, text, expected):
+    """Markdown reads `\\(` as a literal, so it opens no group a later `)` must close.
+
+    Counting an escaped delimiter as depth left the depth stuck above zero, so the scanner
+    rejected a well-formed link and the pre-pass passed raw link syntax to the bare-path arm.
+    That arm read label and destination as ONE filesystem path and published
+    `[syslog\\(legacy)` -- the label consumed and the public URL destroyed.
+    """
+    recovered = guard.recover(text, surface="github-pr")
+    assert recovered.action == "send"
+    assert recovered.text == expected
+
+
+def test_unescaped_balanced_parentheses_still_delimit_a_destination(guard):
+    """The escape branch must not disturb the balanced-parenthesis rule it sits beside."""
+    text = "See [/var/log/syslog](https://example.com/syslog(legacy)) for details."
+    recovered = guard.recover(text, surface="github-pr")
+    assert recovered.action == "send"
+    assert recovered.text == "See [syslog](https://example.com/syslog(legacy)) for details."
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        (
+            '[https://example.com/#/media/icons/logo.png](/var/reports/q3.pdf "/var/reports/q3.pdf")',
+            "https://example.com/#/media/icons/logo.png",
+        ),
+        (
+            "[https://example.com/var/guide](https://example.com/docs)",
+            "[https://example.com/var/guide](https://example.com/docs)",
+        ),
+    ],
+)
+def test_a_public_url_in_a_label_is_published_verbatim(guard, text, expected):
+    """A path-looking component of a public URL is part of that URL, not a local path.
+
+    The pattern-list arm consumes a remote URL before considering a local path, which is why
+    `https://example.com/media/icons/logo.png` is left alone in prose. The label matcher had no
+    such branch, so the path arm bit INSIDE the URL and republished a DIFFERENT address:
+    `https://example.com/#logo.png`. Removing a local destination must not rewrite the public
+    address the author meant to link.
+    """
+    recovered = guard.recover(text, surface="github-pr")
+    assert recovered.action == "send"
+    assert recovered.text == expected
+
+
+def test_a_label_mixing_a_public_url_and_a_local_path_redacts_only_the_path(guard):
+    """Scanning around a URL must still find the leak beside it."""
+    text = "[see https://example.com/var/doc and /var/log/syslog](https://example.com/guide)"
+    recovered = guard.recover(text, surface="github-pr")
+    assert recovered.action == "send"
+    assert recovered.text == (
+        "[see https://example.com/var/doc and syslog](https://example.com/guide)"
+    )
+
+
 # --- 4. file:// URLs: the false negative -------------------------------------------------------
 
 

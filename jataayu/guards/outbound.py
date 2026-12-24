@@ -825,6 +825,14 @@ def _parse_markdown_destination(text: str, start: int) -> Optional[tuple[str, st
     A regex that stopped at the first `)` mis-split every one of those: `q3(2026).pdf` lost its
     tail into the surrounding prose, `[x](url "title")` failed to parse at all, and the caller fell
     back to replacing the whole link. All three were reported in review on #144.
+
+    A backslash escape is the fourth such rule, and it decides whether the scan SUCCEEDS at all.
+    Markdown reads `\\(` as a literal parenthesis, so it never opens a group that a later `)` has
+    to close. Counting it as depth left the depth stuck above zero at the end of the destination,
+    the scanner rejected a perfectly valid link, and the pre-pass handed the raw link syntax on to
+    the bare-path arm -- which read label and destination as ONE filesystem path and published
+    `[syslog\\(legacy)` for `[/var/log/syslog](https://example.com/syslog\\(legacy)`, destroying a
+    public URL. An escaped delimiter is content: skip the pair without touching depth.
     """
     if start >= len(text) or text[start] != "(":
         return None
@@ -844,6 +852,11 @@ def _parse_markdown_destination(text: str, start: int) -> Optional[tuple[str, st
             ch = text[i]
             if ch in " \t\n":
                 break
+            if ch == "\\" and i + 1 < len(text) and text[i + 1] not in " \t\n":
+                # An escaped character is literal content, parentheses included. Consume the pair
+                # whole so it can neither open nor close a group.
+                i += 2
+                continue
             if ch == "(":
                 depth += 1
             elif ch == ")":
@@ -869,6 +882,35 @@ def _parse_markdown_destination(text: str, start: int) -> Optional[tuple[str, st
     if i >= len(text) or text[i] != ")":
         return None
     return dest, title, i + 1
+
+
+# A label is scanned for local paths AROUND any http(s) URL it contains, never inside one. The
+# pattern-list arm already works this way -- it consumes a remote URL before considering a local
+# path, which is why `See https://example.com/media/icons/logo.png` is left alone in prose. The
+# label matcher had no such branch, so the path arm bit INSIDE a public URL and republished a
+# different address: `[https://example.com/#/media/icons/logo.png](/var/reports/q3.pdf)` went out
+# as `https://example.com/#logo.png`. Removing a local destination must never rewrite the public
+# address in the label; a working link to the wrong resource is worse than plain text.
+_LABEL_SCAN = re.compile(
+    r"(?P<url>" + _URL_SKIP_SPAN + r")|(?P<path>" + _COMPILED_PATH_ARM.pattern + r")",
+    re.IGNORECASE,
+)
+
+
+def _label_has_local_path(label: str) -> bool:
+    """True when a link label names a local path outside of any public URL it contains."""
+    return any(m.lastgroup == "path" for m in _LABEL_SCAN.finditer(label))
+
+
+def _scrub_label(label: str) -> str:
+    """Redact local paths in a link label, preserving public URLs verbatim."""
+
+    def _one(match: re.Match) -> str:
+        if match.lastgroup == "url":
+            return match.group(0)
+        return _basename_only(match)
+
+    return _LABEL_SCAN.sub(_one, label)
 
 
 def _redact_markdown_links(text: str) -> str:
@@ -911,14 +953,14 @@ def _redact_markdown_links(text: str) -> str:
             pos = open_bracket + 1
             continue
         dest, title, end = parsed
-        label_has_path = bool(_COMPILED_PATH_ARM.search(label))
+        label_has_path = _label_has_local_path(label)
         if _LOCAL_PATH_ONLY.match(dest):
             # Local destination: drop it entirely, keep the label as plain text. The label itself
             # may also name a path, so scrub it before publishing.
-            visible = _COMPILED_PATH_ARM.sub(_basename_only, label).strip()
+            visible = _scrub_label(label).strip()
             out.append(text[pos:open_bracket] + (visible or "[local path]"))
         elif label_has_path:
-            scrubbed = _COMPILED_PATH_ARM.sub(_basename_only, label)
+            scrubbed = _scrub_label(label)
             out.append(text[pos:open_bracket] + f"[{scrubbed}]({dest}{title})")
         else:
             out.append(text[pos:end])
