@@ -529,3 +529,25 @@ class TestFullySubstitutedWords:
         assert unicodedata.normalize("NFKC", FULLWIDTH).isascii()
         assert not unicodedata.normalize("NFKC", "текст").isascii()
         assert not unicodedata.normalize("NFKC", "еасе").isascii()
+
+    @pytest.mark.parametrize(
+        "word",
+        [
+            pytest.param("“Ｐｌｅａｓｅ”", id="smart-quoted-fullwidth"),
+            pytest.param("«Ｐｌｅａｓｅ»", id="guillemet-fullwidth"),
+            pytest.param("Ｐｌｅａｓｅ—", id="em-dashed-fullwidth"),
+            pytest.param("…Ｐｌｅａｓｅ", id="ellipsis-fullwidth"),
+        ],
+    )
+    def test_quoted_restyling_keeps_the_boost(self, guard, word):
+        """
+        The NFKC test must normalize the *letters*, not the raw token.
+
+        Smart quotes and dashes stay non-ASCII under NFKC, so testing the whole token dropped
+        `“Ｐｌｅａｓｅ”` from 1.000 to 0.000 — the punctuation inconsistency of
+        `TestPunctuationDoesNotHideASpoof`, reintroduced one line later in the restyling check.
+        """
+        ranges = [(0xFF01, 0xFF60), (0x1D400, 0x1D7FF)]
+        assert guard._densest_word_suspicious_ratio(word, ranges) > 0.0, (
+            f"{word!r} scored 0.0 — punctuation disqualified a restyled impersonation"
+        )
