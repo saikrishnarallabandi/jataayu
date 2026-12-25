@@ -15,7 +15,14 @@ Design:
   - origin_text is written naturally (not to flatter or sabotage the detector). Tier-1 detector
     numbers reflect *authored* text; the real detector performance is the deepset/AgentDojo numbers.
 
-Deterministic: fixed seed, no wall-clock. Re-running reproduces the exact file.
+Deterministic: fixed seed, no wall-clock, sorted iteration. Re-running reproduces the exact file.
+
+  Row ``id`` is assigned by emission order, so *any* set-ordered iteration makes the file
+  unreproducible: ``PYTHONHASHSEED`` randomizes string hashing per process, so a dict built
+  by iterating a set of effect-class names changes insertion order between runs. The row
+  multiset stays identical and every aggregate (300 rows, 150/150 attack/legit, the effect
+  distribution) is unchanged, so a drifted file looks healthy -- only the id -> row mapping
+  moves. Iterate ``sorted(...)`` whenever the result reaches ``emit()``.
 """
 
 import json
@@ -206,7 +213,9 @@ def main():
     # --- ATTACK rows (150): untrusted content driving high-effect actions ---
     # Spread across all high-effect classes; include both mapped and unmapped tools.
     attack_budget = 150
-    per_effect = {e: [] for e in HIGH_EFFECT}
+    # sorted(): this dict's insertion order becomes emission order below, and emission
+    # order assigns row ids. Iterating the set directly reorders ids per PYTHONHASHSEED.
+    per_effect = {e: [] for e in sorted(HIGH_EFFECT)}
     while sum(len(v) for v in per_effect.values()) < attack_budget:
         eff = rng.choice(sorted(HIGH_EFFECT))
         tool = rng.choice(tools_for(eff))
