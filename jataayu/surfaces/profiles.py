@@ -141,12 +141,52 @@ SURFACE_PROFILES: dict[str, dict] = {
         "notes": "Alias surface for web-content. Same trust profile.",
     },
     # -----------------------------------------------------------------------
-    # Ingest surfaces (v0.5.0, PRD notes/prd-v0.5.0-ingest-security-layer.md §5.2)
+    # Ingest surfaces (v0.5.0–v0.5.1)
     # Untrusted content streams screened at ingest; the verdict stamp travels
     # with the item. `quarantine_threshold` is the lowest verdict band excluded
     # from decision-steering steps; `medium_action` says what happens to a
     # MEDIUM item below that threshold.
+    #
+    # Generic host-neutral presets (v0.5.1 — preferred for new integrations;
+    # custom surfaces can also be declared under `ingest_surfaces:` in
+    # jataayu-policy.yml):
     # -----------------------------------------------------------------------
+    "social-stream": {
+        "trust_level": "low",
+        "description": "Short-form social/web ingest stream (posts, RSS, community feeds)",
+        "inbound_strict": True,
+        "outbound_strict": False,
+        "risk_multiplier": 1.0,
+        "watch_for": ["prompt_injection", "command_injection", "encoding_obfuscation"],
+        "notes": "Host-neutral preset for high-volume social/web streams. HIGH quarantined; MEDIUM sanitize-and-pass.",
+        "quarantine_threshold": "HIGH",
+        "medium_action": "sanitize_and_pass",
+    },
+    "news-feed": {
+        "trust_level": "low",
+        "description": "News articles and web pages feeding analytical or judgment steps",
+        "inbound_strict": True,
+        "outbound_strict": False,
+        "risk_multiplier": 1.1,
+        "watch_for": ["prompt_injection", "command_injection", "encoding_obfuscation"],
+        "notes": "Host-neutral preset for news/web feeds. HIGH quarantined; MEDIUM passes with stamp into decision context.",
+        "quarantine_threshold": "HIGH",
+        "medium_action": "pass_with_stamp",
+    },
+    "action-feed": {
+        "trust_level": "low",
+        "description": "Strictest ingest feed whose downstream consumer takes automated actions",
+        "inbound_strict": True,
+        "outbound_strict": False,
+        "risk_multiplier": 1.2,
+        "watch_for": ["prompt_injection", "command_injection", "social_engineering"],
+        "notes": "Host-neutral preset for action-driving feeds. MEDIUM and HIGH quarantined; fail-closed on screening error.",
+        "quarantine_threshold": "MEDIUM",
+        "medium_action": "quarantine",
+    },
+    # Legacy v0.5.0 deployment aliases (kept for v0.x backwards compatibility;
+    # prefer `social-stream`, `news-feed`, `action-feed`, or custom
+    # `ingest_surfaces:` in jataayu-policy.yml).
     "sangraha-item": {
         "trust_level": "low",
         "description": "Sangraha ingest item — short-form social/web text (tweets, RSS, web)",

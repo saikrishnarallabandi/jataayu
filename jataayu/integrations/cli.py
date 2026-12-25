@@ -172,6 +172,7 @@ def cmd_ingest(args) -> int:
     Exit 0 when every item is steering-eligible, 2 when any is quarantined.
     """
     from jataayu.ingest import (
+        _require_ingest_surface,
         append_ingest_receipt,
         default_fleet_ledger_path,
         jataayu_is_steering_eligible,
@@ -180,11 +181,31 @@ def cmd_ingest(args) -> int:
     )
 
     ledger_target = args.ledger or (default_fleet_ledger_path() if args.fleet_ledger else None)
+    loaded_policy = None
+    if getattr(args, "policy", None):
+        from jataayu.config.policy import load_policy
+
+        try:
+            loaded_policy = load_policy(args.policy)
+        except (FileNotFoundError, NotADirectoryError, ValueError, TypeError) as exc:
+            print(f"Error: invalid --policy: {exc}", file=sys.stderr)
+            return 1
+
+    try:
+        _require_ingest_surface(args.surface, policy=loaded_policy)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
     def emit(stamp, item_id, source):
         if ledger_target:
             append_ingest_receipt(
-                ledger_target, stamp, project=args.project, item_id=item_id, source=source
+                ledger_target,
+                stamp,
+                project=args.project,
+                item_id=item_id,
+                source=source,
+                policy=loaded_policy,
             )
         return stamp
 
@@ -194,6 +215,9 @@ def cmd_ingest(args) -> int:
             return 1
         if args.output and ledger_target and _paths_alias(args.output, ledger_target):
             print("Error: --output must not alias the ledger file.", file=sys.stderr)
+            return 1
+        if args.output and getattr(args, "policy", None) and _paths_alias(args.output, args.policy):
+            print("Error: --output must not alias --policy.", file=sys.stderr)
             return 1
         if ledger_target and _paths_alias(args.input, ledger_target):
             print("Error: --input must not alias the ledger file.", file=sys.stderr)
@@ -223,6 +247,7 @@ def cmd_ingest(args) -> int:
                                 surface=args.surface,
                                 screening_error="ValueError",
                                 source=source,
+                                policy=loaded_policy,
                             ),
                             item_id,
                             source,
@@ -236,11 +261,14 @@ def cmd_ingest(args) -> int:
                                 item_id=item_id,
                                 source=source,
                                 emit_receipt=False,
+                                policy=loaded_policy,
                             ),
                             item_id,
                             source,
                         )
-                    any_quarantined = any_quarantined or not jataayu_is_steering_eligible(stamp)
+                    any_quarantined = any_quarantined or not jataayu_is_steering_eligible(
+                        stamp, policy=loaded_policy
+                    )
                     out.write(json.dumps({"item_id": item_id, **stamp}) + "\n")
         finally:
             if args.output:
@@ -259,12 +287,13 @@ def cmd_ingest(args) -> int:
             item_id=args.item_id,
             source=args.source,
             emit_receipt=False,
+            policy=loaded_policy,
         ),
         args.item_id,
         args.source,
     )
     print(json.dumps({"item_id": args.item_id, **stamp}))
-    return 0 if jataayu_is_steering_eligible(stamp) else 2
+    return 0 if jataayu_is_steering_eligible(stamp, policy=loaded_policy) else 2
 
 
 def cmd_sanitize(args) -> int:
@@ -469,7 +498,11 @@ def main() -> None:
         "--surface",
         "-s",
         required=True,
-        help="Ingest surface: sangraha-item | arbitrage-feed | prahaar-news",
+        help="Ingest surface: social-stream | news-feed | action-feed (or custom surface from --policy)",
+    )
+    ing_p.add_argument(
+        "--policy",
+        help="Path to a Jataayu policy YAML defining custom ingest_surfaces",
     )
     ing_p.add_argument("--project", help="Project name for the receipt (default: from surface)")
     ing_p.add_argument("--item-id", help="Stable item ID for the receipt (single mode)")

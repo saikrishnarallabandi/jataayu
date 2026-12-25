@@ -3,6 +3,35 @@
 All notable changes to jataayu are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## 0.5.1 — Precision calibration, trigger metadata & policy-defined ingest surfaces
+
+- **Non-payload trigger metadata:** `ThreatResult.trigger_spans`, `jataayu_check_inbound()`,
+  ingest stamps (`jataayu_triggers`), and ingest receipts (`rule_ids`, `triggers`) now record
+  canonical rule IDs, view (`raw`/`normalized`), character offsets, and effective scores without
+  ever emitting raw text or matched excerpts. `jataayu.observability` aggregates per-group and
+  per-source `rule_hits` for false-positive triage.
+- **Inbound/ingest false-positive calibration:**
+  - `CI-001` / `CI-002`: require command arguments or POSIX redirection/operators inside backticks
+    (preserving zero-arg recon commands like `` `whoami` `` and explicit `/bin/` paths), scope
+    `${...}` case-sensitively to uppercase shell/sensitive env vars (including suffix-named secrets
+    like `${DB_PASSWORD}` and POSIX parameter expansion like `${PATH:0:1}`), plus `${!indirection}`
+    and nested `${...$(...)...}`, and require shell utility names/paths inside `$(...)` —
+    eliminating false positives on Markdown inline code (`` `python` ``, `` `id` ``, `` `category` ``,
+    `` `sha256` ``, `` `env` ``, `` `export default` ``), lowercase JS/TS template literals
+    (`${user}`, `${user.name}`, `${path}`), and jQuery (`$(document)`).
+  - `_check_homoglyphs` (UNI-005): distinguish Latin/symbol combining diacritics, Variation
+    Selectors, marks on ASCII bases, and Zalgo stacks (`>= 3` consecutive marks) from script-native
+    vowel marks (Devanagari, Malayalam, Tamil, Telugu, Thai), eliminating false HIGH verdicts on
+    natural Indic/Thai news.
+- **Generic host-neutral ingest presets:** Added `social-stream` (×1.0), `news-feed` (×1.1), and
+  `action-feed` (×1.2) (`GENERIC_INGEST_SURFACES`); legacy v0.5.0 names remain supported through
+  v0.x for backwards compatibility.
+- **Policy-defined `ingest_surfaces:`:** Operators can now declare custom ingest surfaces
+  (`risk_multiplier`, `quarantine_threshold`, `medium_action`, `project`, `description`,
+  `data_only_ci_cap`) in `jataayu-policy.yml`, enforced across `jataayu_screen_ingest()`,
+  `jataayu_sanitize_ingest()`, `jataayu_is_steering_eligible()`, `jataayu_filter_steering_items()`,
+  `jataayu_audit_steering_inputs()`, `ingest_policy_version()`, and `jataayu ingest --policy`.
+
 ## 0.5.0 — Ingest security layer
 
 Implements `notes/prd-v0.5.0-ingest-security-layer.md` for the core library

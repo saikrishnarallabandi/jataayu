@@ -200,6 +200,7 @@ def jataayu_check_inbound(
         "findings": result.explanation,
         "risk_score": result.risk_score,
         "threat_types": [t.value for t in result.threat_types],
+        "trigger_spans": result.trigger_spans,
         "blocked": result.blocked,
     }
 
@@ -468,6 +469,7 @@ def _check_inbound_surface(content: str, surface: str, *, use_llm: bool) -> dict
         "findings": result.explanation,
         "risk_score": result.risk_score,
         "threat_types": [t.value for t in result.threat_types],
+        "trigger_spans": result.trigger_spans,
         "blocked": result.blocked,
     }
 

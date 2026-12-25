@@ -164,6 +164,22 @@ def summarize(lines):
             g["quarantined"] += row.get("quarantined") is True
             g.setdefault("screening_errors", 0)
             g["screening_errors"] += row.get("verdict") == "ERROR"
+            raw_rule_ids = row.get("rule_ids")
+            if not isinstance(raw_rule_ids, list) and isinstance(row.get("triggers"), list):
+                raw_rule_ids = [
+                    t.get("rule_id")
+                    for t in row["triggers"]
+                    if isinstance(t, dict) and isinstance(t.get("rule_id"), str)
+                ]
+            rule_ids = (
+                list(dict.fromkeys(label(r) for r in raw_rule_ids if isinstance(r, str)))
+                if isinstance(raw_rule_ids, list)
+                else []
+            )
+            if rule_ids:
+                rule_hits = g.setdefault("rule_hits", Counter())
+                for rid in rule_ids:
+                    rule_hits[rid] += 1
             if row.get("source") is not None:
                 src_key = label(row["source"])
                 by_source = g.setdefault("by_source", {})
@@ -181,6 +197,10 @@ def summarize(lines):
                 src_bucket["screening_errors"] += row.get("verdict") == "ERROR"
                 if row.get("verdict") is not None:
                     src_bucket["verdicts"][label(row["verdict"])] += 1
+                if rule_ids:
+                    src_rules = src_bucket.setdefault("rule_hits", Counter())
+                    for rid in rule_ids:
+                        src_rules[rid] += 1
         g["unknown_tool_events"] += row.get("classification_source") == "unknown"
         g["incomplete_correlation"] += row.get("correlation_status") != "available"
         g["would_intervene"] += row.get("would_intervene") is True

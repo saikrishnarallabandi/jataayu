@@ -228,6 +228,8 @@ class ThreatResult:
         surface: The surface context (e.g., "github-issue", "group-chat").
         blocked: Whether the content was fully blocked.
         matched_patterns: List of regex patterns that matched (inbound).
+        trigger_spans: Metadata-only rule match spans (rule_id, threat_type,
+            view, start, end, score) — never contains matched text or payloads.
         llm_used: Whether the LLM slow path was invoked.
         taint: Taint tracking state for Clinejection flow analysis.
     """
@@ -241,6 +243,7 @@ class ThreatResult:
     surface: str = "unknown"
     blocked: bool = False
     matched_patterns: list[str] = field(default_factory=list)
+    trigger_spans: list[dict] = field(default_factory=list)
     llm_used: bool = False
     taint: TaintState = field(default_factory=TaintState)
 
@@ -274,6 +277,7 @@ class ThreatResult:
             "surface": self.surface,
             "llm_used": self.llm_used,
             "matched_patterns": self.matched_patterns,
+            "trigger_spans": self.trigger_spans,
         }
         if self.taint.is_tainted:
             d["taint"] = self.taint.to_dict()

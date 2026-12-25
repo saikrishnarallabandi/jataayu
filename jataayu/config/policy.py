@@ -2,8 +2,11 @@
 Jataayu YAML Policy Configuration
 ===================================
 Loads per-agent policy from YAML: outbound privacy rosters, capability
-isolation, and effect-boundary settings. Surface profiles are NOT loaded from
-here — they are a fixed table in jataayu/surfaces/profiles.py (SURFACE_PROFILES).
+isolation, effect-boundary settings, and custom `ingest_surfaces:` definitions.
+Built-in surface profiles are NOT overridable here — they are a fixed table in
+jataayu/surfaces/profiles.py (SURFACE_PROFILES), and `surfaces:` is rejected.
+Custom ingest surfaces declared under `ingest_surfaces:` may not shadow any
+built-in surface.
 
 This file documents EVERY key the format accepts, and the format accepts nothing else
 that a guard does not read. The accepted set is _RECOGNIZED_AGENT_KEYS and anything
@@ -98,14 +101,19 @@ from __future__ import annotations
 import difflib
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
 from jataayu.core.errors import UnknownAgentError
-from jataayu.core.normalize import normalize_tool_name
+from jataayu.core.normalize import normalize_surface, normalize_tool_name
 
 _logger = logging.getLogger("jataayu")
+_SAFE_POLICY_TOKEN = re.compile(r"[a-zA-Z0-9_.:/+-]{1,100}\Z")
+_RECOGNIZED_TOP_LEVEL_KEYS = frozenset(
+    {"version", "defaults", "agents", "ingest_surfaces", "global_surface_overrides"}
+)
 
 # ---------------------------------------------------------------------------
 # Data classes
@@ -222,7 +230,198 @@ VALID_MODES = ("enforce", "observe")
 _SECTION_NOUNS = {
     "agents": "agent names",
     "defaults": "settings",
+    "ingest_surfaces": "ingest surface definitions",
 }
+
+VALID_INGEST_THRESHOLDS = ("LOW", "MEDIUM", "HIGH")
+VALID_MEDIUM_ACTIONS = ("quarantine", "sanitize_and_pass", "pass_with_stamp")
+_RECOGNIZED_INGEST_SURFACE_KEYS = frozenset(
+    {
+        "risk_multiplier",
+        "quarantine_threshold",
+        "medium_action",
+        "project",
+        "description",
+        "data_only_ci_cap",
+    }
+)
+
+
+@dataclass
+class IngestSurfacePolicy:
+    """Policy-defined ingest surface configuration (v0.5.1).
+
+    Consumed directly by `jataayu_screen_ingest`, `jataayu_sanitize_ingest`,
+    `jataayu_is_steering_eligible`, `ingest_policy_version`, and `jataayu ingest
+    --policy ...` so operators can declare custom ingest surfaces in
+    `jataayu-policy.yml` without modifying Jataayu's built-in profile table.
+    """
+
+    name: str
+    risk_multiplier: float = 1.0
+    quarantine_threshold: str = "HIGH"
+    medium_action: str = "pass_with_stamp"
+    project: Optional[str] = None
+    description: str = ""
+    data_only_ci_cap: bool = False
+
+    def to_profile_dict(self) -> dict[str, Any]:
+        profile: dict[str, Any] = {
+            "trust_level": "low",
+            "description": self.description or f"Policy-defined ingest surface {self.name!r}",
+            "inbound_strict": True,
+            "outbound_strict": False,
+            "risk_multiplier": self.risk_multiplier,
+            "quarantine_threshold": self.quarantine_threshold,
+            "medium_action": self.medium_action,
+            "data_only_ci_cap": self.data_only_ci_cap,
+        }
+        if self.project is not None:
+            profile["project"] = self.project
+        return profile
+
+    def to_dict(self) -> dict[str, Any]:
+        d: dict[str, Any] = {
+            "name": self.name,
+            "risk_multiplier": self.risk_multiplier,
+            "quarantine_threshold": self.quarantine_threshold,
+            "medium_action": self.medium_action,
+            "data_only_ci_cap": self.data_only_ci_cap,
+        }
+        if self.project is not None:
+            d["project"] = self.project
+        if self.description:
+            d["description"] = self.description
+        return d
+
+
+def _reject_unknown_top_level_keys(raw: dict, where: str = "") -> None:
+    """Reject unknown top-level policy keys (e.g. typo `ingest_surface:`)."""
+    prefix = f"{where}: " if where else ""
+    for key in raw:
+        if key == "surfaces":
+            continue  # handled by _reject_surfaces_block with its dedicated guidance
+        if key == "global_surface_overrides":
+            if raw[key] not in (None, {}):
+                raise ValueError(
+                    f"{prefix}global_surface_overrides: built-in surface overrides are not "
+                    f"supported; declare custom ingest surfaces under `ingest_surfaces:` instead."
+                )
+            continue
+        if key not in _RECOGNIZED_TOP_LEVEL_KEYS:
+            valid = sorted(_RECOGNIZED_TOP_LEVEL_KEYS - {"global_surface_overrides"})
+            near = difflib.get_close_matches(str(key), valid, n=1)
+            hint = f" Did you mean {near[0]!r}?" if near else ""
+            raise ValueError(
+                f"{prefix}{key!r}: unrecognized top-level policy key.{hint} "
+                f"Accepted sections: {', '.join(valid)}."
+            )
+
+
+def _parse_ingest_surface(name: Any, cfg: Any, where: str) -> IngestSurfacePolicy:
+    """Validate and parse one entry under top-level `ingest_surfaces:`."""
+    from jataayu.surfaces.profiles import SURFACE_PROFILES
+
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"{where}: ingest surface name must be a non-empty string, got {name!r}")
+    stripped_name = name.strip()
+    if not _SAFE_POLICY_TOKEN.fullmatch(stripped_name):
+        raise ValueError(
+            f"{where}: ingest surface name {name!r} must match [a-zA-Z0-9_.:/+-]{{1,100}} "
+            f"so it stays token-safe in stamps and observability receipts"
+        )
+    builtin_norms = {normalize_surface(k) for k in SURFACE_PROFILES}
+    if normalize_surface(stripped_name) in builtin_norms:
+        raise ValueError(
+            f"{where}: cannot redefine built-in surface {stripped_name!r} in ingest_surfaces — "
+            f"built-in profiles in jataayu/surfaces/profiles.py are immutable so a policy file "
+            f"cannot silently weaken a built-in surface; choose a distinct custom surface name."
+        )
+    if not isinstance(cfg, dict):
+        raise ValueError(
+            f"{where}: expected a mapping of ingest surface settings, got {type(cfg).__name__}"
+        )
+
+    for key in cfg:
+        if key == "name":
+            if cfg["name"] != name:
+                raise ValueError(
+                    f"{where}: name: {cfg['name']!r} contradicts surface block key {name!r}"
+                )
+            continue
+        if key not in _RECOGNIZED_INGEST_SURFACE_KEYS:
+            near = difflib.get_close_matches(
+                str(key), sorted(_RECOGNIZED_INGEST_SURFACE_KEYS), n=1
+            )
+            hint = f" Did you mean {near[0]!r}?" if near else ""
+            raise ValueError(
+                f"{where}: {key!r}: unrecognized ingest surface key.{hint} "
+                f"Accepted keys: {', '.join(sorted(_RECOGNIZED_INGEST_SURFACE_KEYS))}."
+            )
+
+    raw_mult = cfg.get("risk_multiplier", 1.0)
+    if (
+        isinstance(raw_mult, bool)
+        or not isinstance(raw_mult, (int, float))
+        or not (0.0 < float(raw_mult) <= 5.0)
+    ):
+        raise ValueError(
+            f"{where}: risk_multiplier must be a number in (0.0, 5.0], got {raw_mult!r}"
+        )
+    risk_multiplier = float(raw_mult)
+
+    threshold = cfg.get("quarantine_threshold", "HIGH")
+    if not isinstance(threshold, str) or threshold not in VALID_INGEST_THRESHOLDS:
+        raise ValueError(
+            f"{where}: quarantine_threshold must be one of {list(VALID_INGEST_THRESHOLDS)}, "
+            f"got {threshold!r}"
+        )
+
+    if "medium_action" in cfg:
+        medium_action = cfg["medium_action"]
+        if not isinstance(medium_action, str) or medium_action not in VALID_MEDIUM_ACTIONS:
+            raise ValueError(
+                f"{where}: medium_action must be one of {list(VALID_MEDIUM_ACTIONS)}, "
+                f"got {medium_action!r}"
+            )
+        if threshold in ("LOW", "MEDIUM") and medium_action != "quarantine":
+            raise ValueError(
+                f"{where}: medium_action={medium_action!r} contradicts "
+                f"quarantine_threshold={threshold!r} (MEDIUM items are already quarantined; "
+                f"set medium_action: quarantine or raise quarantine_threshold to HIGH)"
+            )
+    else:
+        medium_action = "quarantine" if threshold in ("LOW", "MEDIUM") else "pass_with_stamp"
+
+    project = cfg.get("project")
+    if project is not None:
+        if not isinstance(project, str) or not project.strip():
+            raise ValueError(f"{where}: project must be a non-empty string, got {project!r}")
+        if not _SAFE_POLICY_TOKEN.fullmatch(project.strip()):
+            raise ValueError(
+                f"{where}: project {project!r} must match [a-zA-Z0-9_.:/+-]{{1,100}} "
+                f"so it stays token-safe in observability receipts"
+            )
+
+    description = cfg.get("description", "")
+    if not isinstance(description, str):
+        raise ValueError(f"{where}: description must be a string, got {type(description).__name__}")
+
+    data_only_ci_cap = (
+        require_bool(cfg["data_only_ci_cap"], where, "data_only_ci_cap")
+        if "data_only_ci_cap" in cfg
+        else False
+    )
+
+    return IngestSurfacePolicy(
+        name=stripped_name,
+        risk_multiplier=risk_multiplier,
+        quarantine_threshold=threshold,
+        medium_action=medium_action,
+        project=project.strip() if project is not None else None,
+        description=description,
+        data_only_ci_cap=data_only_ci_cap,
+    )
 
 
 def _reject_surfaces_block(raw: dict, where: str = "") -> None:
@@ -774,6 +973,7 @@ class Policy:
     version: int = 1
     agents: dict[str, AgentPolicy] = field(default_factory=dict)
     global_surface_overrides: dict[str, dict] = field(default_factory=dict)
+    ingest_surfaces: dict[str, IngestSurfacePolicy] = field(default_factory=dict)
     defaults: dict[str, Any] = field(default_factory=dict)
     source_path: Optional[str] = None
 
@@ -819,29 +1019,31 @@ class Policy:
 
     def get_surface_profile(self, surface: str) -> dict:
         """
-        Get the effective surface profile, merging global overrides with built-in profiles.
+        Get the effective surface profile, resolving built-in SURFACE_PROFILES
+        and policy-defined `ingest_surfaces:`.
 
         Args:
-            surface: Surface name (e.g. "github-issue").
+            surface: Surface name (e.g. "github-issue" or a custom ingest surface).
 
         Returns:
-            Profile dict — starts from built-in SURFACE_PROFILES, then applies overrides.
+            Profile dict.
         """
-        from jataayu.core.normalize import normalize_surface
         from jataayu.surfaces.profiles import SURFACE_PROFILES
 
-        # Start with built-in profile
-        profile = dict(
-            SURFACE_PROFILES.get(
-                normalize_surface(surface),
-                {
+        norm = normalize_surface(surface)
+        if norm in SURFACE_PROFILES:
+            profile = dict(SURFACE_PROFILES[norm])
+        else:
+            custom = self.get_ingest_surface(surface)
+            if custom is not None:
+                profile = custom.to_profile_dict()
+            else:
+                profile = {
                     "trust_level": "medium",
                     "inbound_strict": True,
                     "outbound_strict": False,
                     "risk_multiplier": 1.0,
-                },
-            )
-        )
+                }
 
         # Apply global surface overrides from policy
         if surface in self.global_surface_overrides:
@@ -849,17 +1051,32 @@ class Policy:
 
         return profile
 
+    def get_ingest_surface(self, surface: str) -> Optional[IngestSurfacePolicy]:
+        """Return policy-defined IngestSurfacePolicy for `surface`, if declared."""
+        from jataayu.core.normalize import normalize_surface
+
+        if surface in self.ingest_surfaces:
+            return self.ingest_surfaces[surface]
+        norm = normalize_surface(surface)
+        for name, spec in self.ingest_surfaces.items():
+            if normalize_surface(name) == norm:
+                return spec
+        return None
+
     def list_agents(self) -> list[str]:
         """Return list of agent names defined in this policy."""
         return list(self.agents.keys())
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "version": self.version,
             "defaults": self.defaults,
             "agents": {k: v.to_dict() for k, v in self.agents.items()},
             "global_surface_overrides": self.global_surface_overrides,
         }
+        if self.ingest_surfaces:
+            d["ingest_surfaces"] = {k: v.to_dict() for k, v in self.ingest_surfaces.items()}
+        return d
 
 
 # ---------------------------------------------------------------------------
@@ -910,6 +1127,10 @@ class PolicyLoader:
           so it is refused rather than warned about.
         - **Surfaces** — a ``surfaces:`` block raises in every file; see
           ``_reject_surfaces_block``.
+        - **Ingest surfaces** — ``ingest_surfaces:`` merges by canonical surface name
+          (``normalize_surface``), last file wins with a ``WARNING`` on cross-file
+          replacement; two colliding canonical names within the *same* file raise.
+          Redefining a built-in surface raises in every file.
         - **Defaults** — first file wins; subsequent ``defaults:`` blocks are
           ignored.  Prefix the defaults file ``00-defaults.yml`` to make this
           predictable.  An ignored block is still **validated** (so a dead or
@@ -920,7 +1141,8 @@ class PolicyLoader:
         if not directory.is_dir():
             raise NotADirectoryError(f"Not a directory: {directory}")
 
-        merged: dict[str, Any] = {"version": 1, "agents": {}}
+        merged: dict[str, Any] = {"version": 1, "agents": {}, "ingest_surfaces": {}}
+        merged_ingest_norm: dict[str, str] = {}
         defaults_source = ""
         for yaml_file in sorted(directory.glob("*.y*ml")):
             raw = PolicyLoader._load_yaml(str(yaml_file))
@@ -930,6 +1152,7 @@ class PolicyLoader:
                     f"{type(raw).__name__}"
                 )
             _reject_surfaces_block(raw, str(yaml_file))
+            _reject_unknown_top_level_keys(raw, str(yaml_file))
             # Per file: the merged dict below carries a synthesized version, so a bad
             # one in an individual file would never reach from_dict()'s check.
             _parse_version(raw, str(yaml_file))
@@ -945,6 +1168,34 @@ class PolicyLoader:
                         yaml_file.name,
                     )
                 merged["agents"][agent] = cfg
+            file_ingest_norm: dict[str, str] = {}
+            for surf_name, surf_cfg in _mapping_section(
+                raw, "ingest_surfaces", str(yaml_file)
+            ).items():
+                parsed_surf = _parse_ingest_surface(
+                    surf_name, surf_cfg, f"{yaml_file}: ingest_surfaces.{surf_name}"
+                )
+                norm_key = normalize_surface(parsed_surf.name)
+                if norm_key in file_ingest_norm:
+                    raise ValueError(
+                        f"{yaml_file}: ingest_surfaces: duplicate canonical surface "
+                        f"{norm_key!r} ({file_ingest_norm[norm_key]!r} and {parsed_surf.name!r})"
+                    )
+                file_ingest_norm[norm_key] = parsed_surf.name
+                if norm_key in merged_ingest_norm:
+                    prev_key = merged_ingest_norm[norm_key]
+                    _logger.warning(
+                        "Policy directory %s: ingest_surface %r (canonical %r) is defined "
+                        "in multiple files — %s replaces %r completely.",
+                        directory,
+                        parsed_surf.name,
+                        norm_key,
+                        yaml_file.name,
+                        prev_key,
+                    )
+                    merged["ingest_surfaces"].pop(prev_key, None)
+                merged_ingest_norm[norm_key] = parsed_surf.name
+                merged["ingest_surfaces"][parsed_surf.name] = parsed_surf.to_dict()
             # First file's defaults win, but every block is validated where it was
             # written: from_dict() only ever sees the winner, so a dead or malformed
             # key in a later block would be dropped before any check ran.
@@ -981,6 +1232,7 @@ class PolicyLoader:
         if not isinstance(raw, dict):
             raise ValueError(f"policy must be a mapping at the top level, got {type(raw).__name__}")
         _reject_surfaces_block(raw)
+        _reject_unknown_top_level_keys(raw)
         version = _parse_version(raw)
         defaults = _mapping_section(raw, "defaults")
         _validate_defaults(defaults, "defaults")
@@ -995,9 +1247,25 @@ class PolicyLoader:
                 )
             agents[agent_name] = PolicyLoader._parse_agent(agent_name, agent_cfg, defaults)
 
+        ingest_surfaces: dict[str, IngestSurfacePolicy] = {}
+        seen_norm_surfaces: dict[str, str] = {}
+        from jataayu.core.normalize import normalize_surface
+
+        for surf_name, surf_cfg in _mapping_section(raw, "ingest_surfaces").items():
+            parsed = _parse_ingest_surface(surf_name, surf_cfg, f"ingest_surfaces.{surf_name}")
+            norm_key = normalize_surface(parsed.name)
+            if norm_key in seen_norm_surfaces:
+                raise ValueError(
+                    f"ingest_surfaces: duplicate canonical surface {norm_key!r} "
+                    f"({seen_norm_surfaces[norm_key]!r} and {parsed.name!r})"
+                )
+            seen_norm_surfaces[norm_key] = parsed.name
+            ingest_surfaces[parsed.name] = parsed
+
         return Policy(
             version=version,
             agents=agents,
+            ingest_surfaces=ingest_surfaces,
             defaults=defaults,
             source_path=source_path,
         )

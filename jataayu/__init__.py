@@ -19,7 +19,7 @@ dict. The older tuple-returning `check_inbound` / `check_outbound` aliases in
 but warn.
 """
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 from jataayu.core.errors import SecurityError, UnknownAgentError
 from jataayu.core.threat import ThreatResult, ThreatLevel, ThreatType
@@ -59,6 +59,7 @@ from jataayu.core.audit import (
 from jataayu.api import jataayu_authorize_action
 from jataayu.ingest import (
     DEFAULT_FLEET_LEDGER_ENV,
+    GENERIC_INGEST_SURFACES,
     INGEST_SURFACES,
     append_ingest_receipt,
     default_fleet_ledger_path,
@@ -130,6 +131,7 @@ __all__ = [
     "make_fleet_ledger_sink",
     "default_fleet_ledger_path",
     "DEFAULT_FLEET_LEDGER_ENV",
+    "GENERIC_INGEST_SURFACES",
     "INGEST_SURFACES",
     # Decision telemetry — one record per decision, to your callback
     "set_decision_sink",

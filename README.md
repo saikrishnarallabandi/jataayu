@@ -63,7 +63,7 @@ the 2026 standards (OWASP Agentic Top 10, NIST) converged on — is that the dur
 
 ## Status
 
-**v0.5.0 — alpha.** Not yet on PyPI. Install from GitHub (see below). API may still shift before 1.0.
+**v0.5.1 — alpha.** Not yet on PyPI. Install from GitHub (see below). API may still shift before 1.0.
 See [CHANGELOG.md](CHANGELOG.md) for what landed in each release.
 Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md); security reports go to [SECURITY.md](SECURITY.md).
 
@@ -174,7 +174,7 @@ from jataayu import (
 result = jataayu_check_inbound(github_issue_body, surface="github-issue")
 if result["status"] == "HIGH":
     raise SecurityError(f"Blocked: {result['findings']}")
-# Returns: {status: 'SAFE'|'LOW'|'MEDIUM'|'HIGH', findings, risk_score, threat_types, blocked}
+# Returns: {status: 'SAFE'|'LOW'|'MEDIUM'|'HIGH', findings, risk_score, threat_types, trigger_spans, blocked}
 
 # A tool result or a memory recall can carry an injection — check before the agent consumes it
 r = jataayu_check_tool_return(api_response, tool_name="web.search")
@@ -184,25 +184,27 @@ jataayu_check_memory_write(note)      # before persisting
 jataayu_check_memory_read(recalled)   # before it re-enters context
 ```
 
-#### Ingest screening (v0.5.0) — stamp the verdict, quarantine from reasoning
+#### Ingest screening (v0.5.0–v0.5.1) — stamp the verdict, quarantine from reasoning
 
 For untrusted content *streams* (feeds, scraped items, news) that feed a decision,
 screen each item at ingest and persist the verdict stamp on the item. Steering
 steps exclude quarantined items; nothing is deleted, and re-screening under a
-newer policy is auditable via the stamp's policy version. See
+newer policy is auditable via the stamp's policy version. Built-in presets
+(`social-stream`, `news-feed`, `action-feed`) or custom `ingest_surfaces:` in
+`jataayu-policy.yml` are supported. See
 [notes/prd-v0.5.0-ingest-security-layer.md](notes/prd-v0.5.0-ingest-security-layer.md)
 and [notes/sop-ingest-security-layer.md](notes/sop-ingest-security-layer.md).
 
 ```python
 from jataayu import jataayu_screen_ingest, jataayu_is_steering_eligible
 
-stamp = jataayu_screen_ingest(item_text, surface="arbitrage-feed", item_id=item_id)
-item.update(stamp)  # persist jataayu_verdict / _categories / _policy_version / ...
+stamp = jataayu_screen_ingest(item_text, surface="action-feed", item_id=item_id)
+item.update(stamp)  # persist jataayu_verdict / _categories / _triggers / _policy_version / ...
 # At every decision-steering consumer:
 candidates = [i for i in items if jataayu_is_steering_eligible(i)]
 ```
 
-Batch/CLI form: `jataayu ingest --surface arbitrage-feed --input items.jsonl --ledger receipts.jsonl`.
+Batch/CLI form: `jataayu ingest --surface action-feed --input items.jsonl --ledger receipts.jsonl` (or add `--policy jataayu-policy.yml` for custom surfaces).
 
 ### 3. Guard what goes out — and catch the exfiltration *channel*
 
@@ -648,9 +650,12 @@ inbound/outbound strict checks run, and a risk multiplier.
 | `github-pr` | 🔴 low | ✅ | ❌ | 1.2 | Code & description attacks |
 | `github-comment` | 🔴 low | ✅ | ✅ | 1.15 | Public, agent often replies |
 | `web-content` / `web-page` | 🔴 low | ✅ | ❌ | 1.1 | Invisible prompt injections |
-| `sangraha-item` | 🔴 low | ✅ | ❌ | 1.0 | Sangraha ingest; HIGH quarantined, MEDIUM sanitize-and-pass |
-| `arbitrage-feed` | 🔴 low | ✅ | ❌ | 1.2 | Republished feeds an agent trades on; MEDIUM+HIGH quarantined |
-| `prahaar-news` | 🔴 low | ✅ | ❌ | 1.1 | News for SCOUT/decision; HIGH excluded, stamp carried |
+| `social-stream` | 🔴 low | ✅ | ❌ | 1.0 | Generic social/web ingest preset; HIGH quarantined, MEDIUM sanitize-and-pass |
+| `news-feed` | 🔴 low | ✅ | ❌ | 1.1 | Generic news/web ingest preset; HIGH quarantined, MEDIUM passes with stamp |
+| `action-feed` | 🔴 low | ✅ | ❌ | 1.2 | Strictest generic ingest preset for action-driving feeds; MEDIUM+HIGH quarantined |
+| `sangraha-item` | 🔴 low | ✅ | ❌ | 1.0 | Legacy alias for `social-stream` (v0.x compat); HIGH quarantined, MEDIUM sanitize-and-pass |
+| `arbitrage-feed` | 🔴 low | ✅ | ❌ | 1.2 | Legacy alias for `action-feed` (v0.x compat); MEDIUM+HIGH quarantined |
+| `prahaar-news` | 🔴 low | ✅ | ❌ | 1.1 | Legacy alias for `news-feed` (v0.x compat); HIGH excluded, stamp carried |
 | `mcp-tool-call` | 🔴 low | ✅ | ❌ | 1.15 | Tool-call params (gateway default) |
 | `tool-return` | 🔴 low | ✅ | ❌ | 1.15 | Poisoned tool output |
 | `memory-write` | 🔴 low | ✅ | ❌ | 1.1 | Memory poisoning (in) |
