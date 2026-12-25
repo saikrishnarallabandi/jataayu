@@ -4,7 +4,9 @@
 > **11 of the 13 clusters are RESOLVED and need nothing. Two are live: cluster 6 and cluster 13.**
 >
 > **What changed: 25 PRs were merged on 2026-12-24, and `main` is green — 5329 passed, 1 skipped,
-> 3 xfailed, 0 failed (full `pytest tests/`, import pinned to the tree under test).** Every
+> 3 xfailed, 0 failed (full `pytest tests/`, import pinned to the tree under test, `sklearn`
+> installed; without `sklearn` the same tree reads 5327 passed, 2 skipped — see "Verification of
+> the 17-PR cascade").** Every
 > post-merge fix that clusters 2/3/4/5/7/8/9/10/11 demanded *in the merge commit* did land: #110,
 > #134, #135, #137, #139, #143, #144, #145, #146, #147, #150, #152, #153 and #156 are all merged
 > and nothing they warned about is failing. Those rows are now history, not instructions.
@@ -1785,11 +1787,22 @@ shim — the editable install otherwise imports a different tree entirely).
 | `ruff 0.16.10 check` (CI argv) | — | `All checks passed!` |
 | `ruff 0.16.10 format --check` | — | `211 files already formatted` |
 
-**+182 tests, zero failures — the seventeen are purely additive.** All 26 additional skips are
-attributed, none is a masked failure:
+> **These counts are environment-conditional, and the condition is `sklearn`.** Both columns were
+> measured with `scikit-learn` importable. `tests/test_bench_normalization_ablation.py` guards its
+> whole module on that import, so where `sklearn` is absent the file contributes **1 skip instead
+> of 2 passes** and the same `main` reports **5327 passed, 2 skipped, 3 xfailed** — re-measured on
+> `4f73fa7` on 2026-12-24. Nothing regressed between the two readings; they are the same tree under
+> two dependency sets. **A bare total is not reproducible unless it names the optional dependency
+> that moves it** — quote these numbers with the `sklearn` condition attached, and treat a `5327/2`
+> reproduction as agreement, not as a contradiction.
+
+**+182 tests, zero failures — the seventeen are purely additive.** All 27 skips are attributed
+(26 of them new; the base's single skip is the `test_effect_boundary.py` row, carried over, not
+added), none is a masked failure:
 
 - **25** — `test_set_iteration_order.py:139`, *"no module-level set constants"*, parametrized.
-- **1** — `test_effect_boundary.py:670`, live corpora gitignored and absent.
+- **1** — `test_effect_boundary.py:670`, live corpora gitignored and absent. **This is the base's
+  skip, not an additional one.**
 - **1** — `test_outbound_privacy_artifact_agreement.py:139`, *"Only one of the two
   outbound-privacy artifacts has been regenerated (`repeat` present in one, absent in the
   other); nothing to compare yet."*
