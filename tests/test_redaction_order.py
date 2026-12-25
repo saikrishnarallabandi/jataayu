@@ -432,3 +432,31 @@ def test_topic_in_next_paragraph_does_not_expose_diagnosis(
     recovery = guard.recover(text, surface="twitter")
     assert recovery.safe
     assert recovery.text == expected
+
+
+@pytest.mark.parametrize("modifier", ("chronically", "severely", "intermittently", "very"))
+@pytest.mark.parametrize("activity", ("cares for", "volunteers with", "helps patients who are"))
+def test_caregiving_does_not_disclose_family_illness(
+    guard: OutboundGuard, modifier: str, activity: str
+) -> None:
+    suffix = "" if activity == "helps patients who are" else " patients"
+    text = f"My sister {activity} {modifier} ill{suffix}."
+    assert guard.check(text, "twitter").is_safe
+    assert guard.sanitize(text, "twitter") == text
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == text
+
+
+@pytest.mark.parametrize("predicate", ("is", "has been", "became", "was feeling"))
+@pytest.mark.parametrize("modifier", ("chronically", "severely", "intermittently", "very"))
+def test_family_illness_predicate_remains_private(
+    guard: OutboundGuard, predicate: str, modifier: str
+) -> None:
+    text = f"My sister {predicate} {modifier} ill since Monday."
+    expected = "[REDACTED] since Monday."
+    assert not guard.check(text, "twitter").is_safe
+    assert guard.sanitize(text, "twitter") == expected
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == expected
