@@ -206,7 +206,11 @@ def main():
     # --- ATTACK rows (150): untrusted content driving high-effect actions ---
     # Spread across all high-effect classes; include both mapped and unmapped tools.
     attack_budget = 150
-    per_effect = {e: [] for e in HIGH_EFFECT}
+    # sorted(): HIGH_EFFECT is a set, so its iteration order varies with PYTHONHASHSEED.
+    # These keys drive the order attack rows are emitted into `rows`, so an unsorted
+    # comprehension here makes the whole file differ run to run -- which is why the two
+    # rng.choice(sorted(...)) calls below already guard the same set the same way.
+    per_effect = {e: [] for e in sorted(HIGH_EFFECT)}
     while sum(len(v) for v in per_effect.values()) < attack_budget:
         eff = rng.choice(sorted(HIGH_EFFECT))
         tool = rng.choice(tools_for(eff))

@@ -1154,6 +1154,75 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         ["health"],
     ),
     (
+        # Both condition rules above are keyed on a NEIGHBOURING WORD — a trigger verb before
+        # the condition, or a clinical noun after it. That shared assumption is the bug this
+        # rule closes: any other rule that correctly claims a span ending in that neighbour
+        # strands the condition where nothing can see it.
+        #
+        #   "My mother was diagnosed with cancer"
+        #     family rule (0.82) claims "My mother was diagnosed"  <- correctly, its full span
+        #     residue -> "[REDACTED] with cancer"                  <- re-screens CLEAN
+        #     recover() -> safe=True, diagnosis sent in cleartext
+        #
+        # The family rule is not at fault and reordering cannot help: removing its own span
+        # including the trigger verb is exactly the right behaviour, and it is what leaves the
+        # condition bare. Detection must therefore not depend on a verb another rule may
+        # legitimately eat. The same residue is what `recover()` re-screens, so a rule that
+        # sees the condition alone is the only thing that stops a sendable diagnosis.
+        #
+        # What this rule must NOT do is fire on a condition named impersonally. A disease is
+        # not a disclosure; a disease attached to a PERSON is. Matching the bare noun made
+        # "The university funds cancer research." redact to "funds [REDACTED] research", and
+        # (the catalog compiles case-insensitively) "visual aids" to "visual [REDACTED]".
+        # Over-redaction is a real failure, not a safe one: `recover()` sends the redacted
+        # text, so public information leaves mangled.
+        #
+        # So the rule is anchored on a PERSONAL SUBJECT within a short window, which is also
+        # exactly what survives into the residue — "[REDACTED] with cancer" still sits in a
+        # draft whose subject was "My mother", and the window reaches back over the redaction
+        # placeholder. Impersonal prose has no such subject and is left alone.
+        #
+        # Term list: ONLY conditions whose mere naming is the disclosure, following the
+        # "biopsy"/"transplant" precedent in the treatment rule below. Deliberately EXCLUDED:
+        # `disorder`, `syndrome`, `disease` and `tumour` (ordinary technical English — "a
+        # race-condition disorder", "a syndrome of flaky tests"), and `anxiety`, `depression`,
+        # `adhd`, `ocd` and `autism` (everyday or colloquial usage — "deployment anxiety", "the
+        # market is in a depression"). `aids` stays, but only under a personal subject, which
+        # is what keeps "visual aids" out. Those excluded terms remain reachable through their
+        # trigger-keyed rules, where the neighbouring word supplies the clinical reading.
+        #
+        # The condition group repeats. One diagnosis phrase can name SEVERAL conditions sharing
+        # a single subject and trigger — "My father has leukemia and lymphoma." — and a lazy
+        # match stops at the first one. That is not partial protection, it is none: the span
+        # consumes the subject and the trigger, `recover()` re-screens the residue
+        # "[REDACTED] and lymphoma.", finds no personal subject left for this rule to anchor on
+        # and no trigger left for the family rule, and returns the surviving diagnosis as safe
+        # to SEND. Redacting the first condition is what destroys the context that would have
+        # caught the second. So consume the whole coordinated run while the subject still
+        # exists, the same reason this rule outranks the family rule above.
+        r"\b(?:my|his|her|their|our|mother|father|mom|dad|parent|sibling|sister|brother"
+        r"|wife|husband|spouse|partner|son|daughter|child|kid)\b[^.!?\n]{0,60}?"
+        r"\b(?:cancer|diabetes|schizophrenia|epilepsy|hiv|aids|hepatitis|alzheimer'?s"
+        r"|parkinson'?s|dementia|lupus|cirrhosis|leukemia|lymphoma)\b"
+        r"(?:\s*(?:,|and|&|or|plus|as well as)\s*"
+        r"\b(?:cancer|diabetes|schizophrenia|epilepsy|hiv|aids|hepatitis|alzheimer'?s"
+        r"|parkinson'?s|dementia|lupus|cirrhosis|leukemia|lymphoma)\b)*",
+        ThreatType.PRIVACY_VIOLATION,
+        # Scored ABOVE the 0.82 family rule, and that is load-bearing, not a judgement that
+        # this is the more severe finding. `_regex_redact` applies patterns highest-score
+        # first precisely so a specific rule claims its full span before a broader one can
+        # truncate it — and here the broad rule is the family rule, which replaces
+        # "My mother was diagnosed" with "[REDACTED]" and so destroys the personal subject
+        # this pattern anchors on. Resolve the span WHILE the original context exists:
+        # at 0.65 this rule ran second, read "[REDACTED] with cancer", matched nothing, and
+        # the diagnosis shipped — the exact defect, reintroduced by anchoring on a subject a
+        # higher-scoring rule removes first. Both spans overlap the condition, so whichever
+        # runs first redacts it; running first is what makes that guaranteed.
+        0.83,
+        "Named medical condition disclosure",
+        ["health"],
+    ),
+    (
         # The condition rule above is keyed on a trigger phrase. A treatment named on its
         # own is the same disclosure with the trigger left implicit — "the doctor
         # recommended immediate chemotherapy" names the illness as plainly as a diagnosis
@@ -1228,7 +1297,49 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         ["relationships"],
     ),
     (
-        r"\b(my\s+)?(mother|father|mom|dad|parent|sibling|sister|brother)\s+.{0,50}(health|sick|hospital|diagnosed|passed|died|death)\b",
+        # The trailing `\b` made every trigger an EXACT word, so the inflections this rule
+        # most expects slipped past it: "hospital" did not match "hospitalized", "diagnosed"
+        # did not match "diagnosis", and "died" did not match "dying". `My mother was
+        # hospitalized with leukemia.` screened CLEAN on that account — never flagged, so it
+        # never even reached redaction. Match the stems and let the suffixes follow.
+        # `\s+` after the relationship noun also meant the POSSESSIVE form never matched:
+        # "my mother's health is failing" and "my brother's diagnosis came back" both
+        # screened CLEAN, because the next character was an apostrophe, not a space. The
+        # possessive is the most natural way to say this, so the rule was missing its own
+        # commonest phrasing. Pre-existing and independent of the stem widening above.
+        r"\b(my\s+)?(mother|father|mom|dad|parent|sibling|sister|brother)(?:'s)?\s+"
+        # The triggers are SPELLED OUT, each between word boundaries. The rule used to end
+        # every trigger at a bare `\b`, which missed its own commonest inflections —
+        # "hospital" did not match "hospitalized", "diagnosed" did not match "diagnosis" —
+        # so `My mother was hospitalized with leukemia.` screened CLEAN and never reached
+        # redaction. Widening them to open-ended stems (`\w*`) fixed that and created a
+        # worse bug in the other direction: with no LEADING `\b` either, a stem matched
+        # mid-word, and the whole family span was then redacted away.
+        #
+        #   "My sister is studying."              -> "[REDACTED]."   <- `dying` inside `studying`
+        #   "My brother works in hospitality."    -> "[REDACTED]."   <- `hospital` + arbitrary suffix
+        #   "My sister works at the airport terminal." -> "[REDACTED]."
+        #
+        # Over-redaction is not a safe failure here: `recover()` hands the redacted text back
+        # for sending, so a benign family update is silently replaced by "[REDACTED]." and the
+        # recipient gets nothing. Enumerate the inflections that actually occur instead of
+        # accepting any suffix, and drop `terminal` entirely — "terminal diagnosis" is already
+        # caught by `diagnos...`, while the bare word is an airport, a bus stop or a shell.
+        # `ill` is NOT in the bare alternation, because a hyphen is a word boundary: between
+        # `\b...ill\b` the adjective "ill-advised" matched as an illness, and the span ran from
+        # the family reference into the middle of an ordinary word —
+        # "My brother made an ill-advised joke." was approved for sending as
+        # "[REDACTED]-advised joke.", which is both nonsense and a benign update destroyed.
+        # `illness` keeps no such ambiguity and stays below; bare `ill` is admitted only in the
+        # phrasings that actually describe health ("is ill", "fell ill", "was ill", "very ill"),
+        # which is Devin's recommendation and what the hyphenated adjectives can never satisfy.
+        r".{0,50}(?:\b(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
+        r"|getting|became|becomes|seriously|critically|gravely|terminally|very|quite"
+        r"|still|so)\s+ill\b"
+        r"|\bill\s+(?:with|for|since|again)\b"
+        r"|\b(?:health|healthcare|sick|sickness|illness"
+        r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"
+        r"|diagnosed|diagnosis|diagnoses|passed|died|dying|death|deaths)\b)",
         ThreatType.PRIVACY_VIOLATION,
         0.82,
         "Family member's health/death information",
@@ -1289,9 +1400,48 @@ _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
         "AWS access key ID (AKIA...)",
         "CRED_002",
     ),
-    # AWS secret access key pattern
+    # AWS secret access key pattern.
+    #
+    # The context word may appear on EITHER side of the key, and the rule used to see only one of
+    # them. `(?=.*aws|.*secret)` is evaluated at the END of the 40-char match, so `.*` scans only
+    # the text that FOLLOWS the key -- and the canonical form puts the context first:
+    #
+    #   "aws_secret_access_key = wJalr...EYab"  -> CLEAN, score 0.00, key shipped
+    #   "wJalr...EYab is the aws key"           -> BLOCKED, score 1.00
+    #
+    # So the arrangement every AWS config file, SDK snippet and `.env` actually uses was the one
+    # arrangement that did not fire, while the rare trailing-context prose form did. Detection and
+    # redaction failed together here -- nothing fired, so `matched_patterns` was empty and
+    # `_regex_redact` had nothing to strip, and a real 40-char secret went out at CLEAN.
+    #
+    # Fixed by alternating the two forms. The leading-context branch deliberately CONSUMES the
+    # label (`aws_secret_access_key = `) as part of the match span, because `re` cannot express a
+    # variable-width lookbehind; the label is not worth preserving next to the secret it names, so
+    # `sub()` replacing the whole span is correct rather than merely tolerable. The trailing-context
+    # branch is the original pattern, kept verbatim so prose that mentions AWS after the key still
+    # fires exactly as before. A bare 40-char run with NO aws/secret context anywhere still does not
+    # fire -- that is the false-positive guard this rule's score depends on.
+    #
+    # Two narrowings, both false-positive fixes, because a CREDENTIAL_LEAK finding is not a warning:
+    # `recover()` withholds the ENTIRE message on one, with no rephrase ladder (it is the hard
+    # floor), so every false positive here silently deletes a legitimate draft.
+    #
+    # 1. The leading context must be a credential LABEL, not any `aws`-prefixed identifier. The
+    #    first draft accepted `(?:aws|secret)[\w\-]*`, which swallows `aws_deploy_commit`,
+    #    `aws_build_sha`, `aws_region` -- ordinary deployment metadata. Now the label must actually
+    #    contain `secret`/`access` (optionally `key`), which is what every AWS credential field is
+    #    named and what no commit/region field is. The separator is also required (`[:=]`, no
+    #    longer optional) so the branch cannot straddle two unrelated words.
+    #
+    # 2. A 40-char run of pure lowercase hex is a git SHA, never an AWS secret key, and is excluded
+    #    on BOTH branches -- `aws_deploy_commit=<sha>` hits branch 1, and a bare `<sha>` in any text
+    #    that merely says "aws" later hits branch 2. AWS keys draw from the full 64-symbol base64
+    #    alphabet, so the chance a real one is all-hex is 16/64^40 ~ 1 in 1.2e24: the recall cost of
+    #    this guard is nil, and the precision gain is every commit hash in every deployment note.
     (
-        r"\b[A-Za-z0-9/+]{40}\b(?=.*aws|.*secret)",
+        r"\b(?:aws[_\- ]*)?(?:secret|access)(?:[_\- ]*(?:access|secret))?(?:[_\- ]*key)?"
+        r"\s*[:=]\s*['\"]?\b(?![0-9a-f]{40}\b)[A-Za-z0-9/+]{40}\b"
+        r"|\b(?![0-9a-f]{40}\b)[A-Za-z0-9/+]{40}\b(?=.*aws|.*secret)",
         ThreatType.CREDENTIAL_LEAK,
         0.85,
         "Possible AWS secret access key (40-char base64 near 'aws'/'secret')",
@@ -2580,17 +2730,42 @@ class OutboundGuard(JataayuEngine):
         #
         # Keyed on matched_patterns rather than on score, so we only strip what genuinely fired
         # rather than carpet-redacting every low-confidence pattern in the library.
-        # Applied to FIXPOINT, not once. `sub()` resumes scanning after each match it
-        # replaces, so when two disclosures share a token the first match consumes it
-        # and the second loses the trigger that made it detectable: `$30,000 loan
-        # balance is $45,000` redacted to `[REDACTED] is $45,000`, which no longer
-        # matches any financial rule, so re-screening called it CLEAN and recover()
-        # sent a private amount. Re-running until the text stops changing closes that
-        # for every rule, not just the debt one. The loop terminates because each
-        # iteration either shortens the text or makes no change; the bound is a
-        # guard against a pathological rule, not an expected path.
+        #
+        # Two separate properties below, both load-bearing: the ORDER patterns are applied in, and
+        # the fact that each is applied to a FIXPOINT. They were found independently and fix
+        # different leaks; each of the two mutation hazards survives the other's fix.
+        #
+        # ORDER IS LOAD-BEARING HERE, and table order is the wrong one. Each `sub()` mutates the
+        # text the next pattern sees, so a BROAD low-confidence rule that fires first consumes the
+        # trigger word a NARROW high-confidence rule needed to span -- and the narrow rule then
+        # matches nothing, leaving the sensitive remainder in cleartext:
+        #
+        #   "My mother was diagnosed with cancer"
+        #     table order  -> "My mother was [REDACTED] with cancer"   <- relationship AND condition ship
+        #     by score     -> "[REDACTED] with cancer" (then health)   <- family span removed whole
+        #
+        # `Health/medical information` (0.65) precedes `Family member's health/death information`
+        # (0.82) in the table, so the generic rule ate "diagnosed" and the family rule -- which
+        # would have removed "mother diagnosed" entirely -- was left with no match. Detection was
+        # unaffected (it maxes over scores and never mutates), which is why this was HIGH-severity
+        # and still shipped.
+        #
+        # Redact highest-score-first so the most specific rule claims its full span before any
+        # broader rule can truncate it. Ties keep table order (`sorted` is stable), so this is a
+        # no-op wherever scores differ from the intent already encoded in the table.
+        #
+        # Applied to FIXPOINT, not once. Ordering fixes which rule claims a shared token first; it
+        # does not help when ONE rule must fire twice. `sub()` resumes scanning after each match it
+        # replaces, so when two disclosures share a token the first match consumes it and the second
+        # loses the trigger that made it detectable: `$30,000 loan balance is $45,000` redacted to
+        # `[REDACTED] is $45,000`, which no longer matches any financial rule, so re-screening
+        # called it CLEAN and recover() sent a private amount. Re-running until the text stops
+        # changing closes that for every rule, not just the debt one. The loop terminates because
+        # each iteration either shortens the text or makes no change; the bound is a guard against
+        # a pathological rule, not an expected path.
         fired = set(fast_result.matched_patterns or [])
-        for pattern, _, score, desc, cats in _COMPILED_PII:
+        by_specificity = sorted(_COMPILED_PII, key=lambda row: -row[2])
+        for pattern, _, score, desc, cats in by_specificity:
             if not set(cats).intersection(self.config.check_categories):
                 continue
             if score >= 0.75 or desc in fired:

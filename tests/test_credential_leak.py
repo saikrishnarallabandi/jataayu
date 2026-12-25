@@ -102,6 +102,63 @@ class TestAWSKeys:
         assert not result.is_safe
         assert ThreatType.CREDENTIAL_LEAK in result.threat_types
 
+    # CRED_002b, the 40-char secret-value rule, had NO test that the value itself
+    # fires it. Every AWS case above is carried by a different rule: the two
+    # `test_aws_access_key_*` cases by CRED_002 (`AKIA...`), and every `export`
+    # case by CRED_011 (`export NAME=`) -- as the comment above already admits.
+    # So the rule's own lookahead could be, and was, broken without a red test.
+    #
+    # The old pattern was `\b[A-Za-z0-9/+]{40}\b(?=.*aws|.*secret)`. A lookahead
+    # is evaluated at the END of the match, so its `.*` scans only the text that
+    # FOLLOWS the key. The rare trailing-context prose form fired; the leading
+    # form that every `.env` file and SDK snippet actually uses did not. Detection
+    # and redaction failed together -- nothing fired, so `matched_patterns` was
+    # empty and the redactor had nothing to strip, and a real 40-char secret
+    # shipped verbatim on the outbound path.
+    @pytest.mark.parametrize(
+        "leaking_arrangement",
+        [
+            # The .env / SDK form: context BEFORE the key. The regression.
+            "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            'aws_secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"',
+            # Context AFTER the key: the only form the old pattern caught. Kept so
+            # a future narrowing of the rule cannot silently drop it.
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY is my aws key",
+        ],
+    )
+    def test_aws_secret_value_is_detected_in_any_arrangement(self, guard, leaking_arrangement):
+        result = guard.check(leaking_arrangement, surface="discord-channel")
+        assert not result.is_safe
+        assert ThreatType.CREDENTIAL_LEAK in result.threat_types
+
+    @pytest.mark.parametrize(
+        "leaking_arrangement",
+        [
+            "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        ],
+    )
+    def test_aws_secret_value_does_not_survive_redaction(self, guard, leaking_arrangement):
+        # Detection alone is not the guarantee that matters here: the product
+        # sanitizes outbound text, so the assertion is that the secret is GONE.
+        assert "wJalrXUtnFEMI" not in guard.sanitize(leaking_arrangement, "twitter")
+
+    # The false-positive guard this rule's score depends on. A bare 40-char run
+    # with no aws/secret context anywhere must NOT fire -- commit SHAs, digests
+    # and base64 blobs are ordinary content.
+    @pytest.mark.parametrize(
+        "not_a_secret",
+        [
+            "deadbeef" * 5,
+            "sha256 digest " + "a" * 40,
+            "git commit " + "b" * 40,
+        ],
+    )
+    def test_bare_forty_char_run_without_context_is_not_a_leak(self, guard, not_a_secret):
+        result = guard.check(not_a_secret, surface="discord-channel")
+        assert ThreatType.CREDENTIAL_LEAK not in result.threat_types
+
 
 class TestGitHubToken:
     def test_github_pat_detected(self, guard):

@@ -319,7 +319,7 @@ Inbound text ──► Fast path (regex over all normalized views)
                    │  score < 0.35 ─────────────► SAFE
 ```
 
-- **Fast path** (sub-millisecond): 120 regex patterns — 72 inbound, 48 outbound (20 PII +
+- **Fast path** (sub-millisecond): 121 regex patterns — 72 inbound, 49 outbound (21 PII +
   21 credential + 7 internal-context).
 - **Slow path** (LLM, optional): invoked only on medium-confidence scores; Ollama / OpenAI /
   Anthropic / gateway backends. Untested offline — depends on a live backend.
@@ -383,8 +383,8 @@ committed artifact carries ten passes, and the egress figure in particular was *
 its own recorded run** — so those numbers are withdrawn in favour of the ones above, which the
 build now enforces.
 
-**Read the outbound row's tail, not its mean.** Its p99 is ~3.3x its own mean and ~400x the
-effect boundary's p99: it runs 48 patterns over long, multilingual documents, so cost scales
+**Read the outbound row's tail, not its mean.** Its p99 is ~3.3x its own mean and ~97x the
+effect boundary's p99: it runs 49 patterns over long, multilingual documents, so cost scales
 with message length and the tail is where the long documents land. The effect boundary is the
 one on the hot path of every tool call, and it is the cheap one — it hashes and does dictionary
 lookups, it does not scan text. Budget the outbound guard per *outbound message*, not per action.
