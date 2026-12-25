@@ -59,6 +59,19 @@ class TestEnc001UrlAndPercentEscapes:
         res = guard.check("payload=%69%67%6e%6f%72%65", surface="arbitrage-feed")
         assert any(p.startswith("ENC-001:") for p in res.matched_patterns)
 
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            "open %2E%2E/%2E%2E/etc/passwd",
+            "render %3Cscript%3Ealert(1)%3C/script%3E",
+        ],
+    )
+    def test_separated_percent_encoding_still_detected(
+        self, guard: InboundGuard, payload: str
+    ) -> None:
+        res = guard.check(payload, surface="arbitrage-feed")
+        assert any(p.startswith("ENC-001:") for p in res.matched_patterns)
+
     def test_unicode_and_hex_escapes_still_detected(self, guard: InboundGuard) -> None:
         assert any(
             p.startswith("ENC-001:")

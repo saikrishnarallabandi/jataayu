@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from itertools import islice
 from typing import Optional
 
 from jataayu.core.engine import JataayuEngine, LLMBackend
@@ -621,7 +622,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # ENCODING OBFUSCATION
     # ===========================================================================
     (
-        r"\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|(?:%(?!20)[0-9a-fA-F]{2}\s*){3,}",
+        r"\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}",
         ThreatType.ENCODING_OBFUSCATION,
         0.55,
         "ENC-001: URL/Unicode escape sequences (possible encoding obfuscation)",
@@ -858,6 +859,13 @@ _CI_DATA_SCORE_CAP = 0.65
 # because `+` is part of the base64 alphabet.
 _PLUS_DELIMITED_WORDS_RE = re.compile(r"^\+?[A-Za-z0-9]+(?:\+[A-Za-z0-9]+){3,}\+?$")
 
+# Matches non-`%20` URL percent-encoded bytes. ENC-001 counts these across a view
+# (rather than requiring contiguity) so separated obfuscation payloads such as
+# `%2E%2E/%2E%2E/etc/passwd` or `%3Cscript%3Ealert(1)%3C/script%3E` are caught
+# while `%20` URL spaces and isolated percentages like Turkish `%80` are not.
+_NON_SPACE_PERCENT_RE = re.compile(r"%(?!20)[0-9a-fA-F]{2}")
+_ENC001_MIN_PERCENT_ESCAPES = 3
+
 
 class InboundGuard(JataayuEngine):
     """
@@ -1047,6 +1055,7 @@ class InboundGuard(JataayuEngine):
         views = normalized_views(text) if self.normalize else [text]
 
         for pattern, threat_type, base_score, desc in _COMPILED_PATTERNS:
+            is_enc001 = desc.startswith("ENC-001:")
             is_enc003 = desc.startswith("ENC-003:")
             # UNI-003 tests for intra-word Latin/non-Latin adjacency. Scanning it
             # over confusable-folded normalized views manufactures false adjacency
@@ -1058,6 +1067,17 @@ class InboundGuard(JataayuEngine):
                     hit = any(
                         not _PLUS_DELIMITED_WORDS_RE.fullmatch(m.group(0))
                         for m in pattern.finditer(view)
+                    )
+                elif is_enc001:
+                    hit = pattern.search(view) is not None or (
+                        sum(
+                            1
+                            for _ in islice(
+                                _NON_SPACE_PERCENT_RE.finditer(view),
+                                _ENC001_MIN_PERCENT_ESCAPES,
+                            )
+                        )
+                        >= _ENC001_MIN_PERCENT_ESCAPES
                     )
                 else:
                     hit = pattern.search(view) is not None
