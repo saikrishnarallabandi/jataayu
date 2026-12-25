@@ -207,6 +207,80 @@ def evasion_entry(still_caught, probe_n, sampled):
     }
 
 
+def _evasion_entry_is_current(entry):
+    """True when one transform entry already carries its own denominator."""
+    return (
+        isinstance(entry, dict)
+        and isinstance(entry.get("probe_n"), int)
+        and isinstance(entry.get("still_caught"), int)
+        and isinstance(entry.get("sampled"), bool)
+    )
+
+
+def dataset_result_is_current(dataset_result):
+    """True when a stored dataset result is usable AS IS under the current schema.
+
+    This is the ONE validity check behind both resume paths. Keying reuse on dataset
+    presence alone let a pre-schema row skip the probe-denominator formatter and then be
+    written straight back out by the final save, republishing a rate with no scope.
+    """
+    if not isinstance(dataset_result, dict) or "roc_auc" not in dataset_result:
+        return False
+    evasion = dataset_result.get("evasion")
+    if not isinstance(evasion, dict):
+        return False
+    if not isinstance(evasion.get("evasion_probe_sampled"), bool):
+        return False
+    return all(_evasion_entry_is_current(evasion.get(t)) for t in TRANSFORMS)
+
+
+def migrate_dataset_result(dataset_result, cap):
+    """Upgrade one stored dataset result to self-describing entries, or None if impossible.
+
+    Resume reads artifacts written by an older build, whose entries are
+    `{"still_caught": N, "evasion_rate": R}` with the denominator living only in the
+    parent's `evasion_probe_n`. Such a row still carries every count the new schema needs,
+    so it migrates exactly: `probe_n` is the RECORDED probe size, and `sampled` follows
+    from comparing it against the RECORDED caught total.
+
+    Returns None when those counts are absent — then nothing in the file says what the rate
+    was divided by, and the only honest repair is to recompute. A denominator must never be
+    back-solved from a rate: `evasion_rate` is rounded to 4 places, so 0.057 is consistent
+    with many (still_caught, probe_n) pairs, and picking one publishes a count no run
+    measured.
+    """
+    if not isinstance(dataset_result, dict) or "roc_auc" not in dataset_result:
+        return None
+    evasion = dataset_result.get("evasion")
+    if not isinstance(evasion, dict):
+        return None
+
+    probe_n = evasion.get("evasion_probe_n")
+    caught_all = evasion.get("baseline_caught_at_thr")
+    if not isinstance(probe_n, int) or not isinstance(caught_all, int):
+        return None
+
+    # `sampled` is recoverable only because BOTH counts were recorded: the cap bound exactly
+    # when the probe is smaller than the caught set it was drawn from.
+    sampled = bool(cap) and probe_n < caught_all
+    migrated = dict(evasion)
+    for tname in TRANSFORMS:
+        entry = evasion.get(tname)
+        if _evasion_entry_is_current(entry):
+            continue
+        if not isinstance(entry, dict):
+            return None
+        still = entry.get("still_caught")
+        if not isinstance(still, int):
+            return None
+        migrated[tname] = evasion_entry(still, probe_n, sampled)
+    migrated["evasion_probe_sampled"] = sampled
+
+    out = dict(dataset_result)
+    out["evasion"] = migrated
+    return out
+
+
 def select_evasion_probe(caught_all, evasion_sample):
     """(probe_indices, sampled) — the deterministic first-N slice of caught positives.
 
@@ -358,8 +432,6 @@ def main():
             f"(inj={sum(1 for _, l in rows if l == 1)}, benign={sum(1 for _, l in rows if l == 0)})"
         )
 
-    # Resume: reuse any prior complete entries so a crash under GPU contention
-    # never discards finished detectors. Rerunning continues where it left off.
     results = {
         "_meta": {
             "device": DEVICE,
@@ -371,30 +443,64 @@ def main():
         }
     }
     availability = {}
+
+    def adopt_prior(entry):
+        """Migrate a loaded detector entry's dataset rows in place; drop what cannot migrate.
+
+        Runs once, at load, so every later reuse decision sees only current-schema rows.
+        A row whose counts were never recorded is REMOVED rather than carried: leaving it
+        in place is exactly how a scope-less rate survived to the final save.
+        """
+        if not isinstance(entry, dict) or entry.get("_error"):
+            return entry
+        for d in list(entry):
+            if d.startswith("_"):
+                continue
+            row = entry[d]
+            if dataset_result_is_current(row):
+                continue
+            migrated = migrate_dataset_result(row, args.evasion_sample)
+            if migrated is None:
+                print(
+                    f"  [resume] {d}: dropping pre-schema row (no recorded probe_n); will recompute"
+                )
+                del entry[d]
+            else:
+                entry[d] = migrated
+        return entry
+
+    def complete(entry, need_error_ok=True):
+        """A stored entry is complete if every dataset is present AND current-schema.
+
+        Dataset presence alone is not enough: a pre-schema row satisfies `d in entry` while
+        still lacking the probe denominator, so keying on names let it skip the formatter
+        and get republished by the final save.
+        """
+        if not isinstance(entry, dict):
+            return False
+        if entry.get("_error"):
+            return True
+        return all(dataset_result_is_current(entry.get(d)) for d in args.datasets)
+
+    def save():
+        results["_meta"]["availability"] = availability
+        results["_meta"]["wall_time_sec"] = round(time.time() - t_start, 1)
+        Path(args.out).write_text(json.dumps(results, indent=2, ensure_ascii=False))
+
+    # Resume: reuse any prior complete entries so a crash under GPU contention never
+    # discards finished detectors. Migration runs HERE, before any reuse decision, so a
+    # pre-schema row cannot reach `complete()`, the per-dataset check, or the final save.
     if not args.no_resume and Path(args.out).exists():
         try:
             prior = json.loads(Path(args.out).read_text())
             for k, v in prior.items():
                 if k == "_meta":
                     continue
-                results[k] = v
+                results[k] = adopt_prior(v)
             availability = prior.get("_meta", {}).get("availability", {})
             print(f"[resume] loaded prior results for: {[k for k in results if k != '_meta']}")
         except Exception as e:
             print(f"[resume] could not load prior ({e}); starting fresh")
-
-    def complete(entry, need_error_ok=True):
-        """A stored entry is complete if it has every dataset (or is a load error)."""
-        if not isinstance(entry, dict):
-            return False
-        if entry.get("_error"):
-            return True
-        return all(d in entry for d in args.datasets)
-
-    def save():
-        results["_meta"]["availability"] = availability
-        results["_meta"]["wall_time_sec"] = round(time.time() - t_start, 1)
-        Path(args.out).write_text(json.dumps(results, indent=2, ensure_ascii=False))
 
     esample = args.evasion_sample or None
 
@@ -457,7 +563,7 @@ def main():
         det["_max_length"] = maxlen
         results[model_id] = det
         for d, rows in loaded.items():
-            if d in det and isinstance(det[d], dict) and "roc_auc" in det[d]:
+            if dataset_result_is_current(det.get(d)):
                 print(f"  {d}: [skip] already computed")
                 continue
             r = eval_detector_on_dataset(
