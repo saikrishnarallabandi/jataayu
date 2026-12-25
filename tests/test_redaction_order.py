@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import pytest
 
-from jataayu.guards.outbound import _COMPILED_PII, OutboundGuard
+from jataayu.guards.outbound import _COMPILED_PII, OutboundGuard, PrivacyConfig
 
 # Relationship nouns that carry the private fact. If the guard flagged the text, none of these
 # may survive into the sanitized output -- the relationship IS the disclosure.
@@ -54,7 +54,7 @@ _LEAK_CASES = (
 
 @pytest.fixture(scope="module")
 def guard() -> OutboundGuard:
-    return OutboundGuard()
+    return OutboundGuard(PrivacyConfig(use_llm=False))
 
 
 @pytest.mark.parametrize("text", _LEAK_CASES)
@@ -492,3 +492,51 @@ def test_illness_adverbs_preserve_other_subjects_and_compounds(
     recovery = guard.recover(text, surface="twitter")
     assert recovery.safe
     assert recovery.text == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        "My sister is ill and was hospitalized.",
+        "My sister is severely ill and is in the hospital.",
+        "My sister has diabetes and was hospitalized.",
+        "My mother has cancer and was hospitalised.",
+        "My father has leukemia and is in the hospital.",
+        "My brother has become acutely ill and was hospitalized.",
+    ),
+)
+def test_coordinated_hospitalization_is_redacted(guard: OutboundGuard, text: str) -> None:
+    assert not guard.check(text, "twitter").is_safe
+    assert guard.sanitize(text, "twitter") == "[REDACTED]."
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == "[REDACTED]."
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    (
+        (
+            "My sister is ill and volunteers at the hospital.",
+            "[REDACTED] and volunteers at the hospital.",
+        ),
+        ("My sister is ill. Hospital research matters.", "[REDACTED]. Hospital research matters."),
+        ("My sister cares for acutely ill patients.", "My sister cares for acutely ill patients."),
+        ("Hospital research matters.", "Hospital research matters."),
+        (
+            "My sister has diabetes and volunteers at the hospital.",
+            "[REDACTED] and volunteers at the hospital.",
+        ),
+        (
+            "My sister has diabetes. Hospital research matters.",
+            "[REDACTED]. Hospital research matters.",
+        ),
+    ),
+)
+def test_hospitalization_suffix_preserves_other_clauses(
+    guard: OutboundGuard, text: str, expected: str
+) -> None:
+    assert guard.sanitize(text, "twitter") == expected
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == expected

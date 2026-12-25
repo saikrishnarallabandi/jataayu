@@ -792,6 +792,14 @@ _COST_VERBS = (
     r"|profits?|fees?)"
 )
 
+# Consume a shared-subject hospitalization before redaction removes its subject.
+# Require a clinical predicate, not any hospital mention (e.g. volunteering),
+# and never bridge a sentence or line boundary to infer a shared subject.
+_COORDINATED_HOSPITALIZATION = (
+    r"(?:[ \t]+and[ \t]+(?:(?:is|was|has[ \t]+been|had[ \t]+been)[ \t]+)?"
+    r"(?:hospitali[sz]ed\b|in[ \t]+(?:the[ \t]+)?hospital\b))?"
+)
+
 # Format: (pattern, ThreatType, base_risk_score, description, categories)
 _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
     # Home address
@@ -1209,7 +1217,8 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         r"|parkinson'?s|dementia|lupus|cirrhosis|leukemia|lymphoma)\b"
         # A condition used as a topic modifier starts a different noun phrase, not
         # another diagnosis: "diabetes and cancer research is his top priority".
-        r"(?![^\S\r\n\v\f\x85\u2028\u2029]+(?:research|awareness|fundraising|education|prevention)\b))*",
+        r"(?![^\S\r\n\v\f\x85\u2028\u2029]+(?:research|awareness|fundraising|education|prevention)\b))*"
+        + _COORDINATED_HOSPITALIZATION,
         ThreatType.PRIVACY_VIOLATION,
         # Scored ABOVE the 0.82 family rule, and that is load-bearing, not a judgement that
         # this is the more severe finding. `_regex_redact` applies patterns highest-score
@@ -1347,7 +1356,8 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         r"|.{0,50}\bill\b(?=\s+(?:with|for|since|again)\b)"
         r"|.{0,50}\b(?:health|healthcare|sick|sickness|illness"
         r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"
-        r"|diagnosed|diagnosis|diagnoses|passed|died|dying|death|deaths)\b)",
+        r"|diagnosed|diagnosis|diagnoses|passed|died|dying|death|deaths)\b)"
+        + _COORDINATED_HOSPITALIZATION,
         ThreatType.PRIVACY_VIOLATION,
         0.82,
         "Family member's health/death information",
