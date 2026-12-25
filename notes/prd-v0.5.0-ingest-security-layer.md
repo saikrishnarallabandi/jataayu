@@ -29,7 +29,7 @@ Established facts this PRD builds on (verified 2026-12-02 against the live deplo
 
 ## 3. Scope — the three ingest surfaces
 
-### 3.1 Sangraha (`/home2/srallaba/projects/sangraha`) — surface `sangraha-item`
+### 3.1 Sangraha (the `sangraha` repo) — surface `sangraha-item`
 
 - ~1.98M items of raw web/tweet content already ingested (Twitter/IFTTT webhooks, RSS, web); screening applies to the incremental ingest stream (backfill of the existing corpus is not in scope).
 - Consumers: the classification engine (assigns labels — **non-steering**, may process all items), the narrative-writing step (produces prose — **steering**), and downstream readers of stories (steering if agentic).
@@ -43,7 +43,7 @@ Established facts this PRD builds on (verified 2026-12-02 against the live deplo
 - Rule: HIGH items never reach the decision step. The decision step must treat all feed content as data regardless of stamp; the stamp is a second, independent barrier.
 - Currently paper-only (20 filled buys/month cap) — this is the safe first enforcement site, and the rehearsal for any future live trading.
 
-### 3.3 Prahaar (`/data2/srallaba/projects/project_prahaar`) — surface `prahaar-news`
+### 3.3 Prahaar (the `project_prahaar` repo) — surface `prahaar-news`
 
 - In scope: news/web content consumed by the SCOUT and decision steps, whose judgment feeds a real-money book.
 - Out of scope: structured Kite market data (low injection risk, high volume, schema-bound).
@@ -174,16 +174,16 @@ SCOUT/decision inputs screened, HIGH excluded, stamps recorded in tick context. 
 
 ## Revision 1 — Implementation record (2026-12-02)
 
-The Jataayu **core** deliverables of this PRD are implemented in this repo at v0.5.0. Operating procedure: [sop-ingest-security-layer.md](/home2/srallaba/projects/jataayu/notes/sop-ingest-security-layer.md). Per-project wiring (§3, §6 phases) remains outstanding in each consuming project and is tracked there, not here.
+The Jataayu **core** deliverables of this PRD are implemented in this repo at v0.5.0. Operating procedure: [sop-ingest-security-layer.md](./sop-ingest-security-layer.md). Per-project wiring (§3, §6 phases) remains outstanding in each consuming project and is tracked there, not here.
 
 ### What shipped in the core
 
 | PRD section | Implementation |
 |---|---|
-| §5.2 surface profiles | `sangraha-item` (×1.0), `arbitrage-feed` (×1.2), `prahaar-news` (×1.1) in [profiles.py](/home2/srallaba/projects/jataayu/jataayu/surfaces/profiles.py), mirrored in `SURFACE_MULTIPLIERS` in [inbound.py](/home2/srallaba/projects/jataayu/jataayu/guards/inbound.py); each profile carries `quarantine_threshold`, `medium_action`, and `project` |
-| §5.3 verdict stamp | `jataayu_screen_ingest()` / `jataayu_make_verdict_stamp()` in [ingest.py](/home2/srallaba/projects/jataayu/jataayu/ingest.py) return the six spec fields plus `jataayu_risk_score`, `jataayu_sanitized`, `jataayu_screening_error` |
+| §5.2 surface profiles | `sangraha-item` (×1.0), `arbitrage-feed` (×1.2), `prahaar-news` (×1.1) in [profiles.py](../jataayu/surfaces/profiles.py), mirrored in `SURFACE_MULTIPLIERS` in [inbound.py](../jataayu/guards/inbound.py); each profile carries `quarantine_threshold`, `medium_action`, and `project` |
+| §5.3 verdict stamp | `jataayu_screen_ingest()` / `jataayu_make_verdict_stamp()` in [ingest.py](../jataayu/ingest.py) return the six spec fields plus `jataayu_risk_score`, `jataayu_sanitized`, `jataayu_screening_error` |
 | §2 quarantine-from-reasoning | `jataayu_is_steering_eligible(stamp)` — false for unstamped, malformed, screening-error, and quarantined stamps; quarantine is recomputed from the stamp's surface threshold so old stamps are judged by current thresholds |
-| §5.4 receipt ledger | One metadata-only `decision_receipt` per screening (`project`, `surface`, `verdict`, stable item ID — hashed when not token-safe, `categories`, `quarantined`, `policy_version`) via the decision sink, or `append_ingest_receipt()` / CLI `--ledger` for sink-less call sites; [observability.py](/home2/srallaba/projects/jataayu/jataayu/observability.py) aggregates ingest receipts by project/surface/policy version |
+| §5.4 receipt ledger | One metadata-only `decision_receipt` per screening (`project`, `surface`, `verdict`, stable item ID — hashed when not token-safe, `categories`, `quarantined`, `policy_version`) via the decision sink, or `append_ingest_receipt()` / CLI `--ledger` for sink-less call sites; [observability.py](../jataayu/observability.py) aggregates ingest receipts by project/surface/policy version |
 | §5.5 policy ownership | `ingest_policy_version()` — SHA-256 fingerprint (`ingest-v1-<16 hex>`) over the pattern catalog, ingest profiles, and multipliers; recorded on every stamp |
 | §5.6 failure behaviour | Screening errors produce an error stamp (`jataayu_verdict=None`, `jataayu_screening_error=<exception class name only>`, `jataayu_quarantined=True`) and an `ERROR` receipt; steering excludes them (fail-closed), non-steering consumers may still process them. `on_error="raise"` is available. No content is ever deleted |
 | §5.1 CLI call site | `jataayu ingest --surface <surface>` — single item via argument/stdin, or `--input items.jsonl` batch (`{"id","content"}` per line) with `--ledger`; exit 2 if any item is not steering-eligible |
