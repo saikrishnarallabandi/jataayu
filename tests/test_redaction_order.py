@@ -367,3 +367,32 @@ def test_illness_recovery_preserves_context_words(guard: OutboundGuard, tail: st
     recovery = guard.recover(text, surface="twitter")
     assert recovery.safe
     assert recovery.text == f"[REDACTED] {tail}."
+
+
+@pytest.mark.parametrize("modifier", ("chronically", "intermittently", "severely"))
+@pytest.mark.parametrize("tail", ("", " since Monday"))
+def test_modified_illness_is_redacted(guard: OutboundGuard, modifier: str, tail: str) -> None:
+    text = f"My brother is {modifier} ill{tail}."
+    assert not guard.check(text, "twitter").is_safe
+    assert guard.sanitize(text, "twitter") == f"[REDACTED]{tail}."
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == f"[REDACTED]{tail}."
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        "My brother is ill-advised.",
+        "My brother was severely ill-equipped.",
+        "My brother is chronically ill-tempered.",
+        "My brother made an ill-advised joke.",
+        "My brother is intermittently ill-informed.",
+    ),
+)
+def test_ill_compounds_are_preserved(guard: OutboundGuard, text: str) -> None:
+    assert guard.check(text, "twitter").is_safe
+    assert guard.sanitize(text, "twitter") == text
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == text

@@ -1332,10 +1332,10 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # "[REDACTED]-advised joke.", which is both nonsense and a benign update destroyed.
         # `illness` keeps no such ambiguity and stays below; bare `ill` is admitted only in the
         # phrasings that actually describe health ("is ill", "fell ill", "was ill", "very ill"),
-        # which is Devin's recommendation and what the hyphenated adjectives can never satisfy.
+        # with explicit modifiers; reject hyphenated compounds even after a health copula.
         r".{0,50}(?:\b(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
         r"|getting|became|becomes|seriously|critically|gravely|terminally|very|quite"
-        r"|still|so)\s+ill\b"
+        r"|chronically|intermittently|severely|still|so)\s+ill\b(?![-‐‑])"
         r"|\bill\b(?=\s+(?:with|for|since|again)\b)"
         r"|\b(?:health|healthcare|sick|sickness|illness"
         r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"
