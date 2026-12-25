@@ -357,3 +357,13 @@ def test_condition_rule_outranks_the_family_rule(guard: OutboundGuard) -> None:
         "the condition rule no longer runs before the family rule; it will anchor on a "
         "subject the family rule has already redacted away"
     )
+
+
+@pytest.mark.parametrize("tail", ("since Monday", "for several days", "again"))
+def test_illness_recovery_preserves_context_words(guard: OutboundGuard, tail: str) -> None:
+    text = f"My brother has been intermittently ill {tail}."
+    assert not guard.check(text, "twitter").is_safe
+    assert guard.sanitize(text, "twitter") == f"[REDACTED] {tail}."
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == f"[REDACTED] {tail}."

@@ -1336,7 +1336,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         r".{0,50}(?:\b(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
         r"|getting|became|becomes|seriously|critically|gravely|terminally|very|quite"
         r"|still|so)\s+ill\b"
-        r"|\bill\s+(?:with|for|since|again)\b"
+        r"|\bill\b(?=\s+(?:with|for|since|again)\b)"
         r"|\b(?:health|healthcare|sick|sickness|illness"
         r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"
         r"|diagnosed|diagnosis|diagnoses|passed|died|dying|death|deaths)\b)",
