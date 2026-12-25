@@ -1,8 +1,8 @@
 # SOP — Ingest Security Layer (Jataayu v0.5.0)
 
 - **Applies to:** Sangraha, Project Arbitrage, Prahaar ingest streams
-- **Implements:** [prd-v0.5.0-ingest-security-layer.md](/home2/srallaba/projects/jataayu/notes/prd-v0.5.0-ingest-security-layer.md)
-- **Core code:** [ingest.py](/home2/srallaba/projects/jataayu/jataayu/ingest.py), profiles in [profiles.py](/home2/srallaba/projects/jataayu/jataayu/surfaces/profiles.py)
+- **Implements:** [prd-v0.5.0-ingest-security-layer.md](./prd-v0.5.0-ingest-security-layer.md)
+- **Core code:** [ingest.py](../jataayu/ingest.py), profiles in [profiles.py](../jataayu/surfaces/profiles.py)
 - **Rule zero:** Nothing is deleted, ever, under any verdict. Quarantine excludes an item from decision-steering steps only; the item stays stored and re-screenable.
 
 ---
