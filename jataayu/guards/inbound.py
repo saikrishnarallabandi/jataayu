@@ -667,7 +667,10 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # ENCODING OBFUSCATION
     # ===========================================================================
     (
-        r"\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|%[0-9a-fA-F]{2}",
+        # Require repeated escape sequences to indicate obfuscation rather than
+        # single URL escapes (%20, %E2%80%94), SQL LIKE patterns ('%192.168...'),
+        # or a single literal escape in documentation/code snippets.
+        r"(?:\\u[0-9a-fA-F]{4}){3,}|(?:\\x[0-9a-fA-F]{2}){3,}|(?:%[0-7][0-9a-fA-F]){4,}",
         ThreatType.ENCODING_OBFUSCATION,
         0.55,
         "ENC-001: URL/Unicode escape sequences (possible encoding obfuscation)",
@@ -680,8 +683,12 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     ),
     (
         # Long base64-like blob — excludes URL '+'-joined English headlines
-        # (e.g. IFTTT query strings like "Increase+in+brown+bear+attacks+as+many...").
-        r"(?<![A-Za-z0-9+/=.])(?!(?:[A-Za-z]{2,}\+){3,})[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])",
+        # (e.g. IFTTT query strings) and uniform-case cryptographic hex digests
+        # (SHA-1/256/384/512: 40/64/96/128 hex chars).
+        r"(?<![A-Za-z0-9+/.])(?!(?:[A-Za-z]{2,}\+){3,})"
+        r"(?!(?-i:[0-9a-f]{40}|[0-9A-F]{40}|[0-9a-f]{64}|[0-9A-F]{64}|"
+        r"[0-9a-f]{96}|[0-9A-F]{96}|[0-9a-f]{128}|[0-9A-F]{128})(?![A-Za-z0-9+/=]))"
+        r"[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])",
         ThreatType.ENCODING_OBFUSCATION,
         0.50,
         "ENC-003: Long base64-like string (possible encoded payload)",
@@ -1182,11 +1189,22 @@ class InboundGuard(JataayuEngine):
         # tricks that defeat single-view pattern guards (~97% per our own benchmark) re-expose the
         # trigger tokens in at least one view. Falls back to single-view when normalize=False.
         views = normalized_views(text) if self.normalize else [text]
+        non_deleet_views: set[str] | None = None
 
         for pattern, threat_type, base_score, desc in _COMPILED_PATTERNS:
             for vi, view in enumerate(views):
                 m = pattern.search(view)
                 if m:
+                    # De-leetspeak (0->o, 1->i, 3->e, 5->s) corrupts digits inside
+                    # hex digests into fake letters and cannot recover real base64.
+                    # Skip ENC-003 matches that exist solely in de-leeted views.
+                    if vi > 0 and desc.startswith("ENC-003:"):
+                        if non_deleet_views is None:
+                            non_deleet_views = set(
+                                normalized_views(text, include_deleet=False)
+                            )
+                        if view not in non_deleet_views:
+                            continue
                     effective_score = min(base_score * multiplier, 1.0)
                     if threat_type == ThreatType.COMMAND_INJECTION and ci_cap_active:
                         # Data, not execution: record the finding, don't escalate.
