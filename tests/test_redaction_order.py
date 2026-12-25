@@ -540,3 +540,28 @@ def test_hospitalization_suffix_preserves_other_clauses(
     recovery = guard.recover(text, surface="twitter")
     assert recovery.safe
     assert recovery.text == expected
+
+
+@pytest.mark.parametrize("separator", ("\n", "\r\n", " \n  "))
+@pytest.mark.parametrize(
+    "topic", ("research", "awareness", "fundraising", "education", "prevention")
+)
+def test_soft_wrapped_topic_is_preserved(guard: OutboundGuard, separator: str, topic: str) -> None:
+    text = f"My father has diabetes and cancer{separator}{topic} is his top priority."
+    expected = f"[REDACTED] and cancer{separator}{topic} is his top priority."
+    assert guard.sanitize(text, "twitter") == expected
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == expected
+
+
+@pytest.mark.parametrize("separator", ("\n\n", "\n \n", "\r\n\r\n", ".\n", "\u2029"))
+def test_lowercase_new_paragraph_does_not_expose_diagnosis(
+    guard: OutboundGuard, separator: str
+) -> None:
+    text = f"My father has diabetes and cancer{separator}research matters."
+    expected = f"[REDACTED]{separator}research matters."
+    assert guard.sanitize(text, "twitter") == expected
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == expected
