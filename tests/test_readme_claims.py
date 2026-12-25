@@ -371,12 +371,14 @@ def test_latency_artifacts_carry_the_repeat_count_the_commands_claim():
 
 
 #: Artifacts known to predate their runner that cannot be regenerated in a sandbox without the
-#: network. `outbound_privacy_v1.json` publishes a 480-message downloaded corpus; without the
-#: `datasets` package the runner silently falls back to the 92-message curated set, so re-running
-#: it here would replace a stale figure with a wrong one. The exemption is deliberately inverted
-#: -- it asserts the key is still *missing* -- so it expires by failing the moment the row is
-#: re-run on a machine that can reach the public set, rather than lingering as a permanent pass.
-_UNREPRODUCIBLE_HERE = {"benchmarks/results/outbound_privacy_v1.json"}
+#: network. The exemption is deliberately inverted -- it asserts the key is still *missing* -- so
+#: it expires by failing the moment the row is re-run, rather than lingering as a permanent pass.
+#:
+#: Empty since `outbound_privacy_v1.json` was re-run on 2026-12-22 against the full 480-message
+#: public corpus (not the 92-message curated fallback), which gave it a `repeat` key and made this
+#: set expire exactly as designed. Every cited artifact is now held to the same standard; re-add a
+#: path here only alongside a comment saying which runner cannot reach its corpus and why.
+_UNREPRODUCIBLE_HERE: set[str] = set()
 
 
 def test_single_pass_latency_artifacts_were_written_by_the_command_that_cites_them():
