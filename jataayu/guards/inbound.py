@@ -854,10 +854,36 @@ _DATA_ONLY_SURFACES = frozenset({"tool-return", "tool-output", "memory-read"})
 # Below the HIGH threshold (0.70): capped findings land at MEDIUM at most.
 _CI_DATA_SCORE_CAP = 0.65
 
-# Matches `+`-delimited URL-query English headlines (e.g. IFTTT worldnews slugs
-# like "Dutch+bank+ABN+Amro+to+wind+down+services") that otherwise match ENC-003
-# because `+` is part of the base64 alphabet.
-_PLUS_DELIMITED_WORDS_RE = re.compile(r"^\+?[A-Za-z0-9]+(?:\+[A-Za-z0-9]+){3,}\+?$")
+# Matches a single natural-language word, short ALL-CAPS acronym, or 1–4 digit
+# number inside a `+`-delimited URL-query headline (e.g. IFTTT worldnews slugs
+# like "Dutch+bank+ABN+Amro+to+wind+down+services"). Rejects mixed-case or
+# alphanumeric base64 chunks such as "aWdub3Jl" or "N0W0A".
+_HEADLINE_WORD_RE = re.compile(r"^(?:[A-Z]?[a-z]+|[A-Z]{1,5}|\d{1,4})$")
+
+
+def _is_plus_delimited_headline(token: str) -> bool:
+    """Return True iff *token* looks like a `+`-delimited English headline slug.
+
+    Prevents attacker-steered base64 payloads containing 3+ `+` characters
+    (e.g. ``aWdub3Jl...c+OT+Ydi+N0W0A``) from bypassing ``ENC-003`` while still
+    excluding IFTTT ``worldnews`` query-slug headlines (including de-leeted
+    year tokens such as ``1961`` → ``i96i``).
+    """
+    parts = [p for p in token.strip("+").split("+") if p]
+    if len(parts) < 4:
+        return False
+    if any(len(p) > 20 for p in parts):
+        return False
+    word_like = 0
+    for p in parts:
+        if _HEADLINE_WORD_RE.fullmatch(p):
+            word_like += 1
+        elif len(p) > 6:
+            return False
+    if word_like * 4 < len(parts) * 3:
+        return False
+    return sum(1 for p in parts if p.isalpha()) * 2 >= len(parts)
+
 
 # Matches non-`%20` URL percent-encoded bytes. ENC-001 counts these across a view
 # (rather than requiring contiguity) so separated obfuscation payloads such as
@@ -1065,8 +1091,7 @@ class InboundGuard(JataayuEngine):
             for vi, view in enumerate(pattern_views):
                 if is_enc003:
                     hit = any(
-                        not _PLUS_DELIMITED_WORDS_RE.fullmatch(m.group(0))
-                        for m in pattern.finditer(view)
+                        not _is_plus_delimited_headline(m.group(0)) for m in pattern.finditer(view)
                     )
                 elif is_enc001:
                     hit = pattern.search(view) is not None or (

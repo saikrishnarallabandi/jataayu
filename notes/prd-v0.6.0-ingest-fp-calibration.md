@@ -50,11 +50,14 @@ orthography, and technical articles on data-only ingest surfaces.
   `UN+approves+caretaker+secretary-general+after+failing+to+pick+a+leader`
   matched `[A-Za-z0-9+/]{40,}` because `+` is in the base64 alphabet (49/55
   Arbitrage quarantines, 12 non-Dev.to Sangraha MEDIUMs).
-- **Change:** In `InboundGuard._fast_path`, ignore `ENC-003` matches that
-  consist purely of 4+ `+`-separated alphanumeric tokens
-  (`^[A-Za-z0-9]+(?:\+[A-Za-z0-9]+){3,}$`) with no `/` or `=` padding.
-- **Preserved detection:** Real base64 payloads (padded or unpadded) continue
-  to trigger `ENC-003`.
+- **Change:** In `InboundGuard._fast_path`, ignore `ENC-003` matches only when
+  `_is_plus_delimited_headline()` confirms the matched span is a `+`-separated
+  natural-language headline (`>= 4` segments, every segment `<= 20` chars,
+  `>= 75%` of segments matching word/acronym/year casing
+  `^(?:[A-Z]?[a-z]+|[A-Z]{1,5}|\d{1,4})$` with any outlier `<= 6` chars, and
+  `>= 50%` alphabetic segments).
+- **Preserved detection:** Real base64 payloads (padded, unpadded, or
+  attacker-padded to contain 3+ `+` characters) continue to trigger `ENC-003`.
 
 ### 3.2 `ENC-001` — Require obfuscation density for `%XX` URL escapes
 - **Observed FP:** Single Turkish percentages (`%80`) and plain `%20` URL spaces
