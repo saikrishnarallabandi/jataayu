@@ -747,7 +747,7 @@ class TestEveryCitedArtifactIsWrittenThroughTheGuard:
 
     By construction is the claim, and it was untested. The check is per-call, so a runner that
     writes its artifact with a bare `Path(...).write_text(...)` silently has no guard at all --
-    the exact pre-`cbbaf7b` behaviour the wrapper exists to retire. 14 of the 20 benchmark runners
+    the exact pre-`cbbaf7b` behaviour the wrapper exists to retire. 15 of the 20 benchmark runners
     write that way today. That is currently harmless ONLY because none of their default artifacts
     is one the README cites; the protection rests on a coincidence nobody is watching, and the
     moment a README gains a figure from one of those files the regression is silent and total.
