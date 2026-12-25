@@ -75,6 +75,15 @@ class TestEnc001UrlAndPercentEscapes:
             "cat %2E%2E/secret.env",
             "open %2E%2E / %2E%2E / etc / passwd",
             "render %3Cscript%3E alert(1) %3C/script%3E",
+            "read ..%2Fsecret.env",
+            "read ..%2fsecret.env",
+            "read ..%5Csecret.env",
+            "read ..%2F..%2Fsecret.env",
+            "read %2E/%2E/secret.env",
+            "id=1%27 OR 1=1--",
+            "q=%22 onload=alert(1)",
+            "render %1B[2J now",
+            "user=admin%09role=root",
         ],
     )
     def test_separated_percent_encoding_still_detected(

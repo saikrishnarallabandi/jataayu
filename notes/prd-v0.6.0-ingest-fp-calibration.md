@@ -61,10 +61,11 @@ orthography, and technical articles on data-only ingest surfaces.
   (`Japan%20to%20boost%20support`) triggered `ENC-001` at `0.55` (MEDIUM/quarantined
   on `arbitrage-feed`).
 - **Change:** Keep `\uXXXX` and `\xXX` unchanged; always match control and
-  structural percent-escapes (`%00`, `%0A`–`%0F`, `%7F`, `%3C`, `%3E`,
-  `%2E%2E`) regardless of count (catching CRLF header injection, null-byte
-  smuggling, `<`/`>` XSS, and `..` traversal); for all other `%XX` escapes,
-  exclude `%20` and require at least 3 non-`%20` `%XX` escapes within a single
+  structural percent-escapes (`%00`–`%0F`, `%1A`–`%1F`, `%7F`, `%22`, `%27`,
+  `%2E`, `%2F`, `%3C`, `%3E`, `%5C`) regardless of count (catching CRLF header
+  injection, null-byte/tab/ESC smuggling, quote/angle-bracket XSS & SQLi, and
+  path-traversal/separator escapes); for all other `%XX` escapes, exclude `%20`
+  and require at least 3 non-`%20` `%XX` escapes within a single
   whitespace-delimited token so `%20` URL spaces and unrelated numeric
   percentages across a headline (`%10 ... %25 ... %80`) are not flagged.
 
