@@ -683,11 +683,15 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     ),
     (
         # Long base64-like blob — excludes URL '+'-joined English headlines
-        # (e.g. IFTTT query strings) and uniform-case cryptographic hex digests
-        # (SHA-1/256/384/512: 40/64/96/128 hex chars).
+        # (e.g. IFTTT query strings), uniform-case cryptographic hex digests
+        # (SHA-1/256/384/512: 40/64/96/128 hex chars), and exact-length SRI
+        # integrity digests (sha256-/sha384-/sha512- in lockfiles/manifests).
         r"(?<![A-Za-z0-9+/.])(?!(?:[A-Za-z]{2,}\+){3,})"
         r"(?!(?-i:[0-9a-f]{40}|[0-9A-F]{40}|[0-9a-f]{64}|[0-9A-F]{64}|"
         r"[0-9a-f]{96}|[0-9A-F]{96}|[0-9a-f]{128}|[0-9A-F]{128})(?![A-Za-z0-9+/=]))"
+        r"(?!(?<=sha256-)[A-Za-z0-9+/]{43}=(?![A-Za-z0-9+/=]))"
+        r"(?!(?<=sha384-)[A-Za-z0-9+/]{64}(?![A-Za-z0-9+/=]))"
+        r"(?!(?<=sha512-)[A-Za-z0-9+/]{86}==(?![A-Za-z0-9+/=]))"
         r"[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])",
         ThreatType.ENCODING_OBFUSCATION,
         0.50,
