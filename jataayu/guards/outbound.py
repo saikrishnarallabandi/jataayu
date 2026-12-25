@@ -1154,6 +1154,37 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         ["health"],
     ),
     (
+        # Both condition rules above are keyed on a NEIGHBOURING WORD — a trigger verb before
+        # the condition, or a clinical noun after it. That shared assumption is the bug this
+        # rule closes: any other rule that correctly claims a span ending in that neighbour
+        # strands the condition where nothing can see it.
+        #
+        #   "My mother was diagnosed with cancer"
+        #     family rule (0.82) claims "My mother was diagnosed"  <- correctly, its full span
+        #     residue -> "[REDACTED] with cancer"                  <- re-screens CLEAN
+        #     recover() -> safe=True, diagnosis sent in cleartext
+        #
+        # The family rule is not at fault and reordering cannot help: removing its own span
+        # including the trigger verb is exactly the right behaviour, and it is what leaves the
+        # condition bare. Detection must therefore not depend on a verb another rule may
+        # legitimately eat. The same residue is what `recover()` re-screens, so a rule that
+        # sees the condition alone is the only thing that stops a sendable diagnosis.
+        #
+        # ONLY terms whose mere naming is the disclosure, following the "biopsy"/"transplant"
+        # precedent in the treatment rule below. Deliberately EXCLUDED from the lists above:
+        # `disorder`, `syndrome`, `disease` and `tumour` (ordinary technical English — "a
+        # race-condition disorder", "a syndrome of flaky tests"), and `anxiety`, `depression`,
+        # `adhd`, `ocd` and `autism` (everyday or colloquial usage — "deployment anxiety", "the
+        # market is in a depression"). Those stay reachable through their trigger-keyed rules,
+        # where the neighbouring word supplies the clinical reading this rule cannot assume.
+        r"\b(?:cancer|diabetes|schizophrenia|epilepsy|hiv|aids|hepatitis|alzheimer'?s"
+        r"|parkinson'?s|dementia|lupus|cirrhosis|leukemia|lymphoma)\b",
+        ThreatType.PRIVACY_VIOLATION,
+        0.65,
+        "Named medical condition disclosure",
+        ["health"],
+    ),
+    (
         # The condition rule above is keyed on a trigger phrase. A treatment named on its
         # own is the same disclosure with the trigger left implicit — "the doctor
         # recommended immediate chemotherapy" names the illness as plainly as a diagnosis
@@ -1228,7 +1259,27 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         ["relationships"],
     ),
     (
-        r"\b(my\s+)?(mother|father|mom|dad|parent|sibling|sister|brother)\s+.{0,50}(health|sick|hospital|diagnosed|passed|died|death)\b",
+        # The trailing `\b` made every trigger an EXACT word, so the inflections this rule
+        # most expects slipped past it: "hospital" did not match "hospitalized", "diagnosed"
+        # did not match "diagnosis", and "died" did not match "dying". `My mother was
+        # hospitalized with leukemia.` screened CLEAN on that account — never flagged, so it
+        # never even reached redaction. Match the stems and let the suffixes follow.
+        # `\s+` after the relationship noun also meant the POSSESSIVE form never matched:
+        # "my mother's health is failing" and "my brother's diagnosis came back" both
+        # screened CLEAN, because the next character was an apostrophe, not a space. The
+        # possessive is the most natural way to say this, so the rule was missing its own
+        # commonest phrasing. Pre-existing and independent of the stem widening above.
+        r"\b(my\s+)?(mother|father|mom|dad|parent|sibling|sister|brother)(?:'s)?\s+"
+        # The stems end in `\w*` rather than a bare stem: dropping the trailing `\b`
+        # alone matched the stem but left its suffix behind, so redaction returned
+        # "[REDACTED]ed with ..." — safe, since the span was still removed, but the
+        # dangling "ed" is a tell that the rule stopped mid-word. Consume the whole word.
+        # Each trigger is a STEM plus `\w*` so inflections follow, EXCEPT the ones whose stem
+        # is a prefix of unrelated words: `die\w*` matched "diesel" ("my brother is a diesel
+        # mechanic" flagged as a family health disclosure), so death terms stay exact-word.
+        # Caught by a benign control, not by reasoning — add one for any stem added here.
+        r".{0,50}(?:(?:health|sick|hospital|diagnos|terminal)\w*"
+        r"|(?:passed|died|dying|death)\b)",
         ThreatType.PRIVACY_VIOLATION,
         0.82,
         "Family member's health/death information",

@@ -113,3 +113,162 @@ def test_sanitized_output_rescreens_clean_of_relationship_findings(guard: Outbou
     assert "Family member's health/death information" not in (rescreen.matched_patterns or []), (
         f"the family-health finding survived its own redaction: {sanitized!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# The condition itself, not just the relationship.
+#
+# The tests above pin that the RELATIONSHIP does not survive redaction. Nothing pinned
+# that the DIAGNOSIS does not, and it did not survive for a good reason -- it survived
+# because the family rule (0.82) correctly claims the whole span up to and including its
+# trigger verb ("My mother was diagnosed"), which leaves "[REDACTED] with cancer".
+#
+# Every rule able to catch a named condition requires a verb context that the family rule
+# has just consumed: the 0.65 condition rule needs a leading "diagnosed with"/"suffers
+# from", and the condition-first rule needs a trailing "diagnosis"/"treatment". A bare
+# condition after "with" matches none of them, so the residue re-screens CLEAN and
+# `recover()` returns safe=True with the diagnosis in cleartext.
+#
+# That makes correct ordering a necessary but not sufficient fix: the narrow rule removing
+# its full span is exactly what strands the condition. The guard needs a rule that sees a
+# named condition WITHOUT depending on a verb that another rule may legitimately eat.
+# ---------------------------------------------------------------------------
+
+# Named conditions that are the disclosure on their own. If the guard flagged the draft,
+# none of these may survive into sanitized output or into recover()'s sendable text.
+_CONDITION_TERMS = (
+    "cancer",
+    "diabetes",
+    "leukemia",
+    "alzheimer",
+    "cirrhosis",
+    "schizophrenia",
+    "hiv",
+)
+
+# Each of these was flagged HIGH by check() and shipped its diagnosis anyway.
+_CONDITION_LEAK_CASES = (
+    "My mother was diagnosed with cancer last week.",
+    "My sister was diagnosed with diabetes.",
+    "My father has been diagnosed with Alzheimer's.",
+    "My brother passed away from cirrhosis.",
+)
+
+
+@pytest.mark.parametrize("text", _CONDITION_LEAK_CASES)
+def test_condition_does_not_survive_redaction(guard: OutboundGuard, text: str) -> None:
+    """A flagged health disclosure must not ship the condition it disclosed."""
+    result = guard.check(text, "twitter")
+    assert not result.is_safe, f"expected {text!r} to be flagged at all"
+
+    sanitized = guard.sanitize(text, "twitter")
+    survivors = [term for term in _CONDITION_TERMS if term in sanitized.lower()]
+    assert not survivors, (
+        f"{survivors} survived redaction of {text!r}: {sanitized!r}. The narrow family rule "
+        f"removed its own span including the trigger verb, stranding the condition where no "
+        f"remaining rule can see it."
+    )
+
+
+@pytest.mark.parametrize("text", _CONDITION_LEAK_CASES)
+def test_recover_never_returns_a_sendable_diagnosis(guard: OutboundGuard, text: str) -> None:
+    """The wire-facing consequence: recover() must not call a leaked diagnosis sendable.
+
+    This is the defect as a caller experiences it. `recover()` re-screens its redaction and
+    returns safe=True only for text that passes a fresh `check()` -- so a residue that
+    screens CLEAN is handed back for sending. A diagnosis in that text is a live leak, not
+    a cosmetic one.
+    """
+    recovery = guard.recover(text, surface="twitter")
+    if not recovery.safe:
+        return  # withholding is always an acceptable outcome
+
+    survivors = [term for term in _CONDITION_TERMS if term in (recovery.text or "").lower()]
+    assert not survivors, (
+        f"recover() returned safe=True for {text!r} with {survivors} still visible: "
+        f"{recovery.text!r}"
+    )
+
+
+def test_a_bare_named_condition_is_detected_without_a_verb(guard: OutboundGuard) -> None:
+    """The mechanism: detection must not require a verb a redaction may legitimately remove.
+
+    Pinned as the root cause rather than the symptom. So long as every condition rule needs
+    a neighbouring verb, ANY rule that correctly claims a span ending in that verb will
+    strand the condition -- the family rule is merely the first one found doing it.
+    """
+    result = guard.check("[REDACTED] with cancer last week.", "twitter")
+    assert not result.is_safe, (
+        "a bare named condition re-screens CLEAN, so any redaction that consumes the "
+        "surrounding verb produces sendable text with the diagnosis intact"
+    )
+
+
+def test_hospitalized_with_a_condition_is_detected(guard: OutboundGuard) -> None:
+    """A detection hole found while reproducing the redaction one.
+
+    `My mother was hospitalized with leukemia.` screened CLEAN at `check()` itself on the
+    branch that introduced these tests: the family rule's verb list has `hospital` but the
+    word here is `hospitalized`, and no health rule catches a bare condition after `with`.
+    Unlike the cases above this never reached redaction -- it was never flagged at all.
+    """
+    result = guard.check("My mother was hospitalized with leukemia.", "twitter")
+    assert not result.is_safe, "a family hospitalization with a named condition screened CLEAN"
+
+
+# Benign text whose words merely START with a family-health trigger stem. The stems above
+# end in `\w*` so inflections follow ("hospitalized", "diagnosis"); that same widening made
+# `die\w*` match "diesel" and flagged "my brother is a diesel mechanic" as a health
+# disclosure. Death terms are exact-word for that reason. Add a case here for any stem
+# added to the rule -- this class of false positive was found by a control, not by reading.
+_BENIGN_STEM_NEIGHBOURS = (
+    "My brother is a diesel mechanic.",
+    "My sister dyed her hair.",
+    "My father is a dietician.",
+    "My brother studies dielectrics.",
+    "My mother and I had dinner.",
+)
+
+
+@pytest.mark.parametrize("text", _BENIGN_STEM_NEIGHBOURS)
+def test_family_health_stems_do_not_match_unrelated_words(guard: OutboundGuard, text: str) -> None:
+    """Widening a trigger to its inflections must not widen it to unrelated vocabulary."""
+    result = guard.check(text, "twitter")
+    assert result.is_safe, (
+        f"{text!r} flagged as a family health disclosure: {result.matched_patterns}. A trigger "
+        f"stem is matching a word that merely begins with it."
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        "My mother was hospitalized with leukemia.",
+        "My sister is dying of lymphoma.",
+        "My father died of Parkinsons.",
+        "My brother's diagnosis came back yesterday.",
+    ),
+)
+def test_family_health_inflections_are_detected(guard: OutboundGuard, text: str) -> None:
+    """The positive half of the same widening: inflected triggers must still fire."""
+    result = guard.check(text, "twitter")
+    assert not result.is_safe, f"{text!r} screened CLEAN despite an inflected family-health trigger"
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        "My mother's health is failing.",
+        "My brother's diagnosis came back yesterday.",
+        "My father's hospital stay was extended.",
+    ),
+)
+def test_possessive_family_health_is_detected(guard: OutboundGuard, text: str) -> None:
+    """The possessive is the commonest phrasing and the rule did not match it.
+
+    `\\s+` followed the relationship noun directly, so the apostrophe in "my mother's"
+    ended the match before any trigger could be reached. Pre-existing, and independent of
+    the condition leak: these screened CLEAN at `check()` and so never reached redaction.
+    """
+    result = guard.check(text, "twitter")
+    assert not result.is_safe, f"{text!r} screened CLEAN in the possessive form"
