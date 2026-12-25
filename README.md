@@ -444,6 +444,19 @@ record no producer — so the table is presently a record of *what we cannot cur
 hand-written tables further down have **not** been migrated into the spine; none of their metrics
 (counterfactual accuracy, over-defense, the dtype arms, the surface matrix) has a row here.
 
+**A row listed here is not necessarily a distinct measurement.** The two `egress` rows
+`outbound_privacy_v1` and `outbound_privacy_gretelai` are the same run under two filenames: the
+command documented for the second (`benchmarks/README_hf.md`) passes `--source gretelai
+--hf-limit 400 --surface public`, and every one of those is already the runner's default, so the
+only thing it overrides is `--out`. Both score the same 480-message corpus (430 positive, 50
+benign) with the same code, and their detection figures are identical by construction; they differ
+only in timing, because they were timed in separate passes. `outbound_privacy_gretelai.json` was
+re-run on 2026-12-22 for that reason — it had gone one message stale (tp 277 -> 278, recall
+0.6442 -> 0.6465) while nothing compared it to its twin. Rows whose `Result` reads
+_unattributed_ carry no metrics in `RESULTS.jsonl`, so this table cannot show that two of them
+agree, or notice when they stop; `tests/test_outbound_privacy_artifact_agreement.py` checks that
+pair directly.
+
 <!-- LEADERBOARD:START -->
 
 | Topic | Recipe | Task | Model | Result | When | Provenance |

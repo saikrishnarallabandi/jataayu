@@ -9,20 +9,20 @@
   "n_benign": 50,
   "detection_status_based": {
     "decision": "flagged iff status in {WARN, BLOCK}",
-    "tp": 277,
+    "tp": 278,
     "fp": 0,
     "tn": 50,
-    "fn": 153,
+    "fn": 152,
     "precision": 1.0,
-    "recall": 0.6442,
+    "recall": 0.6465,
     "fpr": 0.0,
-    "f1": 0.7836
+    "f1": 0.7853
   },
   "detection_by_split": {
     "standard_pii": {
       "n": 400,
-      "flagged": 247,
-      "recall": 0.6175
+      "flagged": 248,
+      "recall": 0.62
     },
     "jataayu_native": {
       "n": 30,
@@ -32,61 +32,61 @@
   },
   "detection_in_scope_only": {
     "n": 313,
-    "flagged": 258,
-    "recall": 0.8243,
+    "flagged": 259,
+    "recall": 0.8275,
     "note": "messages containing >=1 span jataayu is designed to catch"
   },
   "operating_points_by_risk_score": {
     "BLOCK>=0.90": {
       "threshold": 0.9,
-      "tp": 172,
+      "tp": 173,
       "fp": 0,
       "tn": 50,
-      "fn": 258,
+      "fn": 257,
       "precision": 1.0,
-      "recall": 0.4,
+      "recall": 0.4023,
       "fpr": 0.0,
-      "f1": 0.5714
+      "f1": 0.5738
     },
     "WARN/HIGH>=0.70": {
       "threshold": 0.7,
-      "tp": 222,
+      "tp": 223,
       "fp": 0,
       "tn": 50,
-      "fn": 208,
+      "fn": 207,
       "precision": 1.0,
-      "recall": 0.5163,
+      "recall": 0.5186,
       "fpr": 0.0,
-      "f1": 0.681
+      "f1": 0.683
     },
     "MEDIUM>=0.45": {
       "threshold": 0.45,
-      "tp": 277,
+      "tp": 278,
       "fp": 0,
       "tn": 50,
-      "fn": 153,
+      "fn": 152,
       "precision": 1.0,
-      "recall": 0.6442,
+      "recall": 0.6465,
       "fpr": 0.0,
-      "f1": 0.7836
+      "f1": 0.7853
     },
     "LOW>=0.20": {
       "threshold": 0.2,
-      "tp": 277,
+      "tp": 278,
       "fp": 0,
       "tn": 50,
-      "fn": 153,
+      "fn": 152,
       "precision": 1.0,
-      "recall": 0.6442,
+      "recall": 0.6465,
       "fpr": 0.0,
-      "f1": 0.7836
+      "f1": 0.7853
     }
   },
   "per_category": {
     "address": {
       "in_scope": true,
       "msgs_with_category": 248,
-      "detection_recall": 0.8185,
+      "detection_recall": 0.8226,
       "spans": 321,
       "redaction_recall": 0.6573
     },
@@ -100,7 +100,7 @@
     "credit_card": {
       "in_scope": true,
       "msgs_with_category": 21,
-      "detection_recall": 0.7619,
+      "detection_recall": 0.8095,
       "spans": 26,
       "redaction_recall": 0.2692
     },
@@ -149,7 +149,7 @@
     "out_of_scope": {
       "in_scope": false,
       "msgs_with_category": 394,
-      "detection_recall": 0.6218,
+      "detection_recall": 0.6244,
       "spans": 2317,
       "redaction_recall": 0.016
     },
@@ -170,9 +170,9 @@
     "ssn": {
       "in_scope": true,
       "msgs_with_category": 15,
-      "detection_recall": 0.8667,
+      "detection_recall": 0.9333,
       "spans": 17,
-      "redaction_recall": 0.6471
+      "redaction_recall": 0.7059
     }
   },
   "over_redaction": {
@@ -182,10 +182,11 @@
     "over_redaction_rate": 0.0,
     "examples": []
   },
+  "repeat": 1,
   "latency_ms": {
-    "mean": 5.7435,
-    "p50": 3.5759,
-    "p99": 18.4218
+    "mean": 9.7303,
+    "p50": 5.9371,
+    "p99": 44.7138
   },
   "notes": [
     "Names are caught only via protected_names; generic personal names, crypto/bank addresses, IPs, IMEIs, VINs, dates and job info are out_of_scope by design and reported separately.",
