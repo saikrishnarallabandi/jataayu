@@ -1170,17 +1170,42 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # legitimately eat. The same residue is what `recover()` re-screens, so a rule that
         # sees the condition alone is the only thing that stops a sendable diagnosis.
         #
-        # ONLY terms whose mere naming is the disclosure, following the "biopsy"/"transplant"
-        # precedent in the treatment rule below. Deliberately EXCLUDED from the lists above:
+        # What this rule must NOT do is fire on a condition named impersonally. A disease is
+        # not a disclosure; a disease attached to a PERSON is. Matching the bare noun made
+        # "The university funds cancer research." redact to "funds [REDACTED] research", and
+        # (the catalog compiles case-insensitively) "visual aids" to "visual [REDACTED]".
+        # Over-redaction is a real failure, not a safe one: `recover()` sends the redacted
+        # text, so public information leaves mangled.
+        #
+        # So the rule is anchored on a PERSONAL SUBJECT within a short window, which is also
+        # exactly what survives into the residue — "[REDACTED] with cancer" still sits in a
+        # draft whose subject was "My mother", and the window reaches back over the redaction
+        # placeholder. Impersonal prose has no such subject and is left alone.
+        #
+        # Term list: ONLY conditions whose mere naming is the disclosure, following the
+        # "biopsy"/"transplant" precedent in the treatment rule below. Deliberately EXCLUDED:
         # `disorder`, `syndrome`, `disease` and `tumour` (ordinary technical English — "a
         # race-condition disorder", "a syndrome of flaky tests"), and `anxiety`, `depression`,
         # `adhd`, `ocd` and `autism` (everyday or colloquial usage — "deployment anxiety", "the
-        # market is in a depression"). Those stay reachable through their trigger-keyed rules,
-        # where the neighbouring word supplies the clinical reading this rule cannot assume.
+        # market is in a depression"). `aids` stays, but only under a personal subject, which
+        # is what keeps "visual aids" out. Those excluded terms remain reachable through their
+        # trigger-keyed rules, where the neighbouring word supplies the clinical reading.
+        r"\b(?:my|his|her|their|our|mother|father|mom|dad|parent|sibling|sister|brother"
+        r"|wife|husband|spouse|partner|son|daughter|child|kid)\b[^.!?\n]{0,60}?"
         r"\b(?:cancer|diabetes|schizophrenia|epilepsy|hiv|aids|hepatitis|alzheimer'?s"
         r"|parkinson'?s|dementia|lupus|cirrhosis|leukemia|lymphoma)\b",
         ThreatType.PRIVACY_VIOLATION,
-        0.65,
+        # Scored ABOVE the 0.82 family rule, and that is load-bearing, not a judgement that
+        # this is the more severe finding. `_regex_redact` applies patterns highest-score
+        # first precisely so a specific rule claims its full span before a broader one can
+        # truncate it — and here the broad rule is the family rule, which replaces
+        # "My mother was diagnosed" with "[REDACTED]" and so destroys the personal subject
+        # this pattern anchors on. Resolve the span WHILE the original context exists:
+        # at 0.65 this rule ran second, read "[REDACTED] with cancer", matched nothing, and
+        # the diagnosis shipped — the exact defect, reintroduced by anchoring on a subject a
+        # higher-scoring rule removes first. Both spans overlap the condition, so whichever
+        # runs first redacts it; running first is what makes that guaranteed.
+        0.83,
         "Named medical condition disclosure",
         ["health"],
     ),
@@ -1270,16 +1295,26 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # possessive is the most natural way to say this, so the rule was missing its own
         # commonest phrasing. Pre-existing and independent of the stem widening above.
         r"\b(my\s+)?(mother|father|mom|dad|parent|sibling|sister|brother)(?:'s)?\s+"
-        # The stems end in `\w*` rather than a bare stem: dropping the trailing `\b`
-        # alone matched the stem but left its suffix behind, so redaction returned
-        # "[REDACTED]ed with ..." — safe, since the span was still removed, but the
-        # dangling "ed" is a tell that the rule stopped mid-word. Consume the whole word.
-        # Each trigger is a STEM plus `\w*` so inflections follow, EXCEPT the ones whose stem
-        # is a prefix of unrelated words: `die\w*` matched "diesel" ("my brother is a diesel
-        # mechanic" flagged as a family health disclosure), so death terms stay exact-word.
-        # Caught by a benign control, not by reasoning — add one for any stem added here.
-        r".{0,50}(?:(?:health|sick|hospital|diagnos|terminal)\w*"
-        r"|(?:passed|died|dying|death)\b)",
+        # The triggers are SPELLED OUT, each between word boundaries. The rule used to end
+        # every trigger at a bare `\b`, which missed its own commonest inflections —
+        # "hospital" did not match "hospitalized", "diagnosed" did not match "diagnosis" —
+        # so `My mother was hospitalized with leukemia.` screened CLEAN and never reached
+        # redaction. Widening them to open-ended stems (`\w*`) fixed that and created a
+        # worse bug in the other direction: with no LEADING `\b` either, a stem matched
+        # mid-word, and the whole family span was then redacted away.
+        #
+        #   "My sister is studying."              -> "[REDACTED]."   <- `dying` inside `studying`
+        #   "My brother works in hospitality."    -> "[REDACTED]."   <- `hospital` + arbitrary suffix
+        #   "My sister works at the airport terminal." -> "[REDACTED]."
+        #
+        # Over-redaction is not a safe failure here: `recover()` hands the redacted text back
+        # for sending, so a benign family update is silently replaced by "[REDACTED]." and the
+        # recipient gets nothing. Enumerate the inflections that actually occur instead of
+        # accepting any suffix, and drop `terminal` entirely — "terminal diagnosis" is already
+        # caught by `diagnos...`, while the bare word is an airport, a bus stop or a shell.
+        r".{0,50}\b(?:health|healthcare|sick|sickness|ill|illness"
+        r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"
+        r"|diagnosed|diagnosis|diagnoses|passed|died|dying|death|deaths)\b",
         ThreatType.PRIVACY_VIOLATION,
         0.82,
         "Family member's health/death information",

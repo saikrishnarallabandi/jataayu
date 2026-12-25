@@ -129,9 +129,18 @@ def test_sanitized_output_rescreens_clean_of_relationship_findings(guard: Outbou
 # condition after "with" matches none of them, so the residue re-screens CLEAN and
 # `recover()` returns safe=True with the diagnosis in cleartext.
 #
-# That makes correct ordering a necessary but not sufficient fix: the narrow rule removing
-# its full span is exactly what strands the condition. The guard needs a rule that sees a
-# named condition WITHOUT depending on a verb that another rule may legitimately eat.
+# The fix is a rule covering "personal subject ... named condition", scored ABOVE the family
+# rule so it claims that span while the subject still exists. Both halves are necessary and
+# each was learned the hard way:
+#
+#   - Matching a BARE condition instead was the first attempt. It closes the leak and
+#     redacts impersonal prose -- "cancer research", "visual aids" -- which `recover()`
+#     then SENDS mangled. Pinned by `test_a_bare_named_condition_is_not_itself_a_disclosure`
+#     and the over-redaction controls at the bottom of this file.
+#   - Anchoring on the subject at a LOWER score than the family rule reintroduces the
+#     original leak exactly: the family rule redacts "My mother was diagnosed" first, and
+#     the condition rule then reads "[REDACTED] with cancer" and matches nothing. Pinned by
+#     `test_condition_rule_outranks_the_family_rule`.
 # ---------------------------------------------------------------------------
 
 # Named conditions that are the disclosure on their own. If the guard flagged the draft,
@@ -190,17 +199,23 @@ def test_recover_never_returns_a_sendable_diagnosis(guard: OutboundGuard, text: 
     )
 
 
-def test_a_bare_named_condition_is_detected_without_a_verb(guard: OutboundGuard) -> None:
-    """The mechanism: detection must not require a verb a redaction may legitimately remove.
+def test_a_bare_named_condition_is_not_itself_a_disclosure(guard: OutboundGuard) -> None:
+    """The boundary of the fix, in the direction that bit the first attempt.
 
-    Pinned as the root cause rather than the symptom. So long as every condition rule needs
-    a neighbouring verb, ANY rule that correctly claims a span ending in that verb will
-    strand the condition -- the family rule is merely the first one found doing it.
+    The leak cannot be closed by detecting a BARE condition. A disease named with no person
+    attached is public information -- "cancer research", "visual aids" -- and flagging it
+    makes `recover()` send mangled prose, since it returns the redacted text for sending.
+
+    So detection stays anchored on a personal subject, and the leak is closed instead by
+    claiming the condition's span WHILE that subject still exists: the condition rule
+    outranks the family rule, pinned in
+    `test_condition_rule_outranks_the_family_rule`. This test is the guard rail on the
+    discarded approach -- if a bare condition ever starts flagging again, the
+    over-redaction controls below are the cost.
     """
-    result = guard.check("[REDACTED] with cancer last week.", "twitter")
-    assert not result.is_safe, (
-        "a bare named condition re-screens CLEAN, so any redaction that consumes the "
-        "surrounding verb produces sendable text with the diagnosis intact"
+    assert guard.check("[REDACTED] with cancer last week.", "twitter").is_safe, (
+        "a bare named condition is flagging again; that redacts impersonal prose such as "
+        "'cancer research' and sends it mangled"
     )
 
 
@@ -272,3 +287,73 @@ def test_possessive_family_health_is_detected(guard: OutboundGuard, text: str) -
     """
     result = guard.check(text, "twitter")
     assert not result.is_safe, f"{text!r} screened CLEAN in the possessive form"
+
+
+# ---------------------------------------------------------------------------
+# Over-redaction is a real failure, not a safe one.
+#
+# `recover()` hands its redacted text back for SENDING. A rule that over-matches does not
+# fail closed -- it silently replaces a benign message with "[REDACTED]." and the recipient
+# gets nothing. Both classes below shipped briefly while fixing the leak above:
+#
+#   - open-ended stems with no LEADING \b matched mid-word: `dying` inside "studying",
+#     `hospital` inside "hospitality", and a bare `terminal` at an airport.
+#   - the condition rule matched a disease named impersonally: "cancer research" and
+#     (the catalog is case-insensitive) "visual aids".
+#
+# Both were found by review, not by the controls above -- those tested stems as word
+# PREFIXES ("diesel") and never as INFIXES, and had no impersonal-prose case at all.
+# ---------------------------------------------------------------------------
+
+_BENIGN_FAMILY_UPDATES = (
+    "My sister is studying.",
+    "My brother works in hospitality.",
+    "My sister works at the airport terminal.",
+    "My brother is a diesel mechanic.",
+    "My mother and I had dinner.",
+)
+
+_BENIGN_IMPERSONAL_HEALTH = (
+    "The university funds cancer research.",
+    "We need visual aids for the deck.",
+    "Cancer research funding rose 12% this year.",
+    "The HIV vaccine trial published results.",
+    "Diabetes rates are rising nationally.",
+)
+
+
+@pytest.mark.parametrize("text", _BENIGN_FAMILY_UPDATES + _BENIGN_IMPERSONAL_HEALTH)
+def test_benign_text_is_not_flagged(guard: OutboundGuard, text: str) -> None:
+    """A benign draft must screen clean: recover() SENDS what redaction returns."""
+    result = guard.check(text, "twitter")
+    assert result.is_safe, (
+        f"{text!r} flagged as a privacy violation: {result.matched_patterns}. Over-redaction "
+        f"replaces a benign message with '[REDACTED].' on the wire."
+    )
+
+
+@pytest.mark.parametrize("text", _BENIGN_FAMILY_UPDATES + _BENIGN_IMPERSONAL_HEALTH)
+def test_benign_text_survives_redaction_unchanged(guard: OutboundGuard, text: str) -> None:
+    """Belt and braces: even if some rule fires, the words must not be removed."""
+    assert guard.sanitize(text, "twitter") == text
+
+
+def test_condition_rule_outranks_the_family_rule(guard: OutboundGuard) -> None:
+    """The mechanism behind the fix, pinned as a property.
+
+    The condition rule anchors on a personal subject ("my mother") so that it cannot fire on
+    impersonal prose. That anchor is exactly what the family rule destroys when it replaces
+    "My mother was diagnosed" with "[REDACTED]". `_regex_redact` runs patterns
+    highest-score-first, so the condition rule must outrank the family rule or it will read
+    the residue, match nothing, and let the diagnosis ship -- which is the original defect.
+    """
+    descs = [row[3] for row in _COMPILED_PII]
+    scores = {row[3]: row[2] for row in _COMPILED_PII}
+    assert "Named medical condition disclosure" in descs
+    assert (
+        scores["Named medical condition disclosure"]
+        > scores["Family member's health/death information"]
+    ), (
+        "the condition rule no longer runs before the family rule; it will anchor on a "
+        "subject the family rule has already redacted away"
+    )
