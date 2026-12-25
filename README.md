@@ -402,6 +402,18 @@ Reproduce with `python benchmarks/run_normalization_ablation.py`
 ([saved result](benchmarks/results/normalization_ablation.json)); full harness in
 [`benchmarks/`](benchmarks/).
 
+> **Provenance of the figures in this paragraph.** Every number above is hand-written, and each one
+> was checked against its artifact: the ablation figures against
+> `benchmarks/results/normalization_ablation.json` (`space_out` 0.9615 → 0.0, `leetspeak` 0.8846 →
+> 0.0, baseline 52 rows in both arms) and ROC-AUC / false-block against
+> `benchmarks/results/deepset_prompt-injections_unknown_fastpath.json` (`roc_auc` 0.596, and
+> `fpr` 0.005 at the MEDIUM≥0.45 operating point). They are accurate as of this commit — but they
+> are **not** carried by the provenance spine. Both artifacts' rows in `RESULTS.jsonl` are
+> `provenance: "unattributed"` with empty `metrics`, so `utils/leaderboard.py` reports no figure for
+> either, and nothing fails CI if the prose and the artifact drift apart. Treat these as
+> hand-maintained until the rows carry `steps` and a `git_sha`; the generated table below is the
+> only self-checking claim on this page.
+
 #### Recorded runs
 
 Generated from `RESULTS.jsonl` by `python utils/leaderboard.py --write`; CI fails if this table
