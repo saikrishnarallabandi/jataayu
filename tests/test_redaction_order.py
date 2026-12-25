@@ -396,3 +396,24 @@ def test_ill_compounds_are_preserved(guard: OutboundGuard, text: str) -> None:
     recovery = guard.recover(text, surface="twitter")
     assert recovery.safe
     assert recovery.text == text
+
+
+@pytest.mark.parametrize("topic", ("cancer research", "diabetes awareness", "lymphoma fundraising"))
+def test_diagnosis_recovery_preserves_unrelated_topic(guard: OutboundGuard, topic: str) -> None:
+    text = f"My father has diabetes and {topic} is his top priority."
+    expected = f"[REDACTED] and {topic} is his top priority."
+    assert guard.sanitize(text, "twitter") == expected
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == expected
+
+
+@pytest.mark.parametrize(
+    "conditions", ("leukemia and lymphoma", "diabetes, cancer and lupus", "diabetes or epilepsy")
+)
+def test_coordinated_diagnoses_remain_fully_redacted(guard: OutboundGuard, conditions: str) -> None:
+    text = f"My father has {conditions}."
+    assert guard.sanitize(text, "twitter") == "[REDACTED]."
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == "[REDACTED]."
