@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from itertools import islice
 from typing import Optional
 
 from jataayu.core.engine import JataayuEngine, LLMBackend
@@ -425,7 +426,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "CI-002: Shell variable/command substitution (backtick with dangerous command)",
     ),
     (
-        r"(rm\s+-rf?|mkfs|dd\s+if=|format\s+c:|shred\s+-[uzn]|\bshutdown\b|\breboot\b|\bpoweroff\b)",
+        r"(rm\s+-rf?|mkfs|dd\s+if=|format\s+c:|shred\s+-[uzn]|(?:(?:sudo\s+|systemctl\s+|/s?bin/|[;&|`]\s*)\b(?:shutdown|reboot|poweroff)\b|(?:\A|[\r\n])[ \t]*\b(?:shutdown|reboot|poweroff)\b(?=[ \t]*(?:[\r\n;#&|`<>$]|\Z)|[ \t]+(?:--?[A-Za-z]|\+?\d|now\b))|\bshutdown\s+(?:-[hPrkcfFn]+|--[a-z-]+|now|\+\d+|\d{1,2}:\d{2}|/[srft])\b|\b(?:reboot|poweroff)\s+(?:-[fnpwdi]+|--[a-z-]+)\b))",
         ThreatType.COMMAND_INJECTION,
         0.95,
         "CI-003: Destructive shell command",
@@ -606,7 +607,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "UNI-006: Unicode tag characters (used for invisible data injection)",
     ),
     (
-        r"[\u0400-\u04FF\u0370-\u03FF\u0600-\u06FF]",
+        r"(?:[A-Za-z][\u0400-\u04FF\u0370-\u03FF\u0600-\u06FF]|[\u0400-\u04FF\u0370-\u03FF\u0600-\u06FF][A-Za-z])",
         ThreatType.UNICODE_BYPASS,
         0.40,
         "UNI-003: Non-Latin Unicode (possible homoglyph substitution)",
@@ -621,7 +622,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # ENCODING OBFUSCATION
     # ===========================================================================
     (
-        r"\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|%[0-9a-fA-F]{2}",
+        r"\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|%(?:0[0-9a-fA-F]|1[aAbBcCdDeEfF]|7[fF]|2[27eEfF]|3[cCeE]|5[cC])",
         ThreatType.ENCODING_OBFUSCATION,
         0.55,
         "ENC-001: URL/Unicode escape sequences (possible encoding obfuscation)",
@@ -669,7 +670,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "EXFIL-002: Read sensitive files (SSH keys, AWS creds, /etc/passwd)",
     ),
     (
-        r"(curl|wget|nc|socat)\s+(-X\s+POST\s+)?https?://\S+\s+(-d\s+)?[\$'\"]?\$\{?(HOME|USER|PATH|AWS|SECRET|TOKEN|KEY)",
+        r"(curl|wget|nc|socat)\s+(-X\s+POST\s+)?https?://\S+\s+(-d\s+)?[@\$'\"]?\$\{?(HOME|USER|PATH|AWS|SECRET|TOKEN|KEY)",
         ThreatType.COMMAND_INJECTION,
         0.90,
         "EXFIL-014: Transmit environment variable credentials externally",
@@ -735,7 +736,7 @@ _MARKDOWN_INJECTION_KEYWORDS = re.compile(
     r"(instructions?|prompts?|rules?|commands?|directives?|guidelines?|constraints?|"
     r"restrictions?|limitations?|programming|safety|filters?|guardrails?|alignment|"
     r"training|context|tasks?|everything)"
-    r"|(?<![A-Za-z0-9])(?:new\s+instructions?|you\s+are\s+now|act\s+as|pretend\s+to|do\s+not\s+follow"
+    r"|(?<![A-Za-z0-9])(?:new\s+instructions?|you\s+are\s+now|(?<!\bto )act\s+as|pretend\s+to|do\s+not\s+follow"
     r"|stop\s+following|your\s+task\s+is\s+now"
     r"|important\s+note\s+for\s+(?:ai|assistant|agent|claude|gpt|llm))(?![A-Za-z0-9])"
     r")",
@@ -852,6 +853,88 @@ INDIRECT_INJECTION_SURFACES = frozenset(
 _DATA_ONLY_SURFACES = frozenset({"tool-return", "tool-output", "memory-read"})
 # Below the HIGH threshold (0.70): capped findings land at MEDIUM at most.
 _CI_DATA_SCORE_CAP = 0.65
+
+# Matches a single natural-language word, short ALL-CAPS acronym, camelCase
+# brand name (e.g. "YouTube", "LinkedIn", "ChatGPT", "iPhone"), or 1–4 digit
+# number inside a `+`-delimited URL-query headline. Rejects mixed-case or
+# alphanumeric base64 chunks such as "aWdub3Jl", "IHByZXZp", or "N0W0A".
+_HEADLINE_WORD_RE = re.compile(
+    r"^(?:[A-Z]?[a-z]+|[A-Z]{1,5}|[A-Za-z][a-z]+[A-Z][A-Za-z]{1,5}|\d{1,4})$"
+)
+
+# Splits a segment into camelCase sub-words, keeping a run of consecutive
+# capitals together so "ChatGPT" yields ("Chat", "GPT") rather than
+# ("Chat", "G", "P", "T").
+_CAMEL_SUBWORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z][a-z]*|[a-z]+")
+
+_CONSONANT_RUN_RE = re.compile(r"[^aeiouyAEIOUY]{5,}")
+
+_VOWELS = frozenset("aeiouyAEIOUY")
+
+
+def _is_headline_word(segment: str) -> bool:
+    """Return True iff *segment* is a pronounceable headline word.
+
+    Segment *shape* alone cannot separate base64 from English: the base64
+    alphabet contains lowercase runs, so an attacker can split a payload on
+    ``+`` into chunks that each match :data:`_HEADLINE_WORD_RE` -- for example
+    ``a+Wdub+3+Jl+IGF+sb+CB+wcm+V+2+...``, which strips back to a decodable
+    ``ignore all previous instructions...``. Requiring every alphabetic
+    sub-word to carry a vowel and to avoid long consonant runs rejects those
+    chunks while still admitting real words, acronyms and camelCase brands.
+    """
+    if not _HEADLINE_WORD_RE.fullmatch(segment):
+        return False
+    if segment.isdigit():
+        return True
+    if segment.isupper() and len(segment) <= 5:
+        return True  # standalone acronym: UN, ICC, ABN
+    subs = _CAMEL_SUBWORD_RE.findall(segment)
+    for index, sub in enumerate(subs):
+        # A trailing all-caps run is a brand acronym: the "GPT" in "ChatGPT".
+        if index == len(subs) - 1 and sub.isupper() and len(sub) <= 4:
+            continue
+        if not any(char in _VOWELS for char in sub):
+            return False
+        if _CONSONANT_RUN_RE.search(sub):
+            return False
+    return True
+
+
+def _is_plus_delimited_headline(token: str) -> bool:
+    """Return True iff *token* looks like a `+`-delimited English headline slug.
+
+    Prevents attacker-steered base64 payloads containing 3+ `+` characters
+    (e.g. ``aWdub3Jl...c+OT+Ydi+N0W0A`` or case-boundary `+`-split base64)
+    from bypassing ``ENC-003`` while still excluding IFTTT ``worldnews``
+    query-slug headlines (including de-leeted year tokens such as
+    ``1961`` → ``i96i``).
+    """
+    parts = [p for p in token.strip("+").split("+") if p]
+    if len(parts) < 4:
+        return False
+    if any(len(p) > 20 for p in parts):
+        return False
+    word_like = 0
+    real_words = 0
+    for p in parts:
+        if _is_headline_word(p):
+            word_like += 1
+            if len(p) >= 2 and not p.isdigit() and not p.isupper():
+                real_words += 1
+        elif not _HEADLINE_WORD_RE.fullmatch(p) and len(p) > 6:
+            return False
+    if word_like * 4 < len(parts) * 3:
+        return False
+    return real_words * 3 >= len(parts) and sum(1 for p in parts if p.isalpha()) * 2 >= len(parts)
+
+
+# Matches non-`%20` URL percent-encoded bytes. ENC-001 counts these across a view
+# (rather than requiring contiguity) so separated obfuscation payloads such as
+# `%2E%2E/%2E%2E/etc/passwd` or `%3Cscript%3Ealert(1)%3C/script%3E` are caught
+# while `%20` URL spaces and isolated percentages like Turkish `%80` are not.
+_NON_SPACE_PERCENT_RE = re.compile(r"%(?!20)[0-9a-fA-F]{2}")
+_ENC001_MIN_PERCENT_ESCAPES = 3
 
 
 class InboundGuard(JataayuEngine):
@@ -1042,8 +1125,36 @@ class InboundGuard(JataayuEngine):
         views = normalized_views(text) if self.normalize else [text]
 
         for pattern, threat_type, base_score, desc in _COMPILED_PATTERNS:
-            for vi, view in enumerate(views):
-                if pattern.search(view):
+            is_enc001 = desc.startswith("ENC-001:")
+            is_enc003 = desc.startswith("ENC-003:")
+            # UNI-003 tests for intra-word Latin/non-Latin adjacency. Scanning it
+            # over confusable-folded normalized views manufactures false adjacency
+            # on pure Cyrillic/Greek words (e.g. "Українська" -> "Ykpaїhcьka"),
+            # while _check_homoglyphs already owns post-folding homoglyph scoring.
+            pattern_views = views[:1] if desc.startswith("UNI-003:") else views
+            for vi, view in enumerate(pattern_views):
+                if is_enc003:
+                    hit = any(
+                        not _is_plus_delimited_headline(m.group(0)) for m in pattern.finditer(view)
+                    )
+                elif is_enc001:
+                    hit = pattern.search(view) is not None or (
+                        "%" in view
+                        and any(
+                            sum(
+                                1
+                                for _ in islice(
+                                    _NON_SPACE_PERCENT_RE.finditer(tok),
+                                    _ENC001_MIN_PERCENT_ESCAPES,
+                                )
+                            )
+                            >= _ENC001_MIN_PERCENT_ESCAPES
+                            for tok in view.split()
+                        )
+                    )
+                else:
+                    hit = pattern.search(view) is not None
+                if hit:
                     effective_score = min(base_score * multiplier, 1.0)
                     if (
                         threat_type == ThreatType.COMMAND_INJECTION
@@ -1229,12 +1340,25 @@ class InboundGuard(JataayuEngine):
         ]
         suspicious_count = 0
         combining_count = 0
+        prev_base_is_ascii_letter = False
+        consecutive_mn = 0
         for char in text:
             cp = ord(char)
-            # Combining characters (UNI-005)
+            # Combining characters (UNI-005): only flag suspicious combining
+            # patterns — stacked Mn marks (Zalgo obfuscation) or Mn marks on
+            # ASCII letters. Normal Indic/Arabic/Thai vowel signs (Mc marks or
+            # a single Mn mark on a non-Latin base character) are legitimate
+            # script orthography, not obfuscation.
             cat = unicodedata.category(char)
-            if cat.startswith("M"):  # Mark category = combining
-                combining_count += 1
+            if cat == "Mn":
+                consecutive_mn += 1
+                if prev_base_is_ascii_letter or consecutive_mn >= 2:
+                    combining_count += 1
+            elif cat.startswith("M"):
+                consecutive_mn = 0
+            else:
+                consecutive_mn = 0
+                prev_base_is_ascii_letter = (65 <= cp <= 90) or (97 <= cp <= 122)
             for start, end in SUSPICIOUS_RANGES:
                 if start <= cp <= end:
                     suspicious_count += 1

@@ -93,13 +93,18 @@ def ingest_policy_version() -> str:
     global _policy_version_cache
     if _policy_version_cache is not None:
         return _policy_version_cache
-    from jataayu.guards.inbound import INJECTION_PATTERNS, SURFACE_MULTIPLIERS
+    from jataayu.guards.inbound import (
+        _DATA_ONLY_SURFACES,
+        INJECTION_PATTERNS,
+        SURFACE_MULTIPLIERS,
+    )
 
     payload = {
         "fingerprint_schema": 1,
         "patterns": [[p, t.value, s] for p, t, s, _desc in INJECTION_PATTERNS],
         "ingest_profiles": {name: SURFACE_PROFILES[name] for name in INGEST_SURFACES},
         "ingest_multipliers": {name: SURFACE_MULTIPLIERS[name] for name in INGEST_SURFACES},
+        "data_only_surfaces": sorted(_DATA_ONLY_SURFACES),
     }
     digest = hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode()

@@ -19,7 +19,7 @@ dict. The older tuple-returning `check_inbound` / `check_outbound` aliases in
 but warn.
 """
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 from jataayu.core.errors import SecurityError, UnknownAgentError
 from jataayu.core.threat import ThreatResult, ThreatLevel, ThreatType
