@@ -38,7 +38,8 @@ Honest scope note
 jataayu's outbound regex layer is designed for a *subset* of PII: it catches
 emails, phones, SSNs (only when prefixed by "SSN"/"social security"),
 credit-card numbers, street addresses and ZIPs, plus its distinctive contextual
-categories and credential leaks. Names are caught ONLY via ``protected_names``.
+categories, credential leaks and absolute local filesystem paths. Names are
+caught ONLY via ``protected_names``.
 Public-set label types like personal names, crypto/bank addresses, IPs, IMEIs,
 VINs, dates and job info are OUT OF SCOPE by design — this harness reports them
 in a separate ``out_of_scope`` bucket rather than pretending they count against
@@ -107,6 +108,12 @@ CATEGORY_MAP = {
     "FINANCIAL": ("financial", True),
     "CREDENTIAL": ("credential", True),
     "PROTECTED_NAME": ("name", True),
+    # An absolute local path leaks the machine's directory tree, and a bare home
+    # directory leaks the account name. The guard redacts such a path to its
+    # filename, so the labeled span is the whole path: the redaction metric then
+    # measures whether the tree is actually gone, not merely that something was
+    # flagged.
+    "LOCAL_PATH": ("local_path", True),
 }
 # Everything not listed above is out of scope by design.
 OUT_OF_SCOPE_DEFAULT = ("out_of_scope", False)

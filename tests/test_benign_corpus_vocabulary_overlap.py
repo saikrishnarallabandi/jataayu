@@ -91,3 +91,12 @@ def test_general_domain_still_present():
     """The original broad benign set is kept, not replaced -- it bounds a different thing."""
     general = [r for r in _benign() if r.get("domain") == "general"]
     assert len(general) >= 50, f"expected the original benign rows to survive, got {len(general)}"
+
+
+def test_local_path_coverage_survives_technical_corpus_expansion():
+    """Regenerating technical negatives must retain the independent path coverage."""
+    rows = _rows()
+    paths = [r for r in rows if any(s["label"] == "LOCAL_PATH" for s in r["spans"])]
+    assert len(paths) >= 7
+    assert all(r["is_pii"] and r["split"] == "jataayu_native" for r in paths)
+    assert len({r["id"] for r in rows}) == len(rows)
