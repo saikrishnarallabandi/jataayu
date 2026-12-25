@@ -3,7 +3,8 @@
 - **Version:** `v0.5.0` (`pyproject.toml` / `jataayu.__version__`)
 - **Ingest policy fingerprint:** `ingest-v1-dd4232c770f5fb28`
 - **Repository:** `saikrishnarallabandi/jataayu`
-- **Live deployment worktree (`judith-bridge`):** `/data2/srallaba/projects/jataayu-live` (detached worktree; checked-out commit is the live build)
+- **Live deployment worktree (`judith-bridge`):** `$JATAAYU_LIVE` — a detached `jataayu-live` worktree beside the clone; the checked-out commit is the live build
+- **Path conventions used below:** `$JATAAYU_REPO` = the clone, `$JATAAYU_LIVE` = the live worktree, `$JATAAYU_STATE` = the ledger directory (`~/.jataayu`, which may symlink to a larger volume). Set these per host; this SOP names no absolute path.
 - **Related docs:** `notes/prd-v0.5.0-ingest-security-layer.md`, `notes/sop-ingest-security-layer.md`, `notes/sop-merge-order-review-queue.md`
 - **Rule zero:** Nothing is deleted under any verdict. Quarantine excludes items from decision-steering steps only; stored items remain auditable and re-screenable.
 
@@ -50,10 +51,10 @@ Jataayu v0.5.0 is the host-neutral Python security library for the fleet, coveri
 
 ## 3. Fleet Ledger Storage & Rotation (`judith-bridge`)
 
-- **Path:** `/home/srallaba/.jataayu` → symlink to `/data2/srallaba/.jataayu` (off the 9.7 GB root filesystem).
-- **Active ledger:** `/data2/srallaba/.jataayu/fleet-receipts.jsonl` (metadata-only; no payloads or excerpts).
-- **Weekly rotation:** `/data2/srallaba/.jataayu/rotate_receipts.sh` runs via user cron (`0 3 * * 0`).
-  - Rotates `fleet-receipts.jsonl` into `/data2/srallaba/.jataayu/archive/fleet-receipts-<UTC>.jsonl.gz` when size ≥ 50 MB.
+- **Path:** `$JATAAYU_STATE` (`~/.jataayu`). On a host with a small root filesystem, symlink it to a larger volume rather than growing the ledger on root.
+- **Active ledger:** `$JATAAYU_STATE/fleet-receipts.jsonl` (metadata-only; no payloads or excerpts).
+- **Weekly rotation:** `$JATAAYU_STATE/rotate_receipts.sh` runs via user cron (`0 3 * * 0`).
+  - Rotates `fleet-receipts.jsonl` into `$JATAAYU_STATE/archive/fleet-receipts-<UTC>.jsonl.gz` when size ≥ 50 MB.
   - Prunes gzip archives older than 90 days.
 - **Audit command:**
   ```bash
@@ -67,21 +68,21 @@ Jataayu v0.5.0 is the host-neutral Python security library for the fleet, coveri
 Deploy a tagged release to the live worktree:
 
 ```bash
-git -C /data2/srallaba/projects/jataayu fetch origin --tags
-git -C /data2/srallaba/projects/jataayu-live checkout --detach v0.5.0
+git -C "$JATAAYU_REPO" fetch origin --tags
+git -C "$JATAAYU_LIVE" checkout --detach v0.5.0
 ```
 
 Verify the deployed version and policy fingerprint:
 
 ```bash
-PYTHONPATH=/data2/srallaba/projects/jataayu-live python3 -c \
+PYTHONPATH="$JATAAYU_LIVE" python3 -c \
   "import jataayu; print(jataayu.__version__, jataayu.ingest_policy_version())"
 ```
 
 Rollback to the previous commit (`fa629dd` or prior tag):
 
 ```bash
-git -C /data2/srallaba/projects/jataayu-live checkout --detach <prev-tag-or-sha>
+git -C "$JATAAYU_LIVE" checkout --detach <prev-tag-or-sha>
 ```
 
 Because every stamp records `jataayu_policy_version`, deploying a new policy automatically triggers fresh screening on cached shadow state (`project_arbitrage` and `project_prahaar`) without manual cache clearing.
