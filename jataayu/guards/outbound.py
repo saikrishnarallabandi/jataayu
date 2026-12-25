@@ -1335,11 +1335,13 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # "[REDACTED]-advised joke.", which is both nonsense and a benign update destroyed.
         # Modified illness predicates must start at the family subject, not anywhere in the
         # following window: "sister cares for chronically ill patients" describes
-        # the patients. Keep the bounded window for the other existing triggers.
+        # the patients. Accept -ly modifiers here only, after the subject-bound
+        # predicate; an adverb vocabulary must not decide whether illness is private.
+        # Keep the bounded window for the other existing triggers.
         r"(?:(?:(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
-        r"|getting|became|becomes|has\s+been|had\s+been)\s+)"
-        r"(?:(?:feeling|seriously|critically|gravely|terminally|very|quite"
-        r"|chronically|intermittently|severely|still|so)\s+){0,2}ill\b(?![-‐‑])"
+        r"|getting|became|becomes|(?:has|had)\s+(?:been|become))\s+)"
+        r"(?:(?:feeling|[a-z]+ly|very|quite"
+        r"|still|so)\s+){0,2}ill\b(?![-‐‑])"
         r"|.{0,50}\b(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
         r"|getting|became|becomes)\s+ill\b(?![-‐‑])"
         r"|.{0,50}\bill\b(?=\s+(?:with|for|since|again)\b)"

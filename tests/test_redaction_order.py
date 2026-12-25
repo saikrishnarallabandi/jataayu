@@ -460,3 +460,35 @@ def test_family_illness_predicate_remains_private(
     recovery = guard.recover(text, surface="twitter")
     assert recovery.safe
     assert recovery.text == expected
+
+
+@pytest.mark.parametrize("predicate", ("is", "has become", "had become"))
+@pytest.mark.parametrize("modifier", ("acutely", "seriously", "unexpectedly"))
+def test_family_illness_adverbs_and_auxiliaries(
+    guard: OutboundGuard, predicate: str, modifier: str
+) -> None:
+    text = f"My sister {predicate} {modifier} ill."
+    assert not guard.check(text, "twitter").is_safe
+    assert guard.sanitize(text, "twitter") == "[REDACTED]."
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == "[REDACTED]."
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        "My sister cares for acutely ill patients.",
+        "My sister helps patients who are seriously ill.",
+        "My sister has become seriously ill-advised.",
+        "My sister is unexpectedly ill-equipped.",
+    ),
+)
+def test_illness_adverbs_preserve_other_subjects_and_compounds(
+    guard: OutboundGuard, text: str
+) -> None:
+    assert guard.check(text, "twitter").is_safe
+    assert guard.sanitize(text, "twitter") == text
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == text
