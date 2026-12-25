@@ -69,6 +69,12 @@ class TestEnc001UrlAndPercentEscapes:
         [
             "open %2E%2E/%2E%2E/etc/passwd",
             "render %3Cscript%3Ealert(1)%3C/script%3E",
+            "name=x%0D%0ASet-Cookie:+admin=1",
+            "file.txt%00.png",
+            "q=%3Cimg onerror=alert(1)%3E",
+            "cat %2E%2E/secret.env",
+            "open %2E%2E / %2E%2E / etc / passwd",
+            "render %3Cscript%3E alert(1) %3C/script%3E",
         ],
     )
     def test_separated_percent_encoding_still_detected(

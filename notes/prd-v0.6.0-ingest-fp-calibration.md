@@ -60,12 +60,13 @@ orthography, and technical articles on data-only ingest surfaces.
 - **Observed FP:** Single Turkish percentages (`%80`) and plain `%20` URL spaces
   (`Japan%20to%20boost%20support`) triggered `ENC-001` at `0.55` (MEDIUM/quarantined
   on `arbitrage-feed`).
-- **Change:** Keep `\uXXXX` and `\xXX` unchanged; for `%XX` URL escapes, exclude
-  `%20` and require at least 3 non-`%20` `%XX` escapes within a single
-  whitespace-delimited token (counted via `%(?!20)[0-9a-fA-F]{2}`, so separated
-  escapes like `%2E%2E/%2E%2E/etc/passwd` and `%3Cscript%3Ealert(1)%3C/script%3E`
-  are still detected while `%20` URL spaces and unrelated percentages across a
-  headline like `%10 ... %25 ... %80` are not pooled).
+- **Change:** Keep `\uXXXX` and `\xXX` unchanged; always match control and
+  structural percent-escapes (`%00`, `%0A`–`%0F`, `%7F`, `%3C`, `%3E`,
+  `%2E%2E`) regardless of count (catching CRLF header injection, null-byte
+  smuggling, `<`/`>` XSS, and `..` traversal); for all other `%XX` escapes,
+  exclude `%20` and require at least 3 non-`%20` `%XX` escapes within a single
+  whitespace-delimited token so `%20` URL spaces and unrelated numeric
+  percentages across a headline (`%10 ... %25 ... %80`) are not flagged.
 
 ### 3.3 `CI-003` — Require shell/CLI context for `shutdown`, `reboot`, `poweroff`
 - **Observed FP:** Ordinary English news prose (*"unplanned shutdown of Negishi
