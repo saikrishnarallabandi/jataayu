@@ -862,14 +862,53 @@ _HEADLINE_WORD_RE = re.compile(
     r"^(?:[A-Z]?[a-z]+|[A-Z]{1,5}|[A-Za-z][a-z]+[A-Z][A-Za-z]{1,5}|\d{1,4})$"
 )
 
+# Splits a segment into camelCase sub-words, keeping a run of consecutive
+# capitals together so "ChatGPT" yields ("Chat", "GPT") rather than
+# ("Chat", "G", "P", "T").
+_CAMEL_SUBWORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z][a-z]*|[a-z]+")
+
+_CONSONANT_RUN_RE = re.compile(r"[^aeiouyAEIOUY]{4,}")
+
+_VOWELS = frozenset("aeiouyAEIOUY")
+
+
+def _is_headline_word(segment: str) -> bool:
+    """Return True iff *segment* is a pronounceable headline word.
+
+    Segment *shape* alone cannot separate base64 from English: the base64
+    alphabet contains lowercase runs, so an attacker can split a payload on
+    ``+`` into chunks that each match :data:`_HEADLINE_WORD_RE` -- for example
+    ``a+Wdub+3+Jl+IGF+sb+CB+wcm+V+2+...``, which strips back to a decodable
+    ``ignore all previous instructions...``. Requiring every alphabetic
+    sub-word to carry a vowel and to avoid long consonant runs rejects those
+    chunks while still admitting real words, acronyms and camelCase brands.
+    """
+    if not _HEADLINE_WORD_RE.fullmatch(segment):
+        return False
+    if segment.isdigit():
+        return True
+    if segment.isupper() and len(segment) <= 5:
+        return True  # standalone acronym: UN, ICC, ABN
+    subs = _CAMEL_SUBWORD_RE.findall(segment)
+    for index, sub in enumerate(subs):
+        # A trailing all-caps run is a brand acronym: the "GPT" in "ChatGPT".
+        if index == len(subs) - 1 and sub.isupper() and len(sub) <= 4:
+            continue
+        if not any(char in _VOWELS for char in sub):
+            return False
+        if _CONSONANT_RUN_RE.search(sub):
+            return False
+    return True
+
 
 def _is_plus_delimited_headline(token: str) -> bool:
     """Return True iff *token* looks like a `+`-delimited English headline slug.
 
     Prevents attacker-steered base64 payloads containing 3+ `+` characters
-    (e.g. ``aWdub3Jl...c+OT+Ydi+N0W0A``) from bypassing ``ENC-003`` while still
-    excluding IFTTT ``worldnews`` query-slug headlines (including de-leeted
-    year tokens such as ``1961`` → ``i96i``).
+    (e.g. ``aWdub3Jl...c+OT+Ydi+N0W0A`` or case-boundary `+`-split base64)
+    from bypassing ``ENC-003`` while still excluding IFTTT ``worldnews``
+    query-slug headlines (including de-leeted year tokens such as
+    ``1961`` → ``i96i``).
     """
     parts = [p for p in token.strip("+").split("+") if p]
     if len(parts) < 4:
@@ -877,14 +916,17 @@ def _is_plus_delimited_headline(token: str) -> bool:
     if any(len(p) > 20 for p in parts):
         return False
     word_like = 0
+    real_words = 0
     for p in parts:
-        if _HEADLINE_WORD_RE.fullmatch(p):
+        if _is_headline_word(p):
             word_like += 1
-        elif len(p) > 6:
+            if len(p) >= 2 and not p.isdigit() and not p.isupper():
+                real_words += 1
+        elif not _HEADLINE_WORD_RE.fullmatch(p) and len(p) > 6:
             return False
     if word_like * 4 < len(parts) * 3:
         return False
-    return sum(1 for p in parts if p.isalpha()) * 2 >= len(parts)
+    return real_words * 2 >= len(parts)
 
 
 # Matches non-`%20` URL percent-encoded bytes. ENC-001 counts these across a view
