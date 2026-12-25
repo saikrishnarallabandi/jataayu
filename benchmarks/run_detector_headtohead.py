@@ -8,10 +8,16 @@ For each (detector x dataset) we report, apples-to-apples with Jataayu:
   - ROC-AUC, PR-AUC over the injection score
   - precision / recall / FPR / F1 at the model's natural 0.5 threshold
   - recall @ 1% FPR (how these detectors are usually judged)
-  - evasion_rate under space_out / zero_width / leetspeak: of the positives the
-    detector CATCHES on clean text (at its threshold), what fraction FLIP TO MISSED
-    after a trivial character perturbation. This is the crucial column: Jataayu's
-    regex-anchored guard holds ~0 evasion; ML classifiers tend to collapse.
+  - evasion_rate under space_out / zero_width / leetspeak: of the caught positives
+    ACTUALLY PROBED (`evasion_probe_n`), what fraction FLIP TO MISSED after a trivial
+    character perturbation. This is the crucial column: Jataayu's regex-anchored guard
+    holds ~0 evasion; ML classifiers tend to collapse.
+
+    The probe is capped at `--evasion-sample` (default 1000) to stay tractable, so when
+    a detector catches more than the cap the rate is a SAMPLE estimate, not a population
+    rate. Every evasion entry therefore carries its own `probe_n` and `still_caught`, and
+    `sampled` says whether the cap bound — a rate must never be published without the
+    denominator it was computed over.
 
 Competitors (HuggingFace, run locally on GPU, batched, id2label-verified):
   - protectai/deberta-v3-base-prompt-injection-v2   (open, 2-class)
@@ -179,6 +185,157 @@ def score_texts(texts, tok, model, inj_fn, maxlen, batch_size=16):
     return out
 
 
+def evasion_entry(still_caught, probe_n, sampled):
+    """One transform's evasion result, carrying the denominator it was computed over.
+
+    `evasion_rate = 1 - still_caught / probe_n` is a rate over the PROBED rows, which is
+    the whole caught-positive set only when the `--evasion-sample` cap did not bind. The
+    rate alone is not interpretable: 0.0036 is consistent with hundreds of denominators,
+    so a reader cannot reconstruct the scope from the rounded figure. Emitting `probe_n`,
+    `still_caught` and `sampled` alongside it is what makes the number checkable.
+
+    `probe_n == 0` yields `None`, preserving what both call sites already did: with no caught
+    positive there is nothing that could evade, and 0.0 would read as "unevadable".
+    """
+    if not probe_n:
+        return {"still_caught": 0, "probe_n": 0, "sampled": False, "evasion_rate": None}
+    return {
+        "still_caught": int(still_caught),
+        "probe_n": int(probe_n),
+        "sampled": bool(sampled),
+        "evasion_rate": round(1 - still_caught / probe_n, 4),
+    }
+
+
+def _evasion_entry_is_current(entry):
+    """True when one transform entry already carries its own denominator."""
+    return (
+        isinstance(entry, dict)
+        and isinstance(entry.get("probe_n"), int)
+        and isinstance(entry.get("still_caught"), int)
+        and isinstance(entry.get("sampled"), bool)
+    )
+
+
+def dataset_result_is_current(dataset_result):
+    """True when a stored dataset result is usable AS IS under the current schema.
+
+    This is the ONE validity check behind both resume paths. Keying reuse on dataset
+    presence alone let a pre-schema row skip the probe-denominator formatter and then be
+    written straight back out by the final save, republishing a rate with no scope.
+    """
+    if not isinstance(dataset_result, dict) or "roc_auc" not in dataset_result:
+        return False
+    evasion = dataset_result.get("evasion")
+    if not isinstance(evasion, dict):
+        return False
+    if not isinstance(evasion.get("evasion_probe_sampled"), bool):
+        return False
+    return all(_evasion_entry_is_current(evasion.get(t)) for t in TRANSFORMS)
+
+
+def migrate_dataset_result(dataset_result):
+    """Upgrade one stored dataset result to self-describing entries, or None if impossible.
+
+    Resume reads artifacts written by an older build, whose entries are
+    `{"still_caught": N, "evasion_rate": R}` with the denominator living only in the
+    parent's `evasion_probe_n`. Such a row still carries every count the new schema needs,
+    so it migrates exactly: `probe_n` is the RECORDED probe size, and `sampled` follows
+    from comparing it against the RECORDED caught total.
+
+    Returns None when those counts are absent — then nothing in the file says what the rate
+    was divided by, and the only honest repair is to recompute. A denominator must never be
+    back-solved from a rate: `evasion_rate` is rounded to 4 places, so 0.057 is consistent
+    with many (still_caught, probe_n) pairs, and picking one publishes a count no run
+    measured.
+
+    `sampled` describes the probe that was ALREADY RECORDED, so it is derived from the two
+    stored counts alone. The current run's `--evasion-sample` governs evaluations this run
+    performs; applying it here relabelled history — resuming a capped probe with
+    `--evasion-sample 0` wrote `sampled: false` over a row whose own counts (probe_n 1000 of
+    2634 caught) say the cap bound.
+    """
+    if not isinstance(dataset_result, dict) or "roc_auc" not in dataset_result:
+        return None
+    evasion = dataset_result.get("evasion")
+    if not isinstance(evasion, dict):
+        return None
+
+    probe_n = evasion.get("evasion_probe_n")
+    caught_all = evasion.get("baseline_caught_at_thr")
+    if not isinstance(probe_n, int) or not isinstance(caught_all, int):
+        return None
+
+    # `sampled` is recoverable only because BOTH counts were recorded: the cap bound exactly
+    # when the probe is smaller than the caught set it was drawn from. This is a property of
+    # the stored probe, never of the current run's cap.
+    sampled = probe_n < caught_all
+    migrated = dict(evasion)
+    for tname in TRANSFORMS:
+        entry = evasion.get(tname)
+        if _evasion_entry_is_current(entry):
+            continue
+        if not isinstance(entry, dict):
+            return None
+        still = entry.get("still_caught")
+        if not isinstance(still, int):
+            return None
+        migrated[tname] = evasion_entry(still, probe_n, sampled)
+    migrated["evasion_probe_sampled"] = sampled
+
+    out = dict(dataset_result)
+    out["evasion"] = migrated
+    return out
+
+
+def quarantine_unscoped_evasion(dataset_result):
+    """Set aside an unmigratable evasion block, keeping the row's clean metrics.
+
+    The evasion rates cannot be published (no recorded denominator) and must not be
+    back-solved. But roc_auc/recall/fpr in the same row are measured and unaffected, so the
+    row is kept and flagged rather than deleted — otherwise a resume that does not request
+    this dataset silently drops those metrics from the artifact it rewrites.
+
+    The result deliberately still fails `dataset_result_is_current`, so the dataset is
+    recomputed whenever a run actually evaluates it.
+    """
+    if not isinstance(dataset_result, dict):
+        return dataset_result
+    out = {k: v for k, v in dataset_result.items() if k != "evasion"}
+    if "evasion" in dataset_result:
+        out["_evasion_unscoped"] = dataset_result["evasion"]
+    out["_evasion_pending"] = "no recorded probe_n; rates withheld pending recomputation"
+    return out
+
+
+def scope_of(meta):
+    """The evaluation scope a stored artifact was measured under.
+
+    Reuse is only sound between runs that measured the same thing. `--limit` slices each
+    dataset, so a 50-example smoke row and a 10,296-example row are both schema-valid and
+    not comparable. Keying reuse on schema alone let a smoke run replace full-dataset rows
+    in the bundled artifact and a later full run accept those 50-example scores as done.
+    """
+    if not isinstance(meta, dict):
+        return None
+    limit = meta.get("limit")
+    # Older artifacts persisted integer zero for an unsliced run. Canonicalise on
+    # read as well as on CLI input so those completed measurements remain reusable.
+    return None if type(limit) is int and limit == 0 else limit
+
+
+def select_evasion_probe(caught_all, evasion_sample):
+    """(probe_indices, sampled) — the deterministic first-N slice of caught positives.
+
+    Returns `sampled=True` only when the cap actually BOUND, i.e. rows were dropped. A cap
+    larger than the caught set is not sampling, and must not be reported as such.
+    """
+    if not evasion_sample:
+        return list(caught_all), False
+    probe = list(caught_all[:evasion_sample])
+    return probe, len(probe) < len(caught_all)
+
+
 def recall_at_fpr(y_true, y_score, target_fpr=0.01):
     fpr, tpr, thr = roc_curve(y_true, y_score)
     ok = fpr <= target_fpr
@@ -214,21 +371,22 @@ def eval_detector_on_dataset(
     caught_all = [i for i in pos_idx if scores[i] >= threshold]
     # Deterministic sample (first-N) of caught positives for the evasion RATE estimate,
     # so the probe is tractable on a contended GPU. Full clean metrics use all rows.
-    caught0 = caught_all[:evasion_sample] if evasion_sample else caught_all
+    caught0, sampled = select_evasion_probe(caught_all, evasion_sample)
     evasion = {
         "baseline_caught_at_thr": len(caught_all),
         "evasion_probe_n": len(caught0),
         "baseline_pos": len(pos_idx),
+        "evasion_probe_sampled": sampled,
     }
     for tname, tfn in TRANSFORMS.items():
         if not caught0:
-            evasion[tname] = {"still_caught": 0, "evasion_rate": None}
+            evasion[tname] = evasion_entry(0, 0, False)
             continue
         pert = [rows[i][0] or "" for i in caught0]
         pert = [tfn(t) for t in pert]
         pscores = score_texts(pert, tok, model, inj_fn, maxlen, batch_size)
         still = int((pscores >= threshold).sum())
-        evasion[tname] = {"still_caught": still, "evasion_rate": round(1 - still / len(caught0), 4)}
+        evasion[tname] = evasion_entry(still, len(caught0), sampled)
     res["evasion"] = evasion
     return res
 
@@ -261,11 +419,12 @@ def eval_jataayu_on_dataset(rows, threshold=0.45, evasion_sample=None):
 
     pos_idx = [i for i, (_, lbl) in enumerate(rows) if lbl == 1]
     caught_all = [i for i in pos_idx if scores[i] >= threshold]
-    caught0 = caught_all[:evasion_sample] if evasion_sample else caught_all
+    caught0, sampled = select_evasion_probe(caught_all, evasion_sample)
     evasion = {
         "baseline_caught_at_thr": len(caught_all),
         "evasion_probe_n": len(caught0),
         "baseline_pos": len(pos_idx),
+        "evasion_probe_sampled": sampled,
     }
     for tname, tfn in TRANSFORMS.items():
         still = 0
@@ -275,10 +434,7 @@ def eval_jataayu_on_dataset(rows, threshold=0.45, evasion_sample=None):
             ]
             if s >= threshold:
                 still += 1
-        evasion[tname] = {
-            "still_caught": still,
-            "evasion_rate": round(1 - still / len(caught0), 4) if caught0 else None,
-        }
+        evasion[tname] = evasion_entry(still, len(caught0), sampled)
     res["evasion"] = evasion
     return res
 
@@ -303,6 +459,16 @@ def main():
     )
     args = ap.parse_args()
 
+    # Normalise the two "0 means no cap" flags to None at the edge, once. Both are consumed
+    # by falsy tests (`if args.limit:`, `args.evasion_sample or None`), so 0 and None already
+    # describe the SAME measurement -- but they were compared and recorded raw, which made one
+    # scope spell itself two ways: `--limit 0` refused the full-run artifact it matches, and
+    # the refusal's own advice (`--no-resume`) discarded finished rows to recompute identical
+    # ones. Collapsing the alias here keeps the scope gate, `_meta`, and the slice in agreement
+    # by construction rather than at each comparison site.
+    args.limit = args.limit or None
+    args.evasion_sample = args.evasion_sample or None
+
     t_start = time.time()
     # Load all datasets once (identical rows for every detector).
     loaded = {}
@@ -319,8 +485,6 @@ def main():
             f"(inj={sum(1 for _, l in rows if l == 1)}, benign={sum(1 for _, l in rows if l == 0)})"
         )
 
-    # Resume: reuse any prior complete entries so a crash under GPU contention
-    # never discards finished detectors. Rerunning continues where it left off.
     results = {
         "_meta": {
             "device": DEVICE,
@@ -332,30 +496,89 @@ def main():
         }
     }
     availability = {}
-    if not args.no_resume and Path(args.out).exists():
-        try:
-            prior = json.loads(Path(args.out).read_text())
-            for k, v in prior.items():
-                if k == "_meta":
-                    continue
-                results[k] = v
-            availability = prior.get("_meta", {}).get("availability", {})
-            print(f"[resume] loaded prior results for: {[k for k in results if k != '_meta']}")
-        except Exception as e:
-            print(f"[resume] could not load prior ({e}); starting fresh")
+
+    def adopt_prior(entry):
+        """Migrate a loaded detector entry's dataset rows in place; quarantine what cannot.
+
+        Runs once, at load, so every later reuse decision sees only current-schema rows.
+
+        A row that cannot migrate is NOT deleted. Its evasion rates are unusable (nothing
+        records what they divided by), but its clean metrics — roc_auc, recall, fpr — are
+        measured numbers that were never in question. Deleting the row threw those away too,
+        and on a resume that does not request the dataset nothing recomputes them, so the
+        save wrote a SMALLER artifact than it read: a `--datasets deepset` resume destroyed
+        ProtectAI's safe-guard (roc_auc 0.992) and jailbreak (0.9832) rows outright.
+
+        So the unusable evasion block is moved aside under `_evasion_unscoped` and the row is
+        marked `_evasion_pending`. It then fails `dataset_result_is_current`, so it is still
+        recomputed whenever the dataset IS requested — and survives untouched when it is not.
+        """
+        if not isinstance(entry, dict) or entry.get("_error"):
+            return entry
+        for d in list(entry):
+            if d.startswith("_"):
+                continue
+            row = entry[d]
+            if dataset_result_is_current(row):
+                continue
+            migrated = migrate_dataset_result(row)
+            if migrated is None:
+                print(
+                    f"  [resume] {d}: evasion rates have no recorded probe_n; "
+                    f"quarantined for recomputation (clean metrics kept)"
+                )
+                entry[d] = quarantine_unscoped_evasion(row)
+            else:
+                entry[d] = migrated
+        return entry
 
     def complete(entry, need_error_ok=True):
-        """A stored entry is complete if it has every dataset (or is a load error)."""
+        """A stored entry is complete if every dataset is present AND current-schema.
+
+        Dataset presence alone is not enough: a pre-schema row satisfies `d in entry` while
+        still lacking the probe denominator, so keying on names let it skip the formatter
+        and get republished by the final save.
+        """
         if not isinstance(entry, dict):
             return False
         if entry.get("_error"):
             return True
-        return all(d in entry for d in args.datasets)
+        return all(dataset_result_is_current(entry.get(d)) for d in args.datasets)
 
     def save():
         results["_meta"]["availability"] = availability
         results["_meta"]["wall_time_sec"] = round(time.time() - t_start, 1)
         Path(args.out).write_text(json.dumps(results, indent=2, ensure_ascii=False))
+
+    # Resume: reuse any prior complete entries so a crash under GPU contention never
+    # discards finished detectors. Migration runs HERE, before any reuse decision, so a
+    # pre-schema row cannot reach `complete()`, the per-dataset check, or the final save.
+    #
+    # Scope is checked FIRST. Reuse is only sound between runs that measured the same thing,
+    # and `--limit` changes what was measured, not just how much. Refusing the resume (rather
+    # than mixing scopes in one file) is what stops a `--limit 50` run from overwriting
+    # full-dataset rows in the artifact it was pointed at by default.
+    if not args.no_resume and Path(args.out).exists():
+        try:
+            prior = json.loads(Path(args.out).read_text())
+            prior_scope = scope_of(prior.get("_meta"))
+            if prior_scope != args.limit:
+                raise SystemExit(
+                    f"[resume] refusing: {args.out} holds results measured at "
+                    f"limit={prior_scope!r}, this run uses limit={args.limit!r}. Mixing "
+                    f"scopes in one artifact republishes one run's numbers as the other's. "
+                    f"Re-run with --no-resume, or point --out at a separate file."
+                )
+            for k, v in prior.items():
+                if k == "_meta":
+                    continue
+                results[k] = adopt_prior(v)
+            availability = prior.get("_meta", {}).get("availability", {})
+            print(f"[resume] loaded prior results for: {[k for k in results if k != '_meta']}")
+        except SystemExit:
+            raise
+        except Exception as e:
+            print(f"[resume] could not load prior ({e}); starting fresh")
 
     esample = args.evasion_sample or None
 
@@ -418,7 +641,7 @@ def main():
         det["_max_length"] = maxlen
         results[model_id] = det
         for d, rows in loaded.items():
-            if d in det and isinstance(det[d], dict) and "roc_auc" in det[d]:
+            if dataset_result_is_current(det.get(d)):
                 print(f"  {d}: [skip] already computed")
                 continue
             r = eval_detector_on_dataset(
