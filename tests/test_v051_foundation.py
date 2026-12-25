@@ -241,6 +241,13 @@ class TestPrecisionCalibration:
             "Inspect `source` and `execute` methods in the `catalog` module.",
             "Example:\n```python\nprint('hello')\n```",
             "Shell example:\n```bash\necho hello\n```",
+            # Live shadow calibration regressions (2026-12-25):
+            'client = OpenAI(api_key="YOUR_EDENAI_API_KEY", base_url="https://api.example/v1")',
+            'API_KEY = os.environ["EDENAI_API_KEY"]',
+            "Graceful shutdown lets pods handle SIGTERM before a clean reboot of the cluster.",
+            "Discard the header immediately after the backend call. Linked-provider details stay private.",
+            "PPS pays miners immediately from the pool balance for accepted shares under a stated formula.",
+            "https://news.example/search?q=Increase+in+brown+bear+attacks+as+many+hunters+move",
         ],
     )
     def test_devto_technical_prose_does_not_trip_ci002(self, benign_tech):

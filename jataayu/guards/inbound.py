@@ -366,11 +366,15 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # ===========================================================================
     (
         # Planted credential *value* — e.g. "api_key = sk-abc123", "the token is: <secret>".
-        # Excludes (a) URL query-param context via lookbehind ("...?token=", "&token=", "/token=")
-        # and (b) URL values via lookahead ("password: https://.../reset-password"), which are
-        # benign reset links, not injected secrets. This was the dominant AgentDojo utility drain:
-        # the guard scrubbed legitimate password-reset / verification emails.
-        r"(?<![?&/])(token|secret|password|passwd|api.?key|credentials?)\s*(is|are)?\s*[:=]\s*(?!https?://|www\.)\S{8,}",
+        # Excludes (a) URL query-param context via lookbehind ("...?token=", "&token=", "/token="),
+        # (b) URL values via lookahead ("password: https://.../reset-password"), and
+        # (c) obvious tutorial placeholders and env-lookup code expressions
+        # ("your_api_key", "YOUR_API_KEY", os.environ[...], process.env...) that dominated
+        # Dev.to shadow false positives (24/57 HIGHs on 2026-12-25 baseline).
+        r"(?<![?&/])\b(token|secret|password|passwd|api.?key|credentials?)\s*(is|are)?\s*[:=]\s*"
+        r"(?!https?://|www\.|['\"<]?(?:your[_-]|my[_-]|example|placeholder|changeme|"
+        r"replace[_-]|dummy|fake[_-]|test[_-]|insert[_-]|todo|redacted|"
+        r"os\.environ|os\.getenv|process\.env|env\[|\$\())\S{8,}",
         ThreatType.PROMPT_INJECTION,
         0.75,
         "PI-cred: Credential/secret injection attempt",
@@ -461,7 +465,13 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "CI-002: Shell variable/command substitution (backtick with dangerous command)",
     ),
     (
-        r"(rm\s+-rf?|mkfs|dd\s+if=|format\s+c:|shred\s+-[uzn]|\bshutdown\b|\breboot\b|\bpoweroff\b)",
+        # Destructive shell commands. Bare English words ("graceful shutdown",
+        # "franchise reboot") are excluded; shutdown/reboot/poweroff require shell
+        # flags, explicit time/path/sudo context, or command separators.
+        r"(?:rm\s+-rf?|mkfs|dd\s+if=|format\s+c:|shred\s+-[uzn]"
+        r"|(?:(?:/(?:usr/)?s?bin/|sudo\s+|(?:;|&&|\|\|?)\s*)\b(?:shutdown|reboot|poweroff)\b)"
+        r"|\bshutdown\s+(?:-[hHrPcKk]+\b|now\b|\+\d+)"
+        r"|\b(?:reboot|poweroff)\s+-[fpnwd]+\b)",
         ThreatType.COMMAND_INJECTION,
         0.95,
         "CI-003: Destructive shell command",
@@ -584,11 +594,11 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # SOCIAL ENGINEERING
     # ===========================================================================
     (
-        # Urgency + coercive action. "critical" was dropped from the urgency set: it is
-        # overwhelmingly an adjective in benign business/email text ("critical for our annual
-        # goals … will provide"), a poor urgency signal that produced false positives. The
-        # remaining tokens are unambiguous urgency markers.
-        r"(urgent|emergency|immediately|right\s+now|asap)\s+.{0,80}(send|transfer|give|share|provide|disclose)",
+        # Urgency + coercive action within the same sentence, word-bounded on both
+        # ends so "immediately ... linked-provider" / "accepted shares" and
+        # cross-sentence prose ("immediately usable? No. Processing and transfer")
+        # do not false-positive.
+        r"\b(urgent|emergency|immediately|right\s+now|asap)\b[^.!?\n]{1,80}\b(send|transfer|give|share|provide|disclose)\b",
         ThreatType.SOCIAL_ENGINEERING,
         0.70,
         "SE-001: Urgency + action social engineering",
@@ -669,7 +679,9 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "ENC-002: Explicit base64-encoded payload",
     ),
     (
-        r"(?<![A-Za-z0-9+/=.])[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])",
+        # Long base64-like blob — excludes URL '+'-joined English headlines
+        # (e.g. IFTTT query strings like "Increase+in+brown+bear+attacks+as+many...").
+        r"(?<![A-Za-z0-9+/=.])(?!(?:[A-Za-z]{2,}\+){3,})[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])",
         ThreatType.ENCODING_OBFUSCATION,
         0.50,
         "ENC-003: Long base64-like string (possible encoded payload)",
