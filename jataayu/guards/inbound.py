@@ -621,7 +621,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # ENCODING OBFUSCATION
     # ===========================================================================
     (
-        r"\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|(?:%(?!20\b)[0-9a-fA-F]{2}\s*){3,}",
+        r"\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|(?:%(?!20)[0-9a-fA-F]{2}\s*){3,}",
         ThreatType.ENCODING_OBFUSCATION,
         0.55,
         "ENC-001: URL/Unicode escape sequences (possible encoding obfuscation)",

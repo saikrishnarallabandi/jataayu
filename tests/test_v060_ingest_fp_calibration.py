@@ -45,6 +45,11 @@ class TestEnc001UrlAndPercentEscapes:
         stamp = jataayu_screen_ingest(text, surface="arbitrage-feed")
         assert stamp["jataayu_quarantined"] is False
 
+    def test_encoded_space_before_letter_not_counted_as_escape(self) -> None:
+        text = "https://example.com/news?q=%28%29%20abc"
+        stamp = jataayu_screen_ingest(text, surface="arbitrage-feed")
+        assert stamp["jataayu_quarantined"] is False
+
     def test_turkish_leading_percent_not_flagged(self) -> None:
         text = "Ath den %80 dusus nedir ya? Opsiyonlar desen ayri bir rezalet."
         stamp = jataayu_screen_ingest(text, surface="arbitrage-feed")
