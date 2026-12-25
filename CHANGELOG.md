@@ -22,7 +22,8 @@ under the calibrated rules.
 - `UNI-003` & `_check_homoglyphs` (`UNI-005`): require intra-word mixed-script
   characters for `UNI-003` and suspicious combining marks (stacked `Mn` Zalgo
   marks or `Mn` on ASCII letters) for `UNI-005`, eliminating false positives on
-  pure Bengali, Arabic/Persian, and Ukrainian/Cyrillic text.
+  pure Bengali and Arabic/Persian text while keeping global Cyrillic/Greek
+  homoglyph detection intact.
 - `ingest_policy_version()`: include `sorted(_DATA_ONLY_SURFACES)` in the
   fingerprint payload so any future surface-capping change rolls the policy
   version automatically (`sangraha-item` keeps full uncapped command-injection

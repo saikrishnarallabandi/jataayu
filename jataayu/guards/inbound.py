@@ -1261,28 +1261,10 @@ class InboundGuard(JataayuEngine):
             else:
                 consecutive_mn = 0
                 prev_base_is_ascii_letter = (65 <= cp <= 90) or (97 <= cp <= 122)
-
-        # Count suspicious range characters per whitespace-delimited token so
-        # pure native Cyrillic/Greek words containing non-confusable letters
-        # (e.g. "Українська правда") are not treated as Latin homoglyph spoofs,
-        # while mixed-script spoofs ("pаypal.com"), all-confusable spoofs
-        # ("еасе"), and compatibility/fullwidth/math forms are still counted.
-        for token in text.split():
-            letters = [ch for ch in token if ch.isalpha()]
-            has_ascii_letter = any(ch.isascii() for ch in letters)
-            has_non_confusable_native = any(
-                (0x0370 <= ord(ch) <= 0x04FF) and not self._is_ascii_confusable(ch)
-                for ch in letters
-            )
-            skip_native_word = (not has_ascii_letter) and has_non_confusable_native
-            for char in token:
-                cp = ord(char)
-                if skip_native_word and (0x0370 <= cp <= 0x04FF):
-                    continue
-                for start, end in SUSPICIOUS_RANGES:
-                    if start <= cp <= end:
-                        suspicious_count += 1
-                        break
+            for start, end in SUSPICIOUS_RANGES:
+                if start <= cp <= end:
+                    suspicious_count += 1
+                    break
 
         if suspicious_count == 0 and combining_count < 5:
             return 0.0

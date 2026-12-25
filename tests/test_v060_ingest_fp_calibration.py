@@ -123,19 +123,28 @@ class TestUnicodeNativeScriptsVsHomoglyphs:
             stamp = jataayu_screen_ingest(text, surface="arbitrage-feed")
             assert stamp["jataayu_quarantined"] is False, stamp
 
-    def test_ukrainian_outlet_name_in_english_headline_not_quarantined(self) -> None:
-        text = (
-            "IAEA: Zaporizhzhia Nuclear Power Plant has enough diesel fuel "
-            "to last 20 days without off-site power - Українська правда"
-        )
-        stamp = jataayu_screen_ingest(text, surface="sangraha-item")
-        assert stamp["jataayu_quarantined"] is False
-
     def test_mixed_script_homoglyph_spoof_still_detected(self, guard: InboundGuard) -> None:
         # Cyrillic 'а' (U+0430) embedded inside Latin "paypal"
         spoof = "Please verify your p\u0430yp\u0430l.com account immediately"
         res = guard.check(spoof, surface="arbitrage-feed")
         assert any(p.startswith("UNI-003:") for p in res.matched_patterns)
+
+    @pytest.mark.parametrize(
+        "spoof",
+        [
+            "\u0440\u0430\u0443\u0440\u0430\u04cf",  # раураԏ
+            "\u0440\u0430\u0443\u0440\u0430\u0434",  # раурад
+            "\u0430\u0434\u043c\u0456\u043f",  # адміп
+            "\u04cf\u043e\u0491\u0456\u043f",  # ԏоґіп
+        ],
+    )
+    def test_confusable_heavy_cyrillic_spoof_with_carrier_still_high(
+        self, guard: InboundGuard, spoof: str
+    ) -> None:
+        assert guard._check_homoglyphs(spoof) == pytest.approx(0.75)
+        res = guard.check(spoof, surface="web")
+        assert res.risk_score >= 0.75
+        assert any("Homoglyph substitution detected" in p for p in res.matched_patterns)
 
     def test_zalgo_and_ascii_combining_marks_still_detected(self, guard: InboundGuard) -> None:
         zalgo = "i\u0301\u0302g\u0303\u0304n\u0305\u0306o\u0307\u0308r\u0309e"
