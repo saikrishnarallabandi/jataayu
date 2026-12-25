@@ -1190,10 +1190,23 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # market is in a depression"). `aids` stays, but only under a personal subject, which
         # is what keeps "visual aids" out. Those excluded terms remain reachable through their
         # trigger-keyed rules, where the neighbouring word supplies the clinical reading.
+        #
+        # The condition group repeats. One diagnosis phrase can name SEVERAL conditions sharing
+        # a single subject and trigger — "My father has leukemia and lymphoma." — and a lazy
+        # match stops at the first one. That is not partial protection, it is none: the span
+        # consumes the subject and the trigger, `recover()` re-screens the residue
+        # "[REDACTED] and lymphoma.", finds no personal subject left for this rule to anchor on
+        # and no trigger left for the family rule, and returns the surviving diagnosis as safe
+        # to SEND. Redacting the first condition is what destroys the context that would have
+        # caught the second. So consume the whole coordinated run while the subject still
+        # exists, the same reason this rule outranks the family rule above.
         r"\b(?:my|his|her|their|our|mother|father|mom|dad|parent|sibling|sister|brother"
         r"|wife|husband|spouse|partner|son|daughter|child|kid)\b[^.!?\n]{0,60}?"
         r"\b(?:cancer|diabetes|schizophrenia|epilepsy|hiv|aids|hepatitis|alzheimer'?s"
-        r"|parkinson'?s|dementia|lupus|cirrhosis|leukemia|lymphoma)\b",
+        r"|parkinson'?s|dementia|lupus|cirrhosis|leukemia|lymphoma)\b"
+        r"(?:\s*(?:,|and|&|or|plus|as well as)\s*"
+        r"\b(?:cancer|diabetes|schizophrenia|epilepsy|hiv|aids|hepatitis|alzheimer'?s"
+        r"|parkinson'?s|dementia|lupus|cirrhosis|leukemia|lymphoma)\b)*",
         ThreatType.PRIVACY_VIOLATION,
         # Scored ABOVE the 0.82 family rule, and that is load-bearing, not a judgement that
         # this is the more severe finding. `_regex_redact` applies patterns highest-score
@@ -1312,9 +1325,21 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # recipient gets nothing. Enumerate the inflections that actually occur instead of
         # accepting any suffix, and drop `terminal` entirely — "terminal diagnosis" is already
         # caught by `diagnos...`, while the bare word is an airport, a bus stop or a shell.
-        r".{0,50}\b(?:health|healthcare|sick|sickness|ill|illness"
+        # `ill` is NOT in the bare alternation, because a hyphen is a word boundary: between
+        # `\b...ill\b` the adjective "ill-advised" matched as an illness, and the span ran from
+        # the family reference into the middle of an ordinary word —
+        # "My brother made an ill-advised joke." was approved for sending as
+        # "[REDACTED]-advised joke.", which is both nonsense and a benign update destroyed.
+        # `illness` keeps no such ambiguity and stays below; bare `ill` is admitted only in the
+        # phrasings that actually describe health ("is ill", "fell ill", "was ill", "very ill"),
+        # which is Devin's recommendation and what the hyphenated adjectives can never satisfy.
+        r".{0,50}(?:\b(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
+        r"|getting|became|becomes|seriously|critically|gravely|terminally|very|quite"
+        r"|still|so)\s+ill\b"
+        r"|\bill\s+(?:with|for|since|again)\b"
+        r"|\b(?:health|healthcare|sick|sickness|illness"
         r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"
-        r"|diagnosed|diagnosis|diagnoses|passed|died|dying|death|deaths)\b",
+        r"|diagnosed|diagnosis|diagnoses|passed|died|dying|death|deaths)\b)",
         ThreatType.PRIVACY_VIOLATION,
         0.82,
         "Family member's health/death information",
