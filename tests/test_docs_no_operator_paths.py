@@ -24,6 +24,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # Directories of human-authored prose. Library source, tests, benchmark corpora
@@ -44,10 +46,21 @@ OPERATOR_PATH = re.compile(HOME_ROOT + r"(?P<account>[A-Za-z0-9._-]+)")
 
 # `notes/sop-v0.5.0.md` is excluded while its own fix is in review (PR #180,
 # branch `judith/users-path-not-redacted-2026-12-24`), which converts every path
-# in it to a `$JATAAYU_*` variable. The exemption is written to EXPIRE BY
-# FAILING: `test_exemption_is_still_warranted` below asserts the file still
-# leaks, so whichever lands first, the next run tells you to delete this line
-# rather than letting a stale exemption hide a future regression.
+# in it to a `$JATAAYU_*` variable.
+#
+# An exemption here is a statement about a file that is *known to still leak*, and
+# it grants no permission once that stops being true: `_exempt` below consults the
+# file rather than this set, so the moment the fix lands the file is guarded again
+# with no edit to this line. That ordering property matters because the fix and
+# this guard are separate pull requests -- an exemption that had to be deleted in
+# lockstep with the fix would turn the merge order into a tripwire, failing `main`
+# for whoever merged the two in the wrong sequence.
+#
+# The line is still meant to be deleted, and `test_exemptions_are_not_stale` says
+# when: it skips with the entry named the moment the entry goes stale, so the CI
+# log carries the instruction. It does not fail the build, because a stale
+# exemption is now inert rather than dangerous -- the cost of leaving it is a
+# misleading comment, not a missed leak.
 KNOWN_UNFIXED = {"notes/sop-v0.5.0.md"}
 
 
@@ -67,14 +80,23 @@ def _leaks_in(text: str) -> list[str]:
     ]
 
 
+def _exempt(rel: str, leaks: list[str]) -> bool:
+    """Whether a still-leaking file is excused from failing the build.
+
+    An exemption describes a defect that is already known and already being
+    fixed; it is not a licence for the file. So it applies only while the file
+    actually leaks. A clean file is guarded like any other, which is what lets
+    the fix land before, after, or alongside this guard without breaking `main`.
+    """
+    return bool(leaks) and rel in KNOWN_UNFIXED
+
+
 def test_prose_docs_name_no_operator_filesystem_path() -> None:
     offenders: dict[str, list[str]] = {}
     for path in _prose_files():
         rel = path.relative_to(REPO_ROOT).as_posix()
-        if rel in KNOWN_UNFIXED:
-            continue
         leaks = _leaks_in(path.read_text(encoding="utf-8"))
-        if leaks:
+        if leaks and not _exempt(rel, leaks):
             offenders[rel] = leaks
 
     assert not offenders, (
@@ -87,22 +109,54 @@ def test_prose_docs_name_no_operator_filesystem_path() -> None:
     )
 
 
-def test_exemption_is_still_warranted() -> None:
-    """Delete a `KNOWN_UNFIXED` entry once its file is clean -- this says when.
+def _stale_exemptions() -> list[str]:
+    """Exempted files that no longer leak, so no longer need the exemption."""
+    return [
+        rel
+        for rel in sorted(KNOWN_UNFIXED)
+        if (REPO_ROOT / rel).exists()
+        and not _leaks_in((REPO_ROOT / rel).read_text(encoding="utf-8"))
+    ]
 
-    A permanent exemption is indistinguishable from no test at all. Asserting
-    that each exempted file *does* still leak means the exemption cannot outlive
-    the defect: the moment the fix lands, this fails and names the line to drop.
+
+def test_exemptions_are_not_stale() -> None:
+    """Report a `KNOWN_UNFIXED` entry whose file is already clean.
+
+    A permanent exemption is indistinguishable from no test at all, so staleness
+    has to surface somewhere. It surfaces as a skip rather than a failure:
+    because `_exempt` consults the file, a stale entry no longer excuses
+    anything, and failing the build over an inert comment would make the merge
+    order of the fix and the guard load-bearing.
+
+    A skip is the right channel because it is *reported* -- `-rs` and the short
+    summary print the reason, so the line to delete is named in the CI log. A
+    `warnings.warn` here would be captured by pytest's own warning plugin and,
+    in a suite that does not surface warnings, would say nothing to anybody.
     """
-    for rel in sorted(KNOWN_UNFIXED):
-        path = REPO_ROOT / rel
-        if not path.exists():
-            continue
-        assert _leaks_in(path.read_text(encoding="utf-8")), (
-            f"{rel} is listed in KNOWN_UNFIXED but no longer leaks an operator path. "
-            "Its fix has landed -- remove it from KNOWN_UNFIXED so the file is guarded "
-            "against regressing."
+    stale = _stale_exemptions()
+    if stale:
+        pytest.skip(
+            "KNOWN_UNFIXED is stale; drop "
+            + ", ".join(stale)
+            + " -- the fix has landed and the file is guarded either way."
         )
+
+
+def test_exemption_does_not_excuse_a_clean_file() -> None:
+    """The property that decouples this guard from the fix's merge order.
+
+    If an exemption were keyed on the filename alone, the fix landing first
+    would leave the file silently unguarded, and the staleness check failing
+    would take `main` red with it. Keying on the leak makes both impossible.
+    """
+    assert _exempt("notes/sop-v0.5.0.md", ["/home2/jdoe"]) is True
+    assert _exempt("notes/sop-v0.5.0.md", []) is False
+    assert _exempt("notes/some-other-doc.md", ["/home2/jdoe"]) is False
+
+
+def test_exempted_file_regressing_is_still_caught_elsewhere() -> None:
+    """An exemption covers one known file, never the shape in general."""
+    assert _leaks_in("see /home2/jdoe/projects/jataayu") == ["/home2/jdoe"]
 
 
 def test_placeholder_accounts_are_not_flagged() -> None:
