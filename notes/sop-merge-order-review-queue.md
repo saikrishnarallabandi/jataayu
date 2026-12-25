@@ -7,9 +7,18 @@
 > 3 xfailed, 0 failed (full `pytest tests/`, import pinned to the tree under test, `sklearn`
 > installed; without `sklearn` the same tree reads 5327 passed, 2 skipped — see "Verification of
 > the 17-PR cascade").** Every
-> post-merge fix that clusters 2/3/4/5/7/8/9/10/11 demanded *in the merge commit* did land: #110,
-> #134, #135, #137, #139, #143, #144, #145, #146, #147, #150, #152, #153 and #156 are all merged
+> post-merge fix that clusters 2/4/5/7/8/9/10/11 demanded *in the merge commit* did land: #110,
+> #134, #135, #137, #139, #144, #145, #146, #147, #150, #152, #153 and #156 are all merged
 > and nothing they warned about is failing. Those rows are now history, not instructions.
+>
+> **#143 is the exception, and it is not a resolution: it was CLOSED UNMERGED** (`closedAt`
+> 2026-12-24T18:16:13Z, `mergedAt` null, head `c689b98` not an ancestor of `main`). Cluster 3 can
+> no longer conflict because one side was *dropped*, not because its fix landed. Its content is
+> absent from `main` — `tests/test_policy_copy_guarantee_exits.py` does not exist there, and
+> `jataayu/config/policy.py` has `import difflib` without `import copy`. So the copy-guarantee fix
+> (`to_dict()` exporting aliases of the live lists, so editing a copy un-redacts a name) is in no
+> open PR and in no merged commit. **`not open` is not `merged`** — a closed-unmerged PR is neither
+> a hazard nor a resolution, it is dropped work, and it needs a decision rather than a green row.
 >
 > **Read this before the table: a row naming a merged PR is not a hazard you can act on.** The
 > previous pass of this section said "12 of the 13 are open" while 9 of its 11 `open` rows pointed
@@ -32,7 +41,8 @@
 > |---|---|---|---|---|---|
 > | #154 × #151 | **LIVE** — conflicts; run the generator | *either* | *either*, then `python benchmarks/data/gen_outbound_privacy_v1.py` | **no** | a real `git` CONFLICT in `benchmarks/data/outbound_privacy_v1.jsonl` (re-confirmed 2026-12-24 post-merge: 103 rows on #151's side, 110 on #154's, both regenerated from the same generator). Resolving by hand instead of regenerating: all 7 `LOCAL_PATH` rows vanish (7 → 0), suite stays green **either way — 3199 passed, both resolutions** (cluster 6) |
 > | **#161 × #165 × #166** | **LIVE** — no valid order exists | **none — all 6 permutations conflict** | land #165 + #166 either order, then in the same merge commit: keep **both** paragraphs (they describe *different* rows), **drop #161's staleness claim**, and clear `_UNREPRODUCIBLE_HERE` | **yes, by design** — #165's *inverted* exemption in `tests/test_readme_claims.py` expires by failing the moment the row is re-run, and #166 **is** that re-run | re-confirmed 2026-12-24 post-merge: #165 × #166 conflict in `README.md` **in both orders**, independently of #161. Two failure modes. *Loud:* **1 failed, 21 passed** — `test_single_pass_latency_artifacts_were_written_by_the_command_that_cites_them`; clearing the exemption gives **22 passed** and **5330/1/3** full suite (base 5329/1/3, **+1, zero regressions**). *Silent:* taking #161's side keeps prose asserting both artifacts are unchanged-since-July, **which the same merge falsifies** — no test reads that prose. The coverage row below still calls #161 low-risk (cluster 13) |
-> | clusters 1–5, 7–12 | **RESOLVED — all their PRs are merged** | — | — | — | nothing to do. #147 × #144 (c1), #110 × #137 (c2), #143 × #134/#135 (c3), #134 × #135 (c4), #152 × #153 (c5 + c12 §2), #135 × #150 (c7), #139 × #145 (c8), #156 × #139/#145 (c9), #155 × #152/#153 (c10 + c12 §1), #150 × #134 (c11) — every PR named in those rows merged on 2026-12-24 and `main` is green at 5329/1/3. **#155's credential fix (c12 §3) is the one carry-over: #155 is still OPEN and still carries the group's only `aws_secret_access_key` fix, now with a regression test (`ab4f40b`).** Their evidence is preserved in the archaeology below |
+> | clusters 1–2, 4–5, 7–12 | **RESOLVED — all their PRs are merged** | — | — | — | nothing to do. #147 × #144 (c1), #110 × #137 (c2), #134 × #135 (c4), #152 × #153 (c5 + c12 §2), #135 × #150 (c7), #139 × #145 (c8), #156 × #139/#145 (c9), #155 × #152/#153 (c10 + c12 §1), #150 × #134 (c11) — every PR named in those rows merged on 2026-12-24 and `main` is green at 5329/1/3. **#155's credential fix (c12 §3) is the one carry-over: #155 is still OPEN and still carries the group's only `aws_secret_access_key` fix, now with a regression test (`ab4f40b`).** Their evidence is preserved in the archaeology below |
+> | **cluster 3 — #143 × #134/#135** | **RESOLVED BY CLOSURE — not by merging** | — | — | — | #134/#135 merged; **#143 was closed unmerged**, so the conflict cannot recur but #143's fix was *not* retained. `main` has no `tests/test_policy_copy_guarantee_exits.py` and no `import copy` in `jataayu/config/policy.py`. **Open question for the maintainer, not a merge hazard:** the `to_dict()` aliasing fix is currently nowhere — reopen #143, or decide the behaviour is acceptable. Do not read this row as "landed" |
 >
 > **#155 is open, clean against everything, and carries a security fix** — it is unblocked by both
 > live clusters and can land on its own at any time.
