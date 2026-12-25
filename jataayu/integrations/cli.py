@@ -371,6 +371,131 @@ VERDICT_COLORS = {
 }
 
 
+def cmd_vet(args) -> int:
+    """Deterministic artifact-skill vetting gate with stamps, policy, registry & receipts."""
+    from jataayu.artifacts import (
+        append_artifact_receipt,
+        jataayu_is_artifact_loadable,
+        jataayu_screen_skill,
+        load_artifact_registry,
+    )
+    from jataayu.config.policy import load_policy
+    from jataayu.guards.composition import check_skillset
+    from jataayu.ingest import default_fleet_ledger_path
+
+    if args.agent and not args.policy:
+        print("Error: --agent requires --policy.", file=sys.stderr)
+        return 1
+
+    loaded_policy = None
+    if args.policy:
+        try:
+            loaded_policy = load_policy(args.policy)
+            if args.agent:
+                loaded_policy.get_agent_policy(args.agent)
+        except (FileNotFoundError, NotADirectoryError, ValueError, TypeError) as exc:
+            print(f"Error: invalid --policy: {exc}", file=sys.stderr)
+            return 1
+        except Exception as exc:
+            print(f"Error: invalid --policy/--agent: {exc}", file=sys.stderr)
+            return 1
+
+    loaded_registry = None
+    if args.registry:
+        try:
+            loaded_registry = load_artifact_registry(args.registry)
+        except (FileNotFoundError, ValueError, TypeError) as exc:
+            print(f"Error: invalid --registry: {exc}", file=sys.stderr)
+            return 1
+
+    ledger_target = args.ledger or (default_fleet_ledger_path() if args.fleet_ledger else None)
+    if ledger_target:
+        if args.policy and _paths_alias(ledger_target, args.policy):
+            print("Error: --ledger must not alias --policy.", file=sys.stderr)
+            return 1
+        if args.registry and _paths_alias(ledger_target, args.registry):
+            print("Error: --ledger must not alias --registry.", file=sys.stderr)
+            return 1
+        for p in args.paths:
+            if _paths_alias(ledger_target, p):
+                print(f"Error: --ledger must not alias target path {p!r}.", file=sys.stderr)
+                return 1
+    stamps = []
+    any_blocked = False
+
+    for path in args.paths:
+        try:
+            stamp = jataayu_screen_skill(
+                path,
+                source=args.source,
+                publisher=args.publisher,
+                policy=loaded_policy,
+                agent=args.agent,
+                registry=loaded_registry,
+                use_llm=args.llm,
+                quarantine_review=args.quarantine_review,
+                on_error="raise",
+                emit_receipt=False,
+            )
+        except FileNotFoundError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        except Exception as exc:
+            print(f"Error vetting {path}: {exc}", file=sys.stderr)
+            return 1
+
+        if ledger_target:
+            append_artifact_receipt(ledger_target, stamp)
+        stamps.append(stamp)
+        if not jataayu_is_artifact_loadable(
+            stamp, surface="artifact-skill", registry=loaded_registry
+        ):
+            any_blocked = True
+
+    comp_dict = None
+    if len(args.paths) > 1:
+        comp = check_skillset(
+            args.paths, policy=loaded_policy, agent=args.agent, use_llm=args.llm
+        )
+        comp_dict = comp.to_dict()
+        if (
+            comp.verdict == "MALICIOUS"
+            or comp.policy_violations
+            or comp.risky_combinations
+            or (args.quarantine_review and comp.verdict != "SAFE")
+        ):
+            any_blocked = True
+
+    if args.json:
+        payload = (
+            stamps[0]
+            if len(stamps) == 1
+            else {"artifacts": stamps, "composition": comp_dict}
+        )
+        print(json.dumps(payload, indent=2))
+        return 2 if any_blocked else 0
+
+    for stamp in stamps:
+        verdict = stamp["jataayu_verdict"] or "ERROR"
+        color = RED if stamp["jataayu_quarantined"] else (YELLOW if verdict == "MEDIUM" else GREEN)
+        print(
+            f"\n{BOLD(stamp['artifact_id'])}  {color(f'[{verdict}]')}  "
+            f"quarantined={stamp['jataayu_quarantined']}  continuity={stamp['artifact_continuity']}"
+        )
+        print(f"  hash={DIM(str(stamp['artifact_hash']))}")
+        if stamp["jataayu_categories"]:
+            print(f"  categories={DIM(', '.join(stamp['jataayu_categories']))}")
+    if comp_dict is not None:
+        comp_verdict = comp_dict["verdict"]
+        c_color = VERDICT_COLORS.get(comp_verdict, CYAN)
+        print(
+            f"\n{BOLD('Compositional analysis')}  {c_color(f'[{comp_verdict}]')}  "
+            f"{DIM(comp_dict['explanation'])}"
+        )
+
+    return 2 if any_blocked else 0
+
+
 def cmd_vet_skill(args) -> int:
     """Vet a skill (directory or file) for install-time risk."""
     from jataayu.guards.skill_vet import SkillVetGuard
@@ -527,6 +652,34 @@ def main() -> None:
     san_p.add_argument("--no-llm", action="store_true", help="Disable LLM (regex-only fallback)")
     san_p.add_argument("--json", action="store_true", help="Output as JSON")
     san_p.set_defaults(func=cmd_sanitize)
+
+    # --- vet (v0.6.0 deterministic artifact-skill gate) ---
+    avet_p = subparsers.add_parser(
+        "vet",
+        help="Deterministic artifact-skill & MCP server gate (stamps, policy, registry, receipts)",
+    )
+    avet_p.add_argument("paths", nargs="+", help="Path(s) to skill or MCP server directories/files")
+    avet_p.add_argument("--policy", help="Path to jataayu-policy.yml for capability isolation")
+    avet_p.add_argument("--agent", help="Agent name to resolve in --policy")
+    avet_p.add_argument("--registry", help="Path to external pin/key registry YAML/JSON")
+    avet_p.add_argument("--source", help="Source identifier recorded in provenance & receipt")
+    avet_p.add_argument("--publisher", help="Publisher identifier checked against registry pins")
+    avet_p.add_argument(
+        "--llm", action="store_true", help="Enable optional LLM judge (deterministic-only by default)"
+    )
+    avet_p.add_argument(
+        "--quarantine-review",
+        action="store_true",
+        help="Quarantine MEDIUM/REVIEW verdicts as well as HIGH/MALICIOUS",
+    )
+    avet_p.add_argument("--ledger", help="Append metadata-only artifact_receipts to this JSONL file")
+    avet_p.add_argument(
+        "--fleet-ledger",
+        action="store_true",
+        help="Append receipts to default ledger (JATAAYU_LEDGER_PATH or ~/.jataayu/fleet-receipts.jsonl)",
+    )
+    avet_p.add_argument("--json", action="store_true", help="Output stamp(s) as JSON")
+    avet_p.set_defaults(func=cmd_vet)
 
     # --- vet-skill ---
     vet_p = subparsers.add_parser(

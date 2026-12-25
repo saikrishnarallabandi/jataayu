@@ -1,0 +1,55 @@
+# Example GitHub Actions workflow — Deterministic Skill & MCP Server Vetting
+# Copy to `.github/workflows/jataayu-vet.yml` in any repo containing agent
+# skills, plugins, or local MCP servers. Runs offline (zero LLM / API keys).
+
+name: Jataayu Skill & MCP Supply-Chain Gate
+
+on:
+  pull_request:
+    paths:
+      - "skills/**"
+      - "mcp/**"
+      - "jataayu-policy.yml"
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  vet-skills:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Jataayu (pin to a v0.6.0+ release tag or commit SHA in production)
+        run: pip install "git+https://github.com/saikrishnarallabandi/jataayu.git@v0.6.0"
+
+      - name: Vet skills and MCP servers deterministically
+        run: |
+          shopt -s nullglob
+          targets=(skills/* mcp/*)
+          if [ ${#targets[@]} -eq 0 ]; then
+            echo "No skills or MCP directories found."
+            exit 0
+          fi
+          policy_args=()
+          if [ -f jataayu-policy.yml ]; then
+            policy_args=(--policy jataayu-policy.yml)
+          fi
+          jataayu vet "${targets[@]}" \
+            "${policy_args[@]}" \
+            --ledger jataayu-vet-receipts.jsonl \
+            --json
+
+      - name: Upload metadata-only vetting receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jataayu-vet-receipts
+          path: jataayu-vet-receipts.jsonl
+          if-no-files-found: ignore

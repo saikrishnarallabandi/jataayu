@@ -73,6 +73,26 @@ from jataayu.ingest import (
     make_fleet_ledger_sink,
     make_ingest_receipt,
 )
+from jataayu.artifacts import (
+    ARTIFACT_SURFACES,
+    DEFAULT_REGISTRY_ENV,
+    ArtifactPin,
+    ArtifactRegistry,
+    KeyPin,
+    append_artifact_receipt,
+    artifact_policy_version,
+    hash_artifact_path,
+    jataayu_audit_loaded_artifacts,
+    jataayu_is_artifact_loadable,
+    jataayu_make_artifact_stamp,
+    jataayu_screen_skill,
+    load_artifact_registry,
+    make_artifact_receipt,
+    make_credential_release_receipt,
+    make_execution_taint_receipt,
+    make_key_event_receipt,
+    parse_artifact_registry,
+)
 
 # Deprecated tuple-returning shims. Importable from the package root because that is
 # where they have always been importable from, and removing them would turn a warning
@@ -133,6 +153,25 @@ __all__ = [
     "DEFAULT_FLEET_LEDGER_ENV",
     "GENERIC_INGEST_SURFACES",
     "INGEST_SURFACES",
+    # Artifact & skill boundary (v0.6.0 Phase 1)
+    "ARTIFACT_SURFACES",
+    "DEFAULT_REGISTRY_ENV",
+    "ArtifactPin",
+    "KeyPin",
+    "ArtifactRegistry",
+    "load_artifact_registry",
+    "parse_artifact_registry",
+    "hash_artifact_path",
+    "artifact_policy_version",
+    "jataayu_make_artifact_stamp",
+    "jataayu_screen_skill",
+    "jataayu_is_artifact_loadable",
+    "jataayu_audit_loaded_artifacts",
+    "make_artifact_receipt",
+    "make_key_event_receipt",
+    "make_execution_taint_receipt",
+    "make_credential_release_receipt",
+    "append_artifact_receipt",
     # Decision telemetry — one record per decision, to your callback
     "set_decision_sink",
     # Raised by callers when a Jataayu verdict is enforced
