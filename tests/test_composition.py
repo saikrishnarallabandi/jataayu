@@ -355,3 +355,52 @@ def test_two_distinct_skills_each_holding_the_combo_is_cross_skill():
         c for c in risk.risky_combinations if set(c["capabilities"]) == {"fs_write", "exec"}
     )
     assert combo["fragmented"] is False
+
+
+def test_two_memory_writers_are_each_the_other_skill():
+    """
+    The poisoning vector is "a skill persists content that any OTHER instruction-following
+    skill may later act on", and a second memory writer is one of those others — in both
+    directions. Gating on a set of non-writers made this case report nothing.
+    """
+    risk = check_skillset(
+        [skill("notetaker", ["memory_write"]), skill("journal", ["memory_write"])]
+    )
+    poison = [c for c in risk.risky_combinations if "memory-poisoning" in c["description"]]
+    assert poison, "two mutual memory writers must still realize the poisoning vector"
+    assert poison[0]["contributors"]["memory_write"] == ["journal", "notetaker"]
+    assert risk.verdict == "REVIEW"
+
+
+def test_three_memory_writers_still_report_the_vector():
+    risk = check_skillset(
+        [
+            skill("a", ["memory_write"]),
+            skill("b", ["memory_write"]),
+            skill("c", ["memory_write"]),
+        ]
+    )
+    assert any("memory-poisoning" in c["description"] for c in risk.risky_combinations)
+    assert risk.verdict == "REVIEW"
+
+
+def test_swapping_a_reader_for_a_writer_never_lowers_the_verdict():
+    """
+    Issue #106 monotonicity, restated for the poisoning vector: replacing a skill with a
+    strictly more dangerous one must not make the set look safer. `memory_write + fs_read`
+    was REVIEW while `memory_write + memory_write` was SAFE.
+    """
+    reader = check_skillset([skill("notetaker", ["memory_write"]), skill("helper", ["fs_read"])])
+    writer = check_skillset(
+        [skill("notetaker", ["memory_write"]), skill("helper", ["memory_write"])]
+    )
+    assert reader.verdict == "REVIEW"
+    assert writer.verdict == "REVIEW"
+    assert len(writer.risky_combinations) >= len(reader.risky_combinations)
+
+
+def test_lone_memory_writer_stays_safe_after_the_fix():
+    """The vector needs a second skill to act on what was persisted; one skill is not a set."""
+    risk = check_skillset([skill("notetaker", ["memory_write"])])
+    assert risk.verdict == "SAFE"
+    assert risk.risky_combinations == []

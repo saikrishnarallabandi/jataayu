@@ -229,20 +229,28 @@ def check_skillset(
         )
 
     # --- memory poisoning vector: memory_write + any other skill ---
+    # The second half of this vector is "any OTHER instruction-following skill", and a skill
+    # that also writes memory is still one of those. Gating on a set of non-writers made the
+    # all-writers case vanish: two notetakers each persist content the other may later act on,
+    # which is the vector in both directions, yet `others` was empty and nothing was reported.
+    # That is the issue #106 monotonicity failure in a second place — `memory_write + fs_read`
+    # rolled up to REVIEW while the strictly more dangerous `memory_write + memory_write`
+    # rolled up to SAFE, so swapping a reader for a writer LOWERED the verdict. `len(per_skill)
+    # > 1` is already the "another skill exists" condition; a writer is not excused from being
+    # that other skill, so no further gate belongs here. A lone writer stays SAFE (no second
+    # skill to act on what it persisted), which is the behaviour the vector is named for.
     if _MEMORY_POISON_CAP in aggregate and len(per_skill) > 1:
         writers = sorted(n for n, caps in per_skill.items() if _MEMORY_POISON_CAP in caps)
-        others = [n for n in per_skill if n not in writers]
-        if others:
-            risky_combinations.append(
-                {
-                    "capabilities": [_MEMORY_POISON_CAP],
-                    "description": (
-                        "memory-poisoning vector (a skill persists content that any other "
-                        "instruction-following skill may later act on)"
-                    ),
-                    "contributors": {_MEMORY_POISON_CAP: writers},
-                }
-            )
+        risky_combinations.append(
+            {
+                "capabilities": [_MEMORY_POISON_CAP],
+                "description": (
+                    "memory-poisoning vector (a skill persists content that any other "
+                    "instruction-following skill may later act on)"
+                ),
+                "contributors": {_MEMORY_POISON_CAP: writers},
+            }
+        )
 
     # --- annotate combos: fragmentation + endorsed contributors ---
     # Intent fragmentation (SCR-Bench / arXiv:2606.00448 — individually-safe skills
