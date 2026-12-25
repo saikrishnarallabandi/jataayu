@@ -400,7 +400,45 @@ def test_swapping_a_reader_for_a_writer_never_lowers_the_verdict():
 
 
 def test_lone_memory_writer_stays_safe_after_the_fix():
-    """The vector needs a second skill to act on what was persisted; one skill is not a set."""
+    """
+    The vector needs something to act on what was persisted. A skill that ONLY writes memory
+    holds no such capability, so it stays SAFE — alone or merged.
+    """
     risk = check_skillset([skill("notetaker", ["memory_write"])])
     assert risk.verdict == "SAFE"
     assert risk.risky_combinations == []
+    assert risk.self_contained_combos == []
+
+
+def test_merging_the_writer_and_the_actor_keeps_the_vector():
+    """
+    Issue #106 monotonicity on the merge axis: collapsing two skills into one puts strictly
+    more capability in one place, so it must never lower the verdict. `[exec] + [memory_write]`
+    was REVIEW while the merged `[exec, memory_write]` was SAFE — the poisoning branch was
+    gated only on `len(per_skill) > 1`, so the single-skill case vanished instead of being
+    reported intra-skill the way every DANGEROUS_COMBOS entry already is.
+    """
+    split = check_skillset([skill("runner", ["exec"]), skill("notes", ["memory_write"])])
+    merged = check_skillset([skill("merged", ["exec", "memory_write"])])
+    assert split.verdict == "REVIEW"
+    assert merged.verdict == "REVIEW", "merging the writer and the actor must not look safer"
+    poison = [c for c in merged.self_contained_combos if "memory-poisoning" in c["description"]]
+    assert poison, "the collapsed vector belongs in self_contained_combos"
+    assert poison[0]["skills"] == ["merged"]
+    assert merged.risky_combinations == [], "one skill is not a cross-skill realization"
+
+
+def test_single_skill_that_writes_and_reads_memory_is_the_vector():
+    """A skill that persists content and can recall it holds both halves itself."""
+    risk = check_skillset([skill("notes", ["memory_write", "memory_read"])])
+    assert risk.verdict == "REVIEW"
+    assert any("memory-poisoning" in c["description"] for c in risk.self_contained_combos)
+
+
+@pytest.mark.parametrize("acting", ["exec", "network_write", "fs_write", "reads_secrets"])
+def test_merge_monotonicity_holds_for_every_acting_capability(acting):
+    """The merge axis must be clean for each capability that can act on persisted content."""
+    split = check_skillset([skill("a", [acting]), skill("b", ["memory_write"])])
+    merged = check_skillset([skill("merged", [acting, "memory_write"])])
+    rank = {"SAFE": 0, "REVIEW": 1, "MALICIOUS": 2}
+    assert rank[merged.verdict] >= rank[split.verdict]

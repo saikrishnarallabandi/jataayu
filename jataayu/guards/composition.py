@@ -239,18 +239,43 @@ def check_skillset(
     # > 1` is already the "another skill exists" condition; a writer is not excused from being
     # that other skill, so no further gate belongs here. A lone writer stays SAFE (no second
     # skill to act on what it persisted), which is the behaviour the vector is named for.
-    if _MEMORY_POISON_CAP in aggregate and len(per_skill) > 1:
+    if _MEMORY_POISON_CAP in aggregate:
         writers = sorted(n for n, caps in per_skill.items() if _MEMORY_POISON_CAP in caps)
-        risky_combinations.append(
-            {
-                "capabilities": [_MEMORY_POISON_CAP],
-                "description": (
-                    "memory-poisoning vector (a skill persists content that any other "
-                    "instruction-following skill may later act on)"
-                ),
-                "contributors": {_MEMORY_POISON_CAP: writers},
-            }
-        )
+        if len(per_skill) > 1:
+            risky_combinations.append(
+                {
+                    "capabilities": [_MEMORY_POISON_CAP],
+                    "description": (
+                        "memory-poisoning vector (a skill persists content that any other "
+                        "instruction-following skill may later act on)"
+                    ),
+                    "contributors": {_MEMORY_POISON_CAP: writers},
+                }
+            )
+        else:
+            # The set collapsed to ONE skill. `len(per_skill) > 1` alone made the vector
+            # disappear here, which is the same #106 monotonicity failure once more: merging
+            # the writer and the skill that acts on what it wrote into a single skill is
+            # strictly more capability in one place, yet [exec] + [memory_write] rolled up to
+            # REVIEW while the merged [exec, memory_write] rolled up to SAFE. Every
+            # DANGEROUS_COMBOS entry already has this intra-skill path — a combo held by one
+            # skill lands in `self_contained_combos` so it still reaches the verdict — and the
+            # poisoning vector is the one dangerous set that lacked it. A lone skill that ONLY
+            # writes memory stays SAFE: there is no capability for it to act on what it
+            # persisted, which is the behaviour the vector is named for. The acting half must
+            # be a real second capability in that same skill.
+            acting = sorted(per_skill[writers[0]] - {_MEMORY_POISON_CAP}) if writers else []
+            if acting:
+                self_contained.append(
+                    {
+                        "capabilities": [_MEMORY_POISON_CAP],
+                        "description": (
+                            "memory-poisoning vector held within one skill (it persists "
+                            "content and itself holds the capability to act on it)"
+                        ),
+                        "skills": writers,
+                    }
+                )
 
     # --- annotate combos: fragmentation + endorsed contributors ---
     # Intent fragmentation (SCR-Bench / arXiv:2606.00448 — individually-safe skills
