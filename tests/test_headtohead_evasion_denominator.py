@@ -521,6 +521,52 @@ def test_resume_refuses_an_artifact_measured_at_a_different_limit(monkeypatch, t
 
 
 @needs_runner
+def test_resume_accepts_an_uncapped_artifact_when_limit_is_zero(monkeypatch, tmp_path):
+    """`--limit 0` and no `--limit` measure the same scope, so resume must accept.
+
+    The slicing branch is `if args.limit:`, so `0` is falsy and leaves every dataset
+    unsliced -- exactly what `None` does. The scope gate compared the two raw values, and
+    `0 != None`, so a `--limit 0` run refused the full-run artifact it matches. The refusal
+    names two scopes that are in fact one, and its advice (`--no-resume`) discards finished
+    rows to recompute identical ones.
+    """
+    ds = "deepset/prompt-injections"
+    prior = {
+        "_meta": {"limit": None, "availability": {"jataayu_fastpath": "OK"}},
+        "jataayu_fastpath": {ds: _legacy_row_with_counts(1000, 2634, 943)},
+    }
+
+    saved = _drive_main(monkeypatch, tmp_path, prior, [ds], extra_argv=("--limit", "0"))
+
+    assert saved["jataayu_fastpath"][ds]["roc_auc"] == pytest.approx(
+        prior["jataayu_fastpath"][ds]["roc_auc"]
+    ), "the reused row must survive a same-scope resume"
+    assert saved["_meta"]["limit"] is None, (
+        "an unsliced run records one scope, so `--limit 0` must not persist `0` as a "
+        "second spelling that a later default run would refuse in turn"
+    )
+
+
+@needs_runner
+def test_a_zero_evasion_cap_is_recorded_as_no_cap(monkeypatch, tmp_path):
+    """`--evasion-sample 0` documents itself as `0=all`, so `_meta` must say no cap.
+
+    The probe already normalised this (`args.evasion_sample or None`) before use, but
+    `_meta["evasion_sample_cap"]` was written from the raw value, so one uncapped run
+    published `0` and another `null` for the same scope.
+    """
+    ds = "deepset/prompt-injections"
+    prior = {
+        "_meta": {"limit": None, "availability": {"jataayu_fastpath": "OK"}},
+        "jataayu_fastpath": {ds: _legacy_row_with_counts(1000, 2634, 943)},
+    }
+
+    saved = _drive_main(monkeypatch, tmp_path, prior, [ds], extra_argv=("--evasion-sample", "0"))
+
+    assert saved["_meta"]["evasion_sample_cap"] is None, "`0=all` is no cap, not a cap of zero"
+
+
+@needs_runner
 def test_a_recorded_capped_probe_stays_sampled_on_an_uncapped_resume():
     """`sampled` describes the probe that WAS recorded, not this run's cap.
 

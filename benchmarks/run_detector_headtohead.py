@@ -456,6 +456,16 @@ def main():
     )
     args = ap.parse_args()
 
+    # Normalise the two "0 means no cap" flags to None at the edge, once. Both are consumed
+    # by falsy tests (`if args.limit:`, `args.evasion_sample or None`), so 0 and None already
+    # describe the SAME measurement -- but they were compared and recorded raw, which made one
+    # scope spell itself two ways: `--limit 0` refused the full-run artifact it matches, and
+    # the refusal's own advice (`--no-resume`) discarded finished rows to recompute identical
+    # ones. Collapsing the alias here keeps the scope gate, `_meta`, and the slice in agreement
+    # by construction rather than at each comparison site.
+    args.limit = args.limit or None
+    args.evasion_sample = args.evasion_sample or None
+
     t_start = time.time()
     # Load all datasets once (identical rows for every detector).
     loaded = {}
