@@ -125,6 +125,9 @@ class TestCi003ProseVsShellContext:
             "systemctl reboot",
             "systemctl poweroff",
             "sudo systemctl reboot",
+            "reboot --force",
+            "shutdown --poweroff",
+            "shutdown 23:00",
         ],
     )
     def test_shell_destructive_commands_still_detected(self, guard: InboundGuard, cmd: str) -> None:
