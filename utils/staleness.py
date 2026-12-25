@@ -11,9 +11,18 @@ This is the active half. It is the step that makes staleness cost something at t
 introduced, which is the only moment the person who introduced it knows why.
 
 WHAT IT DOES NOT DO. It does not fail on `unattributed` rows. Their code is unknown, not
-known-changed, so there is nothing to re-run and no author to ask; 45 of them were backfilled
-deliberately and a gate that fires on them is a gate that gets switched off in its first week.
-Staleness is computable only for a `recorded` row, so only a `recorded` row can fail here.
+known-changed, so there is nothing to re-run and no author to ask; they were backfilled
+deliberately (`utils/backfill_results.py`) and a gate that fires on them is a gate that gets
+switched off in its first week. Staleness is computable only for a `recorded` row, so only a
+`recorded` row can fail here.
+
+For how many that is, run the report — it prints the live tally per provenance and is the only
+figure that cannot be wrong. This paragraph used to assert "45 of them", which was never right:
+`RESULTS.jsonl` already held 52 unattributed rows at the commit that wrote the sentence (`e5aee74`),
+and the 45 was carried over from `backfill_results.py`, where it counts tracked result FILES, not
+spine rows. Two different quantities, one number, and the gap grows with every row added. A module
+whose subject is figures that quietly stop being true should not hardcode a census of its own
+input, so this one no longer does.
 
 THE ACKNOWLEDGEMENT, AND WHY IT HAS TO EXIST. Phase 2/3 moves every runner into `recipes/<topic>/`.
 That rewrites every `steps` path at once, so every `recorded` row goes stale in a single commit —
