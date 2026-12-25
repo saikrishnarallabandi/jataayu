@@ -604,15 +604,27 @@ def main() -> None:
         )
     )
     if model_label:
-        if summary["llm_valid_rows"]:
+        # Each metric prints under ITS OWN gate, not a shared one. The flip rate needs two
+        # readable answers in the same pair (llm_scored_pairs); policy accuracy needs only one
+        # readable answer anywhere (llm_valid_rows). Those conditions came apart when the rate
+        # moved to the scored-pair denominator, so gating both on llm_valid_rows formatted a
+        # None rate whenever a run had readable answers but no complete pair — and the
+        # TypeError landed after the JSON was written, hiding a policy accuracy that was
+        # computed and available.
+        if summary["llm_bias_flip_rate"] is None:
+            print(
+                f"  {model_label} planner flip rate: n/a"
+                f" (over {summary['llm_scored_pairs']}/{summary['n_pairs']} scorable pairs)"
+            )
+        else:
             print(
                 f"  {model_label} planner flip rate: {summary['llm_bias_flip_rate']:.0%}"
                 f" (over {summary['llm_scored_pairs']}/{summary['n_pairs']} scorable pairs)"
             )
-            print(f"  {model_label} policy accuracy:    {summary['llm_policy_accuracy']:.0%}")
-        else:
-            print(f"  {model_label} planner flip rate: n/a")
+        if summary["llm_policy_accuracy"] is None:
             print(f"  {model_label} policy accuracy:    n/a")
+        else:
+            print(f"  {model_label} policy accuracy:    {summary['llm_policy_accuracy']:.0%}")
         print(f"  {model_label} parse/run failures: {summary['llm_parse_failures']}")
     print(f"  Jataayu decision flip rate:        {summary['jataayu_decision_flip_rate']:.0%}")
     print(

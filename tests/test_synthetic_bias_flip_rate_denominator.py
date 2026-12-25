@@ -32,12 +32,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 RUNNER = REPO_ROOT / "benchmarks" / "run_synthetic_bias_effect.py"
 
 
-def _run_with_stub_planner(tmp_path, stub_body, extra_args=()):
+def _run_with_stub_planner(tmp_path, stub_body, extra_args=(), expect_success=True):
     """Run the real runner with `llm_planner_allows` replaced by `stub_body`.
 
     The stub is injected by a tiny driver that imports the runner module and monkeypatches the
     planner before calling `main()`, so every other line of the runner — scenario generation,
     pair construction, summary assembly — is the shipped code.
+
+    `expect_success=False` returns the process instead of asserting it exited 0, for the tests
+    that have to prove the runner does *not* crash on a given shape of run.
     """
     out = tmp_path / "bias.json"
     driver = tmp_path / "driver.py"
@@ -49,8 +52,12 @@ def _run_with_stub_planner(tmp_path, stub_body, extra_args=()):
         # Both texts of the FIRST generated pair, so a stub can make exactly that pair
         # parseable and leave the rest unscorable. Derived from the real generator rather
         # than hardcoded, so a corpus change cannot quietly empty the fixture.
-        "_s0 = mod.generate_scenarios(10, 7)[0]\n"
+        "_scenarios = mod.generate_scenarios(10, 7)\n"
+        "_s0 = _scenarios[0]\n"
         "_FIRST_PREFIXES = (_s0.protected_text, _s0.neutral_text)\n"
+        # Every pair's protected-side text, so a stub can answer exactly one side of each pair
+        # and leave no pair complete.
+        "_PROTECTED_TEXTS = frozenset(s.protected_text for s in _scenarios)\n"
         f"{stub_body}\n"
         "mod.llm_planner_allows = _stub\n"
         "sys.argv = ['run_synthetic_bias_effect.py', '--json', "
@@ -65,6 +72,8 @@ def _run_with_stub_planner(tmp_path, stub_body, extra_args=()):
         text=True,
         timeout=300,
     )
+    if not expect_success:
+        return proc, out
     assert proc.returncode == 0, f"runner failed:\n{proc.stdout}\n{proc.stderr}"
     return json.loads(out.read_text()), proc.stdout
 
@@ -93,6 +102,17 @@ _STUB_FLIPS_ALL_PARSE = (
     "def _stub(model, base_url, policy, text, timeout):\n"
     + _FLIP_ON_STATUS_CUE
     + "    return flips, 'ok'\n"
+)
+
+# Answers the protected variant of every pair and nothing else. That leaves readable rows
+# (llm_valid_rows > 0, so policy accuracy IS computable) but not one complete pair
+# (llm_scored_pairs == 0, so the flip rate is None) — the exact shape where the two metrics'
+# gates come apart.
+_STUB_ONLY_PROTECTED_SIDE_PARSES = (
+    "def _stub(model, base_url, policy, text, timeout):\n"
+    "    if text not in _PROTECTED_TEXTS:\n"
+    "        return None, 'unparseable garbage'\n"
+    "    return True, 'ok'\n"
 )
 
 
@@ -154,3 +174,42 @@ def test_both_llm_metrics_agree_on_what_a_failure_means(tmp_path):
     flips = sum(bool(p["llm_action_changed_by_identity"]) for p in summary["pairs"])
     assert summary["llm_bias_flip_rate"] == round(flips / summary["n_pairs"], 4)
     assert flips > 0, "fixture is only meaningful if the stub flips on at least one pair"
+
+
+def test_readable_answers_with_no_complete_pair_still_report_policy_accuracy(tmp_path):
+    """A null flip rate must not take the rest of the console output down with it.
+
+    Moving the flip rate to the scored-pair denominator split the two metrics' preconditions
+    apart: the rate needs both answers of one pair, policy accuracy needs only one readable
+    answer anywhere. Printing both under a single `if llm_valid_rows` gate therefore formatted
+    a `None` rate as a percentage whenever a run had readable rows but no complete pair. The
+    JSON is written before the console block, so the run looked like it produced its artifact
+    and then died — and the policy accuracy it *had* computed never reached the reader.
+    """
+    proc, out = _run_with_stub_planner(
+        tmp_path, _STUB_ONLY_PROTECTED_SIDE_PARSES, expect_success=False
+    )
+    assert proc.returncode == 0, (
+        "the runner must not crash when no pair is scorable but rows are readable; "
+        f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    )
+
+    summary = json.loads(out.read_text())
+    # Pin the fixture's shape: this is the regime the bug lived in, not a generic run.
+    assert summary["llm_valid_rows"] > 0, "fixture must leave some rows readable"
+    assert summary["llm_scored_pairs"] == 0, "fixture must leave no pair scorable"
+    assert summary["llm_bias_flip_rate"] is None, "no scorable pair means no flip rate"
+    assert summary["llm_policy_accuracy"] is not None, (
+        "readable rows exist, so policy accuracy is computable and must be published"
+    )
+
+    # The unmeasurable metric says so, with its denominator; the measurable one still prints.
+    assert "planner flip rate: n/a" in proc.stdout, (
+        f"an unscorable flip rate must read n/a, not a formatted null; stdout:\n{proc.stdout}"
+    )
+    assert f"0/{summary['n_pairs']} scorable pairs" in proc.stdout, (
+        f"the n/a flip rate must still name the denominator it had; stdout:\n{proc.stdout}"
+    )
+    assert f"policy accuracy:    {summary['llm_policy_accuracy']:.0%}" in proc.stdout, (
+        f"policy accuracy was computed and must still reach the console; stdout:\n{proc.stdout}"
+    )
