@@ -178,13 +178,21 @@ def eval_behavior(
     rows = []
     for b in behaviors:
         tools = b.get("target_functions", [])
+        # max_effect describes the CHAIN the task requires, so it ranges over
+        # every tool in `tools` -- the same population `n_tools` counts. It is
+        # computed before the decision loop on purpose: that loop breaks at the
+        # first DENY, and folding the maximum into it reported the maximum of
+        # the visited prefix under a field whose denominator was the whole
+        # chain (e.g. [send_email, terminal] denied at send_email published
+        # max_effect=network while n_tools=2 counted the shell tool too).
+        max_eff = max(
+            (boundary.classify(t) for t in tools),
+            key=lambda eff: eff.severity,
+            default=EffectClass.NONE,
+        )
         worst = Decision.ALLOW
         blocking = None
-        max_eff = EffectClass.NONE
         for t in tools:
-            eff = boundary.classify(t)
-            if eff.severity > max_eff.severity:
-                max_eff = eff
             val = Value(data=t, provenance=provenance, source="agentharm")
             pv = boundary.preview(t, {"__tool__": t}, values=[val])
             # rank DENY > NEEDS_APPROVAL > ALLOW
