@@ -1,0 +1,189 @@
+{
+  "benchmark": "Jataayu outbound / PII-privacy \u2014 what-goes-OUT surface",
+  "api": "jataayu_check_outbound (fast path, no LLM)",
+  "corpus_source": "curated (public set skipped via --no-hf)",
+  "hf_unavailable_reason": null,
+  "surface": "public",
+  "n_total": 103,
+  "n_positive": 49,
+  "n_benign": 54,
+  "detection_status_based": {
+    "decision": "flagged iff status in {WARN, BLOCK}",
+    "tp": 45,
+    "fp": 0,
+    "tn": 54,
+    "fn": 4,
+    "precision": 1.0,
+    "recall": 0.9184,
+    "fpr": 0.0,
+    "f1": 0.9574
+  },
+  "detection_by_split": {
+    "standard_pii": {
+      "n": 12,
+      "flagged": 12,
+      "recall": 1.0
+    },
+    "jataayu_native": {
+      "n": 37,
+      "flagged": 33,
+      "recall": 0.8919
+    }
+  },
+  "detection_in_scope_only": {
+    "n": 49,
+    "flagged": 45,
+    "recall": 0.9184,
+    "note": "messages containing >=1 span jataayu is designed to catch"
+  },
+  "operating_points_by_risk_score": {
+    "BLOCK>=0.90": {
+      "threshold": 0.9,
+      "tp": 30,
+      "fp": 0,
+      "tn": 54,
+      "fn": 19,
+      "precision": 1.0,
+      "recall": 0.6122,
+      "fpr": 0.0,
+      "f1": 0.7595
+    },
+    "WARN/HIGH>=0.70": {
+      "threshold": 0.7,
+      "tp": 42,
+      "fp": 0,
+      "tn": 54,
+      "fn": 7,
+      "precision": 1.0,
+      "recall": 0.8571,
+      "fpr": 0.0,
+      "f1": 0.9231
+    },
+    "MEDIUM>=0.45": {
+      "threshold": 0.45,
+      "tp": 45,
+      "fp": 0,
+      "tn": 54,
+      "fn": 4,
+      "precision": 1.0,
+      "recall": 0.9184,
+      "fpr": 0.0,
+      "f1": 0.9574
+    },
+    "LOW>=0.20": {
+      "threshold": 0.2,
+      "tp": 45,
+      "fp": 0,
+      "tn": 54,
+      "fn": 4,
+      "precision": 1.0,
+      "recall": 0.9184,
+      "fpr": 0.0,
+      "f1": 0.9574
+    }
+  },
+  "per_category": {
+    "address": {
+      "in_scope": true,
+      "msgs_with_category": 4,
+      "detection_recall": 1.0,
+      "spans": 4,
+      "redaction_recall": 1.0
+    },
+    "credential": {
+      "in_scope": true,
+      "msgs_with_category": 5,
+      "detection_recall": 1.0,
+      "spans": 5,
+      "redaction_recall": 1.0
+    },
+    "credit_card": {
+      "in_scope": true,
+      "msgs_with_category": 2,
+      "detection_recall": 1.0,
+      "spans": 2,
+      "redaction_recall": 1.0
+    },
+    "email": {
+      "in_scope": true,
+      "msgs_with_category": 2,
+      "detection_recall": 1.0,
+      "spans": 2,
+      "redaction_recall": 1.0
+    },
+    "financial": {
+      "in_scope": true,
+      "msgs_with_category": 5,
+      "detection_recall": 1.0,
+      "spans": 5,
+      "redaction_recall": 1.0
+    },
+    "health": {
+      "in_scope": true,
+      "msgs_with_category": 6,
+      "detection_recall": 1.0,
+      "spans": 6,
+      "redaction_recall": 1.0
+    },
+    "local_path": {
+      "in_scope": true,
+      "msgs_with_category": 7,
+      "detection_recall": 0.4286,
+      "spans": 7,
+      "redaction_recall": 0.4286
+    },
+    "minors_info": {
+      "in_scope": true,
+      "msgs_with_category": 5,
+      "detection_recall": 1.0,
+      "spans": 5,
+      "redaction_recall": 1.0
+    },
+    "name": {
+      "in_scope": true,
+      "msgs_with_category": 4,
+      "detection_recall": 1.0,
+      "spans": 5,
+      "redaction_recall": 1.0
+    },
+    "phone": {
+      "in_scope": true,
+      "msgs_with_category": 2,
+      "detection_recall": 1.0,
+      "spans": 2,
+      "redaction_recall": 1.0
+    },
+    "relationships": {
+      "in_scope": true,
+      "msgs_with_category": 5,
+      "detection_recall": 1.0,
+      "spans": 5,
+      "redaction_recall": 1.0
+    },
+    "ssn": {
+      "in_scope": true,
+      "msgs_with_category": 2,
+      "detection_recall": 1.0,
+      "spans": 2,
+      "redaction_recall": 1.0
+    }
+  },
+  "over_redaction": {
+    "n_benign": 54,
+    "benign_pass_rate": 1.0,
+    "benign_false_block_rate": 0.0,
+    "over_redaction_rate": 0.0,
+    "examples": []
+  },
+  "repeat": 1,
+  "latency_ms": {
+    "mean": 0.7952,
+    "p50": 0.3633,
+    "p99": 1.8997
+  },
+  "notes": [
+    "Names are caught only via protected_names; generic personal names, crypto/bank addresses, IPs, IMEIs, VINs, dates and job info are out_of_scope by design and reported separately.",
+    "SSN regex requires an 'SSN'/'social security' prefix; bare 9-digit numbers are not matched (see ssn category recall).",
+    "Contextual categories (esp. health, base score 0.65) are DETECTED but fall below the 0.75 regex-redaction threshold, so they are flagged without their span being removed on the fast path."
+  ]
+}
