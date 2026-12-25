@@ -73,9 +73,10 @@ orthography, and technical articles on data-only ingest surfaces.
   triggered `CI-003` at `0.95` HIGH.
 - **Change:** Keep `rm -rf?`, `mkfs`, `dd if=`, `format c:`, `shred -[uzn]`
   unchanged. Match `shutdown`, `reboot`, and `poweroff` only with shell/CLI
-  context: preceded by `sudo`, `/sbin/`, `/bin/`, a shell operator (`;`, `&`,
-  `|`, `` ` ``), or start-of-string (`\A`), OR followed by CLI flags/arguments
-  (`shutdown -h`/`now`/`+N`/`/s`, `reboot -f`, `poweroff -f`).
+  context: preceded by `sudo`, `systemctl`, `/sbin/`, `/bin/`, a shell operator
+  (`;`, `&`, `|`, `` ` ``), or start-of-string/line (`(?:\A|[\r\n])\s*`), OR
+  followed by CLI flags/arguments (`shutdown -h`/`now`/`+N`/`/s`, `reboot -f`,
+  `poweroff -f`).
 
 ### 3.4 `UNI-003` & `_check_homoglyphs` (`UNI-005`) — Stop flagging Arabic/Persian & Indic scripts
 - **Observed FP:**

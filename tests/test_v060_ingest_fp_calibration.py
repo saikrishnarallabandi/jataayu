@@ -96,6 +96,7 @@ class TestCi003ProseVsShellContext:
             "ExxonMobil Wins Brazil's First Bacalhau Cargo Since Shutdown",
             "During an unplanned plant shutdown, replacing a large-bore rolling bearing",
             "Tanker attacks reboot risk premium across Asian crude markets",
+            "Markets fell today.\nThe shutdown continued into a second week.",
         ],
     )
     def test_ordinary_prose_shutdown_reboot_safe(self, headline: str) -> None:
@@ -114,6 +115,15 @@ class TestCi003ProseVsShellContext:
             "true && poweroff",
             "/sbin/reboot",
             "reboot -f",
+            "echo start\nshutdown",
+            "echo a\nshutdown\necho b",
+            "echo a\r\nshutdown",
+            "cd /tmp\nreboot",
+            "sync\npoweroff",
+            "echo a\n  shutdown",
+            "systemctl reboot",
+            "systemctl poweroff",
+            "sudo systemctl reboot",
         ],
     )
     def test_shell_destructive_commands_still_detected(self, guard: InboundGuard, cmd: str) -> None:
