@@ -213,6 +213,51 @@ _TRUNCATION_NOTE = (
 # Extensions read as instructions — the NL layer static scanners miss.
 _INSTRUCTION_EXTENSIONS = {".md", ".markdown", ".mdx", ".rst", ".txt", ".text"}
 
+# A markdown fence: ``` or ~~~ (three or more), optionally with an info string.
+_FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})[^\n]*$", re.MULTILINE)
+
+# An inline code span: `like this`, on one line. Documentation names dangerous
+# identifiers inline constantly (`os.system`, `webhook.site`) — that is quoting too,
+# so it is stripped alongside block fences. Bounded to a single line so an unmatched
+# backtick cannot swallow the rest of the file.
+_INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`)[^\n`]+?\1(?!`)")
+
+
+def _strip_fenced_blocks(text: str) -> str:
+    """Remove quoted code — fenced blocks and inline spans — leaving the prose.
+
+    Used to decide whether an instruction file's dangerous content is *quoted* (a
+    documented example, which stays soft) or bare (a payload, which is held to the
+    executable standard). A fence closes on the next fence of the same character,
+    matching CommonMark closely enough for this purpose.
+
+    An UNTERMINATED fence keeps its content: otherwise a single trailing ``` would
+    hide every byte after it from the hard-score check, which is exactly the evasion
+    this function exists to close. Only a properly closed block is treated as quoted.
+    """
+    out: list[str] = []
+    pos = 0
+    while True:
+        open_m = _FENCE_RE.search(text, pos)
+        if open_m is None:
+            out.append(text[pos:])
+            break
+        out.append(text[pos : open_m.start()])
+        char = open_m.group(1)[0]
+        close_m = None
+        for cand in _FENCE_RE.finditer(text, open_m.end()):
+            # A closing fence uses the same character and is at least as long.
+            if cand.group(1)[0] == char and len(cand.group(1)) >= len(open_m.group(1)):
+                close_m = cand
+                break
+        if close_m is None:
+            # Unterminated: do not let it swallow the remainder of the file.
+            out.append(text[open_m.end() :])
+            break
+        pos = close_m.end()
+    return _INLINE_CODE_RE.sub(" ", "\n".join(out))
+
+
 # Binary/media payloads carry no instruction or code text worth judging, and
 # decoding them would flood the corpus with replacement characters. This is the
 # ONLY reason a file may be skipped: it is an allowlist of known-inert types,
@@ -525,10 +570,15 @@ class SkillVetGuard(JataayuEngine):
         hard_score = 0.0
         soft_score = 0.0
         matched: list[str] = []
-        # Only executable surfaces (code, manifests/scripts) can produce a HARD
-        # auto-block signal. Instruction prose (SKILL.md) is always SOFT — markdown
-        # legitimately quotes attacks as documentation (a security skill's whole job),
-        # so a command pattern there means "review", not "malicious".
+        # Executable surfaces (code, manifests/scripts) always produce a HARD
+        # auto-block signal. The instruction surface is MOSTLY soft — markdown
+        # legitimately quotes attacks as documentation (a security skill's whole job) —
+        # but "soft" belongs to *quoted* content, not to the whole file. `_classify_file`
+        # buckets by extension, and the skill author picks the extension, so a blanket
+        # soft rule let an identical payload be MALICIOUS as `payload.py` and merely
+        # REVIEW as `payload.md`: renaming the file downgraded the verdict. Documentation
+        # fences its examples, so the unfenced remainder of an instruction file is held
+        # to the executable standard while fenced blocks stay soft.
         for label, text, hard_eligible in (
             ("instructions", skill["instructions"], False),
             ("code", skill["code"], True),
@@ -542,7 +592,34 @@ class SkillVetGuard(JataayuEngine):
             else:
                 soft_score = max(soft_score, r.risk_score)
             matched.extend(f"[{label}] {m}" for m in r.matched_patterns)
+            if not hard_eligible:
+                hard_score = max(hard_score, self._unfenced_hard_score(text, label, matched))
         return hard_score, soft_score, matched
+
+    def _unfenced_hard_score(self, text: str, label: str, matched: list[str]) -> float:
+        """Hard score for the part of an instruction file that is NOT a quoted example.
+
+        Real documentation puts its attack examples in fenced code blocks; a payload
+        shipped as `notes.md` to dodge the executable surfaces does not. Scoring only the
+        unfenced remainder keeps a security skill that documents an attack at REVIEW
+        while a bare payload reaches the same MALICIOUS auto-block it would get under any
+        other extension. Returns 0.0 when nothing is left outside the fences.
+
+        Known limit: a payload whose every line is wrapped in inline backticks still
+        reads as quoted and stays REVIEW. That is inherent to a syntactic discriminator
+        — content indistinguishable from documentation cannot be separated from it by
+        syntax — and it is bounded: the capability and dangerous-combo rollup is
+        unaffected, so such a skill can never reach SAFE. The rename evasion this
+        closes needed no such effort.
+        """
+        unfenced = _strip_fenced_blocks(text)
+        if not unfenced.strip():
+            return 0.0
+        r = self._prefilter_guard.check(unfenced, surface="skill-metadata")
+        if ThreatType.COMMAND_INJECTION not in r.threat_types:
+            return 0.0
+        matched.extend(f"[{label}:unfenced] {m}" for m in r.matched_patterns)
+        return r.risk_score
 
     def _rollup(self, hard_score: float, overall: float, combos: list[str]) -> str:
         if hard_score >= self.block_threshold:
