@@ -252,9 +252,17 @@ def row_for(path: Path, root: Path | None = None) -> dict:
     except (OSError, ValueError):
         # An unreadable or malformed result file still gets a row. Skipping it would leave the one
         # kind of file most in need of a flag invisible to the leaderboard; the row records the
-        # gap, and `metrics` stays empty because nothing could be read.
+        # gap in `parse_ok`, and `model` falls back to None because nothing could be read.
         doc = None
     when, basis = added_utc(path, root)
+    # `metrics` is deliberately NOT passed, so every backfilled row carries `{}` whether or not
+    # the file parsed. The split is the spine's: the artifact carries the numbers, the row carries
+    # identity and provenance. There is no headline key these files agree on — `composition_v1`
+    # keys its rates under `headline`, `lodo_fastpath` under `per_held_out`, `memory_poison_v1`
+    # under `write_vs_read` — so any subset this script lifted would be a per-file guess about
+    # which number is THE number, published into the README's one metric column. The row links the
+    # artifact instead, which is the evidence; see the matching test in `tests/
+    # test_backfill_results.py::test_metrics_stay_empty_because_the_spine_does_not_normalise_them`.
     row = unattributed_row(
         topic=topic_for(path),
         recipe=recipe_for(path),
