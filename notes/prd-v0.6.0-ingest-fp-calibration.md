@@ -125,5 +125,5 @@ orthography, and technical articles on data-only ingest surfaces.
    - `pytest tests/ -q` (zero regressions across 5,327+ tests).
    - `ruff check` and `ruff format --check` clean.
 3. **Post-merge shadow verification:**
-   - Deploy `v0.6.0` to `/data2/srallaba/projects/jataayu-live` and observe a
+   - Deploy `v0.6.0` to the live deployment worktree and observe a
      fresh 24-hour shadow window before evaluating Phase 1 enforcement.
