@@ -97,6 +97,7 @@ class TestCi003ProseVsShellContext:
             "During an unplanned plant shutdown, replacing a large-bore rolling bearing",
             "Tanker attacks reboot risk premium across Asian crude markets",
             "Markets fell today.\nThe shutdown continued into a second week.",
+            "Markets fell today.\nShutdown fears grow across European refining markets.",
         ],
     )
     def test_ordinary_prose_shutdown_reboot_safe(self, headline: str) -> None:
