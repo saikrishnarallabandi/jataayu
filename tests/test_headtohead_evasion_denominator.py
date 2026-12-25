@@ -548,6 +548,20 @@ def test_resume_accepts_an_uncapped_artifact_when_limit_is_zero(monkeypatch, tmp
 
 
 @needs_runner
+@pytest.mark.parametrize("extra_argv", [(), ("--limit", "0")])
+def test_resume_accepts_legacy_zero_limit(monkeypatch, tmp_path, extra_argv):
+    """Older artifacts used zero for unsliced data; both uncapped CLI forms reuse it."""
+    ds = "deepset/prompt-injections"
+    prior = {
+        "_meta": {"limit": 0, "availability": {"jataayu_fastpath": "OK"}},
+        "jataayu_fastpath": {ds: _legacy_row_with_counts(1000, 2634, 943)},
+    }
+    saved = _drive_main(monkeypatch, tmp_path, prior, [ds], extra_argv=extra_argv)
+    assert saved["jataayu_fastpath"][ds]["roc_auc"] == prior["jataayu_fastpath"][ds]["roc_auc"]
+    assert saved["_meta"]["limit"] is None
+
+
+@needs_runner
 def test_a_zero_evasion_cap_is_recorded_as_no_cap(monkeypatch, tmp_path):
     """`--evasion-sample 0` documents itself as `0=all`, so `_meta` must say no cap.
 

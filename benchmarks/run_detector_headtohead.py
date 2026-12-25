@@ -318,7 +318,10 @@ def scope_of(meta):
     """
     if not isinstance(meta, dict):
         return None
-    return meta.get("limit")
+    limit = meta.get("limit")
+    # Older artifacts persisted integer zero for an unsliced run. Canonicalise on
+    # read as well as on CLI input so those completed measurements remain reusable.
+    return None if type(limit) is int and limit == 0 else limit
 
 
 def select_evasion_probe(caught_all, evasion_sample):
