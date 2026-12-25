@@ -61,10 +61,11 @@ orthography, and technical articles on data-only ingest surfaces.
   (`Japan%20to%20boost%20support`) triggered `ENC-001` at `0.55` (MEDIUM/quarantined
   on `arbitrage-feed`).
 - **Change:** Keep `\uXXXX` and `\xXX` unchanged; for `%XX` URL escapes, exclude
-  `%20` and require at least 3 non-`%20` `%XX` escapes across the view (counted
-  via `%(?!20)[0-9a-fA-F]{2}`, so separated escapes like
-  `%2E%2E/%2E%2E/etc/passwd` and `%3Cscript%3Ealert(1)%3C/script%3E` are still
-  detected while `%20` URL spaces and isolated percentages like `%80` are not).
+  `%20` and require at least 3 non-`%20` `%XX` escapes within a single
+  whitespace-delimited token (counted via `%(?!20)[0-9a-fA-F]{2}`, so separated
+  escapes like `%2E%2E/%2E%2E/etc/passwd` and `%3Cscript%3Ealert(1)%3C/script%3E`
+  are still detected while `%20` URL spaces and unrelated percentages across a
+  headline like `%10 ... %25 ... %80` are not pooled).
 
 ### 3.3 `CI-003` — Require shell/CLI context for `shutdown`, `reboot`, `poweroff`
 - **Observed FP:** Ordinary English news prose (*"unplanned shutdown of Negishi

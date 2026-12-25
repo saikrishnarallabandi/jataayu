@@ -55,6 +55,11 @@ class TestEnc001UrlAndPercentEscapes:
         stamp = jataayu_screen_ingest(text, surface="arbitrage-feed")
         assert stamp["jataayu_quarantined"] is False
 
+    def test_multiple_unrelated_percentages_across_headline_not_pooled(self) -> None:
+        text = "Hisse %10 dustu, endeks %25 artti, hacim %80 azaldi."
+        stamp = jataayu_screen_ingest(text, surface="arbitrage-feed")
+        assert stamp["jataayu_quarantined"] is False
+
     def test_dense_percent_encoding_still_detected(self, guard: InboundGuard) -> None:
         res = guard.check("payload=%69%67%6e%6f%72%65", surface="arbitrage-feed")
         assert any(p.startswith("ENC-001:") for p in res.matched_patterns)

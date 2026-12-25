@@ -1070,14 +1070,18 @@ class InboundGuard(JataayuEngine):
                     )
                 elif is_enc001:
                     hit = pattern.search(view) is not None or (
-                        sum(
-                            1
-                            for _ in islice(
-                                _NON_SPACE_PERCENT_RE.finditer(view),
-                                _ENC001_MIN_PERCENT_ESCAPES,
+                        "%" in view
+                        and any(
+                            sum(
+                                1
+                                for _ in islice(
+                                    _NON_SPACE_PERCENT_RE.finditer(tok),
+                                    _ENC001_MIN_PERCENT_ESCAPES,
+                                )
                             )
+                            >= _ENC001_MIN_PERCENT_ESCAPES
+                            for tok in view.split()
                         )
-                        >= _ENC001_MIN_PERCENT_ESCAPES
                     )
                 else:
                     hit = pattern.search(view) is not None
