@@ -426,7 +426,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "CI-002: Shell variable/command substitution (backtick with dangerous command)",
     ),
     (
-        r"(rm\s+-rf?|mkfs|dd\s+if=|format\s+c:|shred\s+-[uzn]|(?:(?:sudo\s+|systemctl\s+|/s?bin/|[;&|`]\s*)\b(?:shutdown|reboot|poweroff)\b|(?:\A|[\r\n])[ \t]*\b(?:shutdown|reboot|poweroff)\b(?=[ \t]*(?:[\r\n;#&|`]|\Z))|\bshutdown\s+(?:-[hPrkcfFn]+|--[a-z-]+|now|\+\d+|\d{1,2}:\d{2}|/[srft])\b|\b(?:reboot|poweroff)\s+(?:-[fnpwdi]+|--[a-z-]+)\b))",
+        r"(rm\s+-rf?|mkfs|dd\s+if=|format\s+c:|shred\s+-[uzn]|(?:(?:sudo\s+|systemctl\s+|/s?bin/|[;&|`]\s*)\b(?:shutdown|reboot|poweroff)\b|(?:\A|[\r\n])[ \t]*\b(?:shutdown|reboot|poweroff)\b(?=[ \t]*(?:[\r\n;#&|`<>$]|\Z)|[ \t]+(?:--?[A-Za-z]|\+?\d|now\b))|\bshutdown\s+(?:-[hPrkcfFn]+|--[a-z-]+|now|\+\d+|\d{1,2}:\d{2}|/[srft])\b|\b(?:reboot|poweroff)\s+(?:-[fnpwdi]+|--[a-z-]+)\b))",
         ThreatType.COMMAND_INJECTION,
         0.95,
         "CI-003: Destructive shell command",

@@ -98,6 +98,8 @@ class TestCi003ProseVsShellContext:
             "Tanker attacks reboot risk premium across Asian crude markets",
             "Markets fell today.\nThe shutdown continued into a second week.",
             "Markets fell today.\nShutdown fears grow across European refining markets.",
+            "Shutdown the database was the headline's blunt advice to regulators.",
+            "Shutdown-related losses mount across European refining markets.",
         ],
     )
     def test_ordinary_prose_shutdown_reboot_safe(self, headline: str) -> None:
@@ -128,6 +130,16 @@ class TestCi003ProseVsShellContext:
             "reboot --force",
             "shutdown --poweroff",
             "shutdown 23:00",
+            "shutdown -t 0",
+            "reboot -t 5",
+            "poweroff -q",
+            "reboot now",
+            "poweroff now",
+            "reboot 2>/dev/null",
+            "shutdown >/dev/null",
+            "shutdown $ARGS",
+            "cd /tmp\nshutdown -t 0",
+            "cd /tmp\nreboot now",
         ],
     )
     def test_shell_destructive_commands_still_detected(self, guard: InboundGuard, cmd: str) -> None:
