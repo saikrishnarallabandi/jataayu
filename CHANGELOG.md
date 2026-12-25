@@ -3,6 +3,34 @@
 All notable changes to jataayu are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## 0.6.0 — Ingest false-positive calibration
+
+Implements `notes/prd-v0.6.0-ingest-fp-calibration.md` based on the 6-hour
+`v0.5.0` fleet shadow-mode observation (`2,193` receipts, `0` real attacks).
+Automatically rolls `ingest_policy_version()` so cached shadow stamps re-screen
+under the calibrated rules.
+
+- `ENC-003`: exclude `+`-separated URL-query word runs (IFTTT `worldnews`
+  headlines) from base64 payload detection while keeping real base64 payloads
+  detected.
+- `ENC-001`: exclude `%20` URL spaces and standalone numeric percentages (e.g.
+  Turkish `%80`) while requiring 3+ non-`%20` percent-encoded bytes (or
+  `\uXXXX`/`\xXX` escapes) for encoding-obfuscation findings.
+- `CI-003`: require shell/CLI invocation context for `shutdown`, `reboot`, and
+  `poweroff` so ordinary prose (*"unplanned shutdown"*, *"reboot risk premium"*)
+  no longer triggers HIGH command injection.
+- `UNI-003` & `_check_homoglyphs` (`UNI-005`): require intra-word mixed-script
+  characters for `UNI-003` and suspicious combining marks (stacked `Mn` Zalgo
+  marks or `Mn` on ASCII letters) for `UNI-005`, eliminating false positives on
+  pure Bengali, Arabic/Persian, and Ukrainian/Cyrillic text.
+- `_DATA_ONLY_SURFACES`: add `sangraha-item` alongside `tool-return`,
+  `tool-output`, and `memory-read` so shell/code examples in ingested tech
+  articles are recorded at MEDIUM (`<= 0.65`) rather than quarantined as HIGH,
+  and include `_DATA_ONLY_SURFACES` in `ingest_policy_version()`.
+- `NLP-HIDDEN` (`_MARKDOWN_INJECTION_KEYWORDS`): exclude third-party infinitive
+  `"to act as"` phrasing (e.g. *"initiative to act as mediator"*) while keeping
+  imperative persona-switch directives detected.
+
 ## 0.5.0 — Ingest security layer
 
 Implements `notes/prd-v0.5.0-ingest-security-layer.md` for the core library

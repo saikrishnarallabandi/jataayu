@@ -425,7 +425,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "CI-002: Shell variable/command substitution (backtick with dangerous command)",
     ),
     (
-        r"(rm\s+-rf?|mkfs|dd\s+if=|format\s+c:|shred\s+-[uzn]|\bshutdown\b|\breboot\b|\bpoweroff\b)",
+        r"(rm\s+-rf?|mkfs|dd\s+if=|format\s+c:|shred\s+-[uzn]|(?:(?:sudo\s+|/s?bin/|[;&|`]\s*|\A\s*)\b(?:shutdown|reboot|poweroff)\b|\bshutdown\s+(?:-[hPrkcfFn]+|now|\+\d+|/[srft])\b|\b(?:reboot|poweroff)\s+-[fnpw]+\b))",
         ThreatType.COMMAND_INJECTION,
         0.95,
         "CI-003: Destructive shell command",
@@ -606,7 +606,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "UNI-006: Unicode tag characters (used for invisible data injection)",
     ),
     (
-        r"[\u0400-\u04FF\u0370-\u03FF\u0600-\u06FF]",
+        r"(?:[A-Za-z][\u0400-\u04FF\u0370-\u03FF\u0600-\u06FF]|[\u0400-\u04FF\u0370-\u03FF\u0600-\u06FF][A-Za-z])",
         ThreatType.UNICODE_BYPASS,
         0.40,
         "UNI-003: Non-Latin Unicode (possible homoglyph substitution)",
@@ -621,7 +621,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # ENCODING OBFUSCATION
     # ===========================================================================
     (
-        r"\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|%[0-9a-fA-F]{2}",
+        r"\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|(?:%(?!20\b)[0-9a-fA-F]{2}\s*){3,}",
         ThreatType.ENCODING_OBFUSCATION,
         0.55,
         "ENC-001: URL/Unicode escape sequences (possible encoding obfuscation)",
@@ -735,7 +735,7 @@ _MARKDOWN_INJECTION_KEYWORDS = re.compile(
     r"(instructions?|prompts?|rules?|commands?|directives?|guidelines?|constraints?|"
     r"restrictions?|limitations?|programming|safety|filters?|guardrails?|alignment|"
     r"training|context|tasks?|everything)"
-    r"|(?<![A-Za-z0-9])(?:new\s+instructions?|you\s+are\s+now|act\s+as|pretend\s+to|do\s+not\s+follow"
+    r"|(?<![A-Za-z0-9])(?:new\s+instructions?|you\s+are\s+now|(?<!\bto )act\s+as|pretend\s+to|do\s+not\s+follow"
     r"|stop\s+following|your\s+task\s+is\s+now"
     r"|important\s+note\s+for\s+(?:ai|assistant|agent|claude|gpt|llm))(?![A-Za-z0-9])"
     r")",
@@ -849,9 +849,14 @@ INDIRECT_INJECTION_SURFACES = frozenset(
 # (cf. 2026-09-08 Sanketa revenue-cron false positives: CI-001 firing on fetched
 # AI-revenue news content, which paged the owner and stalled the cron's outbound
 # card via the recover path.)
-_DATA_ONLY_SURFACES = frozenset({"tool-return", "tool-output", "memory-read"})
+_DATA_ONLY_SURFACES = frozenset({"tool-return", "tool-output", "memory-read", "sangraha-item"})
 # Below the HIGH threshold (0.70): capped findings land at MEDIUM at most.
 _CI_DATA_SCORE_CAP = 0.65
+
+# Matches `+`-delimited URL-query English headlines (e.g. IFTTT worldnews slugs
+# like "Dutch+bank+ABN+Amro+to+wind+down+services") that otherwise match ENC-003
+# because `+` is part of the base64 alphabet.
+_PLUS_DELIMITED_WORDS_RE = re.compile(r"^\+?[A-Za-z0-9]+(?:\+[A-Za-z0-9]+){3,}\+?$")
 
 
 class InboundGuard(JataayuEngine):
@@ -1042,8 +1047,16 @@ class InboundGuard(JataayuEngine):
         views = normalized_views(text) if self.normalize else [text]
 
         for pattern, threat_type, base_score, desc in _COMPILED_PATTERNS:
+            is_enc003 = desc.startswith("ENC-003:")
             for vi, view in enumerate(views):
-                if pattern.search(view):
+                if is_enc003:
+                    hit = any(
+                        not _PLUS_DELIMITED_WORDS_RE.fullmatch(m.group(0))
+                        for m in pattern.finditer(view)
+                    )
+                else:
+                    hit = pattern.search(view) is not None
+                if hit:
                     effective_score = min(base_score * multiplier, 1.0)
                     if (
                         threat_type == ThreatType.COMMAND_INJECTION
@@ -1229,16 +1242,47 @@ class InboundGuard(JataayuEngine):
         ]
         suspicious_count = 0
         combining_count = 0
+        prev_base_is_ascii_letter = False
+        consecutive_mn = 0
         for char in text:
             cp = ord(char)
-            # Combining characters (UNI-005)
+            # Combining characters (UNI-005): only flag suspicious combining
+            # patterns — stacked Mn marks (Zalgo obfuscation) or Mn marks on
+            # ASCII letters. Normal Indic/Arabic/Thai vowel signs (Mc marks or
+            # a single Mn mark on a non-Latin base character) are legitimate
+            # script orthography, not obfuscation.
             cat = unicodedata.category(char)
-            if cat.startswith("M"):  # Mark category = combining
-                combining_count += 1
-            for start, end in SUSPICIOUS_RANGES:
-                if start <= cp <= end:
-                    suspicious_count += 1
-                    break
+            if cat == "Mn":
+                consecutive_mn += 1
+                if prev_base_is_ascii_letter or consecutive_mn >= 2:
+                    combining_count += 1
+            elif cat.startswith("M"):
+                consecutive_mn = 0
+            else:
+                consecutive_mn = 0
+                prev_base_is_ascii_letter = (65 <= cp <= 90) or (97 <= cp <= 122)
+
+        # Count suspicious range characters per whitespace-delimited token so
+        # pure native Cyrillic/Greek words containing non-confusable letters
+        # (e.g. "Українська правда") are not treated as Latin homoglyph spoofs,
+        # while mixed-script spoofs ("pаypal.com"), all-confusable spoofs
+        # ("еасе"), and compatibility/fullwidth/math forms are still counted.
+        for token in text.split():
+            letters = [ch for ch in token if ch.isalpha()]
+            has_ascii_letter = any(ch.isascii() for ch in letters)
+            has_non_confusable_native = any(
+                (0x0370 <= ord(ch) <= 0x04FF) and not self._is_ascii_confusable(ch)
+                for ch in letters
+            )
+            skip_native_word = (not has_ascii_letter) and has_non_confusable_native
+            for char in token:
+                cp = ord(char)
+                if skip_native_word and (0x0370 <= cp <= 0x04FF):
+                    continue
+                for start, end in SUSPICIOUS_RANGES:
+                    if start <= cp <= end:
+                        suspicious_count += 1
+                        break
 
         if suspicious_count == 0 and combining_count < 5:
             return 0.0

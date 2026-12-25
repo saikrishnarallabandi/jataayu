@@ -201,13 +201,15 @@ class TestPreExistingBehaviourPreserved:
         """Text shorter than any padding still scores on the global ratio, as before."""
         assert guard._check_homoglyphs("aеbеcе mixed") == pytest.approx(0.75)
 
-    def test_dense_legitimate_non_latin_still_flags(self, guard):
+    def test_dense_legitimate_non_latin_no_longer_flags(self, guard):
         """
-        Scope limit, asserted rather than hidden: this rule flags dense non-Latin text, including
-        genuine Russian. Identical on `fa629dd` — not introduced or fixed here.
+        v0.6.0 calibration: pure native Cyrillic prose containing non-confusable
+        letters (e.g. Russian/Ukrainian headlines) no longer flags as a Latin
+        homoglyph spoof, while all-confusable spoofs ("еасе") still score on
+        the global ratio (see TestFullySubstitutedWords).
         """
         russian = "Добрый день! Прошу подтвердить получение документов до пятницы."
-        assert guard._check_homoglyphs(russian) == pytest.approx(0.75)
+        assert guard._check_homoglyphs(russian) == pytest.approx(0.0)
 
 
 class TestScopeLimitOnePerWordPayload:
