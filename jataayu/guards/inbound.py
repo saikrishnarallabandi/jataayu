@@ -1048,7 +1048,12 @@ class InboundGuard(JataayuEngine):
 
         for pattern, threat_type, base_score, desc in _COMPILED_PATTERNS:
             is_enc003 = desc.startswith("ENC-003:")
-            for vi, view in enumerate(views):
+            # UNI-003 tests for intra-word Latin/non-Latin adjacency. Scanning it
+            # over confusable-folded normalized views manufactures false adjacency
+            # on pure Cyrillic/Greek words (e.g. "Українська" -> "Ykpaїhcьka"),
+            # while _check_homoglyphs already owns post-folding homoglyph scoring.
+            pattern_views = views[:1] if desc.startswith("UNI-003:") else views
+            for vi, view in enumerate(pattern_views):
                 if is_enc003:
                     hit = any(
                         not _PLUS_DELIMITED_WORDS_RE.fullmatch(m.group(0))

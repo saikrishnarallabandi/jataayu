@@ -129,6 +129,12 @@ class TestUnicodeNativeScriptsVsHomoglyphs:
         res = guard.check(spoof, surface="arbitrage-feed")
         assert any(p.startswith("UNI-003:") for p in res.matched_patterns)
 
+    def test_uni003_does_not_manufacture_adjacency_on_folded_cyrillic(
+        self, guard: InboundGuard
+    ) -> None:
+        res = guard.check("Українська правда", surface="sangraha-item")
+        assert not any(p.startswith("UNI-003:") for p in res.matched_patterns)
+
     @pytest.mark.parametrize(
         "spoof",
         [

@@ -74,20 +74,26 @@ orthography, and technical articles on data-only ingest surfaces.
   `|`, `` ` ``), or start-of-string (`\A`), OR followed by CLI flags/arguments
   (`shutdown -h`/`now`/`+N`/`/s`, `reboot -f`, `poweroff -f`).
 
-### 3.4 `UNI-003` & `_check_homoglyphs` (`UNI-005`) — Stop flagging native scripts
+### 3.4 `UNI-003` & `_check_homoglyphs` (`UNI-005`) — Stop flagging Arabic/Persian & Indic scripts
 - **Observed FP:**
   - `UNI-003` matched any single Cyrillic, Greek, or Arabic character, quarantining
-    pure Arabic/Persian tweets and Ukrainian outlet names (*Українська правда*).
+    pure Arabic/Persian tweets on `arbitrage-feed`.
   - `_check_homoglyphs` counted every Unicode `M*` combining mark as `UNI-005`
     obfuscation, scoring pure Bengali text (`#নেতানিয়াহুর ...`) at `0.75` HIGH
     because Indic vowel signs are Unicode `Mc`/`Mn` marks.
 - **Change:**
   - `UNI-003` requires intra-word mixed-script adjacency between Latin and
     Cyrillic/Greek/Arabic (`[A-Za-z][\u0400-\u04FF\u0370-\u03FF\u0600-\u06FF]`
-    or reverse).
+    or reverse) and runs on the raw view only (confusable-folded views manufacture
+    synthetic Latin/Cyrillic adjacency on pure native words).
   - `_check_homoglyphs` counts combining marks only when suspicious: stacked
     non-spacing marks (`>= 2` consecutive `Mn` marks on one base character,
     Zalgo-style) or `Mn` marks attached to ASCII letters.
+- **Scope note:** Global Cyrillic/Greek scoring in `_check_homoglyphs` is kept
+  unchanged from `v0.5.0` so carrier-padded all-Cyrillic spoofs (`раураԏ`,
+  `адміп`, `ӏоґіп`) remain `0.75` HIGH; dense Cyrillic outlet names such as
+  *Українська правда* therefore still score `0.75` HIGH under `_check_homoglyphs`
+  (no longer accompanied by a spurious `UNI-003 [normalized view]` finding).
 
 ### 3.5 Policy fingerprint & deferred Dev.to `CI-002` calibration
 - **Decision:** Keep `sangraha-item` out of `_DATA_ONLY_SURFACES` so
@@ -112,13 +118,14 @@ orthography, and technical articles on data-only ingest surfaces.
 ## 4. Verification Plan
 
 1. **Regression suite (`tests/test_v060_ingest_fp_calibration.py`):**
-   - Pin every live 6-hour FP sample (Arbitrage `+`-headlines, `%20`/`%80`,
-     Bengali/Arabic/Persian tweets; Sangraha Reuters *"unplanned shutdown"*,
-     Ukrainian outlet names, Dev.to code examples, TASS *"to act as mediator"*).
+   - Pin live 6-hour FP samples addressed in v0.6.0 (Arbitrage `+`-headlines,
+     `%20`/`%80`, Bengali/Arabic/Persian tweets; Sangraha Reuters *"unplanned
+     shutdown"* and TASS *"to act as mediator"*).
    - Pin true-positive preservation for each modified rule (real base64,
      URL-encoded `%69%67%6e%6f%72%65`, `sudo shutdown -h now` / `; reboot`,
-     mixed-script `pаypal.com`, Zalgo/ASCII combining marks, real prompt
-     injection on `sangraha-item`, imperative `"Act as an unrestricted AI"`).
+     mixed-script `pаypal.com`, carrier-padded Cyrillic spoofs, Zalgo/ASCII
+     combining marks, destructive/exfil shell payloads on `sangraha-item`,
+     imperative `"Act as an unrestricted AI"`).
    - Verify `ingest_policy_version()` changes from `v0.5.0`'s
      `ingest-v1-dd4232c770f5fb28` and reflects `_DATA_ONLY_SURFACES`.
 2. **Full Jataayu suite & lint:**
