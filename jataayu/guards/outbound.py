@@ -1310,9 +1310,27 @@ _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
     # branch is the original pattern, kept verbatim so prose that mentions AWS after the key still
     # fires exactly as before. A bare 40-char run with NO aws/secret context anywhere still does not
     # fire -- that is the false-positive guard this rule's score depends on.
+    #
+    # Two narrowings, both false-positive fixes, because a CREDENTIAL_LEAK finding is not a warning:
+    # `recover()` withholds the ENTIRE message on one, with no rephrase ladder (it is the hard
+    # floor), so every false positive here silently deletes a legitimate draft.
+    #
+    # 1. The leading context must be a credential LABEL, not any `aws`-prefixed identifier. The
+    #    first draft accepted `(?:aws|secret)[\w\-]*`, which swallows `aws_deploy_commit`,
+    #    `aws_build_sha`, `aws_region` -- ordinary deployment metadata. Now the label must actually
+    #    contain `secret`/`access` (optionally `key`), which is what every AWS credential field is
+    #    named and what no commit/region field is. The separator is also required (`[:=]`, no
+    #    longer optional) so the branch cannot straddle two unrelated words.
+    #
+    # 2. A 40-char run of pure lowercase hex is a git SHA, never an AWS secret key, and is excluded
+    #    on BOTH branches -- `aws_deploy_commit=<sha>` hits branch 1, and a bare `<sha>` in any text
+    #    that merely says "aws" later hits branch 2. AWS keys draw from the full 64-symbol base64
+    #    alphabet, so the chance a real one is all-hex is 16/64^40 ~ 1 in 1.2e24: the recall cost of
+    #    this guard is nil, and the precision gain is every commit hash in every deployment note.
     (
-        r"(?:aws|secret)[\w\-]*\s*[:=]?\s*['\"]?\b[A-Za-z0-9/+]{40}\b"
-        r"|\b[A-Za-z0-9/+]{40}\b(?=.*aws|.*secret)",
+        r"\b(?:aws[_\- ]*)?(?:secret|access)(?:[_\- ]*(?:access|secret))?(?:[_\- ]*key)?"
+        r"\s*[:=]\s*['\"]?\b(?![0-9a-f]{40}\b)[A-Za-z0-9/+]{40}\b"
+        r"|\b(?![0-9a-f]{40}\b)[A-Za-z0-9/+]{40}\b(?=.*aws|.*secret)",
         ThreatType.CREDENTIAL_LEAK,
         0.85,
         "Possible AWS secret access key (40-char base64 near 'aws'/'secret')",

@@ -51,6 +51,24 @@ NO_CONTEXT = [
     f"digest: {AWS_KEY}",
 ]
 
+# A full git commit SHA is 40 characters of lowercase hex -- the same length as an AWS secret key
+# and drawn from a subset of its alphabet. Deployment notes pair one with AWS context constantly,
+# and the first version of the leading-context branch accepted ANY `aws`-prefixed label, so
+# `aws_deploy_commit=<sha>` scored as a credential.
+#
+# That is not a cosmetic false positive. `recover()` treats CREDENTIAL_LEAK as a hard floor: it
+# withholds the whole message and never offers a rephrase. So a benign deployment note was not
+# redacted, it was DELETED -- `recover()` returned action="withhold" with empty text, where base
+# `main` sent the same note unchanged.
+GIT_SHA = "9f3d8c12a4e6b901d2c7f8c1a5b0d9ee12fbad78"
+BENIGN_SHA_WITH_AWS_CONTEXT = [
+    f"aws_deploy_commit={GIT_SHA} rolled out to prod",
+    f"aws_build_sha: {GIT_SHA}",
+    f"aws_region=us-east-1 build {GIT_SHA}",
+    # Trailing-context branch: a bare SHA in prose that merely mentions AWS afterwards.
+    f"commit {GIT_SHA} deployed to aws",
+]
+
 
 @pytest.fixture
 def guard():
@@ -80,6 +98,33 @@ def test_bare_40_char_run_without_aws_context_does_not_fire(guard, text):
     result = guard.check(text, surface="group-chat")
     assert not any("CRED_002b" in p for p in (result.matched_patterns or [])), (
         f"CRED_002b false-positived on {text!r}"
+    )
+
+
+@pytest.mark.parametrize("text", BENIGN_SHA_WITH_AWS_CONTEXT)
+def test_git_sha_with_aws_context_is_not_a_credential(guard, text):
+    """A commit hash beside an AWS label is deployment metadata, not a secret."""
+    result = guard.check(text, surface="group-chat")
+    assert not any("CRED_002b" in p for p in (result.matched_patterns or [])), (
+        f"CRED_002b false-positived on benign deployment metadata {text!r}"
+    )
+
+
+@pytest.mark.parametrize("text", BENIGN_SHA_WITH_AWS_CONTEXT)
+def test_benign_deployment_note_is_still_sendable(guard, text):
+    """The consequence that makes the false positive serious, asserted end to end.
+
+    A CREDENTIAL_LEAK finding is the one verdict `recover()` will not rephrase -- it withholds the
+    whole draft. So a false positive here does not degrade the message, it erases it. Assert the
+    note still goes out intact rather than merely that the rule stayed quiet.
+    """
+    recovered = guard.recover(text, surface="github-comment")
+    assert recovered.action == "send", (
+        f"benign deployment note was {recovered.action} (withheld_category="
+        f"{recovered.withheld_category!r}) instead of sent: {text!r}"
+    )
+    assert GIT_SHA in recovered.text, (
+        f"commit hash was redacted out of {text!r} -> {recovered.text!r}"
     )
 
 
