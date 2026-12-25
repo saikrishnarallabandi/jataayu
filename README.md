@@ -336,6 +336,24 @@ fails the build if a published number stops matching its file. Only the egress r
 re-run under `--repeat`, so only it carries per-run values; the other two are single-pass numbers
 and are labelled as such rather than presented as medians.
 
+**What that check does and does not prove.** It compares the table to the artifact, so a figure
+cannot drift from the file it cites. It cannot tell you *who produced the file*. Of the three
+artifacts this table cites, exactly one — `benchmarks/results/egress_v1.json`, via the
+`egress_channel_detection` row — carries a `git_sha` and timed steps (`d513f20`, re-run
+2026-12-06). The rows for `effect_boundary_v1.json` and `outbound_privacy_v1.json` are
+`provenance: "unattributed"` — their runners write the artifact but record no row — and both
+artifacts are unchanged since `e3abc9c` (2026-07-19). So for two of the three figures the build
+enforces internal consistency, not reproducibility: it will catch a mistyped number, and it will
+not catch an artifact that has gone stale against the code that produced it. Treat the egress row
+as the attributable one and the other two as last-measured-in-July until they are re-run through
+the instrumented path.
+
+Two `RESULTS.jsonl` rows are instrumented, not one: `egress_channel_detection` and
+`effect_boundary_preview` (`78ade31`). The second is not in scope here — it attributes
+`benchmarks/results/sink_overhead.json`, which this table does not cite. The prefix is a trap:
+`effect_boundary_preview` is `recorded` while every `effect_boundary_v1`-named row, including the
+one behind this table's first figure, is `unattributed`.
+
 | Guard | mean | p99 | repeat | corpus | reproduce |
 |---|---|---|---|---|---|
 | **Effect boundary** (`jataayu_authorize_action`) | **0.0227 ms** | 0.058 ms | 1 (single pass) | 300 actions | `python benchmarks/run_effect_boundary_bench.py --dataset benchmarks/data/effect_boundary_v1.jsonl --baselines none detector effect both --out benchmarks/results/effect_boundary_v1.json` |
