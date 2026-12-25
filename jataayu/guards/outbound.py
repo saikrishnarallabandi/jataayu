@@ -1209,7 +1209,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         r"|parkinson'?s|dementia|lupus|cirrhosis|leukemia|lymphoma)\b"
         # A condition used as a topic modifier starts a different noun phrase, not
         # another diagnosis: "diabetes and cancer research is his top priority".
-        r"(?!\s+(?:research|awareness|fundraising|education|prevention)\b))*",
+        r"(?![^\S\r\n\v\f\x85\u2028\u2029]+(?:research|awareness|fundraising|education|prevention)\b))*",
         ThreatType.PRIVACY_VIOLATION,
         # Scored ABOVE the 0.82 family rule, and that is load-bearing, not a judgement that
         # this is the more severe finding. `_regex_redact` applies patterns highest-score

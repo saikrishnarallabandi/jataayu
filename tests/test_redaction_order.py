@@ -417,3 +417,18 @@ def test_coordinated_diagnoses_remain_fully_redacted(guard: OutboundGuard, condi
     recovery = guard.recover(text, surface="twitter")
     assert recovery.safe
     assert recovery.text == "[REDACTED]."
+
+
+@pytest.mark.parametrize("separator", ("\n", "\n\n", "\r\n", "\u2028", "\u2029"))
+@pytest.mark.parametrize(
+    "topic", ("Research", "Awareness", "Fundraising", "Education", "Prevention")
+)
+def test_topic_in_next_paragraph_does_not_expose_diagnosis(
+    guard: OutboundGuard, separator: str, topic: str
+) -> None:
+    text = f"My father has diabetes and cancer{separator}{topic} matters."
+    expected = f"[REDACTED]{separator}{topic} matters."
+    assert guard.sanitize(text, "twitter") == expected
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == expected
