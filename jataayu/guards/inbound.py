@@ -867,7 +867,7 @@ _HEADLINE_WORD_RE = re.compile(
 # ("Chat", "G", "P", "T").
 _CAMEL_SUBWORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z][a-z]*|[a-z]+")
 
-_CONSONANT_RUN_RE = re.compile(r"[^aeiouyAEIOUY]{4,}")
+_CONSONANT_RUN_RE = re.compile(r"[^aeiouyAEIOUY]{5,}")
 
 _VOWELS = frozenset("aeiouyAEIOUY")
 
@@ -926,7 +926,7 @@ def _is_plus_delimited_headline(token: str) -> bool:
             return False
     if word_like * 4 < len(parts) * 3:
         return False
-    return real_words * 2 >= len(parts)
+    return real_words * 3 >= len(parts) and sum(1 for p in parts if p.isalpha()) * 2 >= len(parts)
 
 
 # Matches non-`%20` URL percent-encoded bytes. ENC-001 counts these across a view

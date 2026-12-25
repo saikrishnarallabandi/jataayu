@@ -30,6 +30,8 @@ class TestEnc003PlusDelimitedHeadlines:
             "Sale+of+Meta+smart+glasses+banned+in+Netherlands",
             "YouTube+and+LinkedIn+expand+ChatGPT+ad+controls+across+Europe",
             "Airlines+cancel+hundreds+of+flights+across+northwest+Europe+amid+storms",
+            "Major+earthquake+hits+northwest+Japan+overnight",
+            "NATO+EU+UN+and+US+back+UK+peacekeeping+plan",
         ],
     )
     def test_ifttt_plus_headlines_not_quarantined(self, headline: str) -> None:
