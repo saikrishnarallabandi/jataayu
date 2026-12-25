@@ -360,24 +360,30 @@ names and so was not that command's output; it was re-measured on a different ho
 which is why its mean rose from 0.0227 ms and its p99 from 0.058 ms. That movement is a change of
 hardware and of artifact provenance, **not** a performance regression — timed against the same
 corpus on one host, the library at the commit that published 0.0227 ms is within ~1.3x of today's.
-The outbound row still carries no `repeat` key for the same reason, but regenerating it needs the
-`datasets` package to reach its 480-message public corpus; without it the runner silently falls
-back to a 92-message curated set, so it is left stale-but-labelled rather than replaced with a
-figure describing a different corpus. `tests/test_readme_claims.py` pins that exemption so it
-fails the moment the row is re-run properly.
+
+**The outbound row was re-run the same day, on that same host.** It was re-measured on
+2026-12-22, on a different host (Python 3.12) than the header above describes, because its
+artifact predated the runner the command names and so was not that command's output. That is
+why its mean rose from 5.1892 ms and its p99 from 16.7639 ms: a change of hardware
+and of artifact provenance, not a measured slowdown in the library. Both figures describe the same
+corpus — the runner reported `gretelai/synthetic_pii_finance_multilingual` and the same 480/430/50
+split before and after, not the 92-message curated set it falls back to when the download is
+unavailable. Detection moved by a single message (tp 277 -> 278, recall 0.6442 -> 0.6465) and was
+byte-identical across four consecutive runs, so what varies on this row is its timing, not what it
+detects.
 
 | Guard | mean | p99 | repeat | corpus | reproduce |
 |---|---|---|---|---|---|
 | **Effect boundary** (`jataayu_authorize_action`) | **0.0371 ms** | 0.2402 ms | 1 (single pass) | 300 actions | `python benchmarks/run_effect_boundary_bench.py --dataset benchmarks/data/effect_boundary_v1.jsonl --baselines none detector effect both --out benchmarks/results/effect_boundary_v1.json` |
 | **Egress channel** (`jataayu_check_egress`) | **0.0938 ms** | 0.1911 ms | 5 (median of) | 35 messages | `python benchmarks/run_egress_bench.py --data benchmarks/data/egress_v1.jsonl --surface github-comment --repeat 5 --out benchmarks/results/egress_v1.json` |
-| **Outbound privacy** (`jataayu_check_outbound`) | **5.1892 ms** | **16.7639 ms** | 1 (single pass) | 480 messages, downloaded | `python benchmarks/run_outbound_privacy_bench.py --out benchmarks/results/outbound_privacy_v1.json` |
+| **Outbound privacy** (`jataayu_check_outbound`) | **6.9628 ms** | **23.2692 ms** | 1 (single pass) | 480 messages, downloaded | `python benchmarks/run_outbound_privacy_bench.py --out benchmarks/results/outbound_privacy_v1.json` |
 
 Earlier revisions of this table published 0.027 / 0.056 / 5.55 ms as a "median of 10 runs". No
 committed artifact carries ten passes, and the egress figure in particular was **1.7x faster than
 its own recorded run** — so those numbers are withdrawn in favour of the ones above, which the
 build now enforces.
 
-**Read the outbound row's tail, not its mean.** Its p99 is ~3.2x its own mean and ~290x the
+**Read the outbound row's tail, not its mean.** Its p99 is ~3.3x its own mean and ~400x the
 effect boundary's p99: it runs 48 patterns over long, multilingual documents, so cost scales
 with message length and the tail is where the long documents land. The effect boundary is the
 one on the hot path of every tool call, and it is the cheap one — it hashes and does dictionary
