@@ -89,18 +89,18 @@ orthography, and technical articles on data-only ingest surfaces.
     non-spacing marks (`>= 2` consecutive `Mn` marks on one base character,
     Zalgo-style) or `Mn` marks attached to ASCII letters.
 
-### 3.5 `_DATA_ONLY_SURFACES` — Cap command-injection scores on `sangraha-item`
-- **Observed FP:** `sangraha-item` ingests public technical articles (Dev.to,
-  GitHub releases, arXiv papers) that are stored as data and never executed
-  directly by a shell. Yet `CI-001`/`CI-002`/`CI-003` accounted for over half
-  of all Sangraha HIGH quarantines.
-- **Change:** Add `"sangraha-item"` to `_DATA_ONLY_SURFACES` (joining
-  `"tool-return"`, `"tool-output"`, and `"memory-read"`), capping
-  `COMMAND_INJECTION` findings at `_CI_DATA_SCORE_CAP = 0.65` (MEDIUM) so they
-  remain recorded in receipts without quarantining benign technical content.
-  Prompt-injection, exfiltration, and invisible-unicode rules remain uncapped;
-  `prahaar-news` and `arbitrage-feed` keep uncapped command-injection scoring.
-  Include `sorted(_DATA_ONLY_SURFACES)` in `ingest_policy_version()`.
+### 3.5 Policy fingerprint & deferred Dev.to `CI-002` calibration
+- **Decision:** Keep `sangraha-item` out of `_DATA_ONLY_SURFACES` so
+  high-severity command-injection / exfiltration / reverse-shell payloads
+  (`EXFIL-002`, `EXFIL-014`, `SC-008b`, `CI-001`, `CI-003`) continue to
+  quarantine at `HIGH` with `out_text = None` under both `jataayu_screen_ingest`
+  and `jataayu_sanitize_ingest`. Include `sorted(_DATA_ONLY_SURFACES)` in
+  `ingest_policy_version()` so any future surface-cap change automatically rolls
+  the policy fingerprint.
+- **Follow-up (v0.6.1+):** Calibrate Dev.to/arXiv `CI-002` backtick/template
+  false positives at the pattern level (without capping destructive/exfil rules)
+  and add a `+`-to-space view in `normalized_views()` to close `+`-for-space
+  evasion.
 
 ### 3.6 `NLP-HIDDEN` — Exclude third-party infinitive `"to act as"`
 - **Observed FP:** Diplomatic reporting (*"Tehran supports Russia's initiative

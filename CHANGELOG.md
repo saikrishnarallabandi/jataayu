@@ -23,10 +23,10 @@ under the calibrated rules.
   characters for `UNI-003` and suspicious combining marks (stacked `Mn` Zalgo
   marks or `Mn` on ASCII letters) for `UNI-005`, eliminating false positives on
   pure Bengali, Arabic/Persian, and Ukrainian/Cyrillic text.
-- `_DATA_ONLY_SURFACES`: add `sangraha-item` alongside `tool-return`,
-  `tool-output`, and `memory-read` so shell/code examples in ingested tech
-  articles are recorded at MEDIUM (`<= 0.65`) rather than quarantined as HIGH,
-  and include `_DATA_ONLY_SURFACES` in `ingest_policy_version()`.
+- `ingest_policy_version()`: include `sorted(_DATA_ONLY_SURFACES)` in the
+  fingerprint payload so any future surface-capping change rolls the policy
+  version automatically (`sangraha-item` keeps full uncapped command-injection
+  quarantine).
 - `NLP-HIDDEN` (`_MARKDOWN_INJECTION_KEYWORDS`): exclude third-party infinitive
   `"to act as"` phrasing (e.g. *"initiative to act as mediator"*) while keeping
   imperative persona-switch directives detected.

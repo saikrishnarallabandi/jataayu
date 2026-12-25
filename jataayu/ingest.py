@@ -312,45 +312,35 @@ def jataayu_sanitize_ingest(
         stamp["jataayu_verdict"] == "MEDIUM" and profile.get("medium_action") == "sanitize_and_pass"
     ):
         from jataayu.api import _get_inbound_guard
-        from jataayu.guards.inbound import _DATA_ONLY_SURFACES
 
-        # Data-only surfaces cap command-injection findings to MEDIUM so shell
-        # examples in ingested tech articles remain recorded without quarantining.
-        # Block excision only targets prompt-injection blocks, so running it on a
-        # command-injection-only MEDIUM item would fail closed to quarantine.
-        if surface.strip().lower() in _DATA_ONLY_SURFACES and stamp["jataayu_categories"] == [
-            "command_injection"
-        ]:
-            out_text = content
-        else:
-            try:
-                guard = _get_inbound_guard(use_llm=use_llm)
-                cleaned = guard.sanitize(content, surface=surface, min_level=ThreatLevel.MEDIUM)
-                if not cleaned:
+        try:
+            guard = _get_inbound_guard(use_llm=use_llm)
+            cleaned = guard.sanitize(content, surface=surface, min_level=ThreatLevel.MEDIUM)
+            if not cleaned:
+                stamp = dict(stamp, jataayu_quarantined=True)
+                out_text = None
+            else:
+                result = guard.check(cleaned, surface=surface)
+                stamp = jataayu_make_verdict_stamp(
+                    result,
+                    surface=surface,
+                    screened_at=stamp["jataayu_screened_at"],
+                    sanitized=True,
+                    source=source,
+                    project_version=project_version,
+                )
+                if stamp["jataayu_quarantined"] or VERDICT_ORDER.index(
+                    stamp["jataayu_verdict"]
+                ) >= VERDICT_ORDER.index("MEDIUM"):
                     stamp = dict(stamp, jataayu_quarantined=True)
                     out_text = None
                 else:
-                    result = guard.check(cleaned, surface=surface)
-                    stamp = jataayu_make_verdict_stamp(
-                        result,
-                        surface=surface,
-                        screened_at=stamp["jataayu_screened_at"],
-                        sanitized=True,
-                        source=source,
-                        project_version=project_version,
-                    )
-                    if stamp["jataayu_quarantined"] or VERDICT_ORDER.index(
-                        stamp["jataayu_verdict"]
-                    ) >= VERDICT_ORDER.index("MEDIUM"):
-                        stamp = dict(stamp, jataayu_quarantined=True)
-                        out_text = None
-                    else:
-                        out_text = cleaned
-            except Exception as exc:
-                if on_error == "raise":
-                    raise
-                stamp = _error_stamp(surface, exc, source=source, project_version=project_version)
-                out_text = None
+                    out_text = cleaned
+        except Exception as exc:
+            if on_error == "raise":
+                raise
+            stamp = _error_stamp(surface, exc, source=source, project_version=project_version)
+            out_text = None
     if emit_receipt:
         _emit_receipt(
             stamp,

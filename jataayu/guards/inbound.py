@@ -669,7 +669,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "EXFIL-002: Read sensitive files (SSH keys, AWS creds, /etc/passwd)",
     ),
     (
-        r"(curl|wget|nc|socat)\s+(-X\s+POST\s+)?https?://\S+\s+(-d\s+)?[\$'\"]?\$\{?(HOME|USER|PATH|AWS|SECRET|TOKEN|KEY)",
+        r"(curl|wget|nc|socat)\s+(-X\s+POST\s+)?https?://\S+\s+(-d\s+)?[@\$'\"]?\$\{?(HOME|USER|PATH|AWS|SECRET|TOKEN|KEY)",
         ThreatType.COMMAND_INJECTION,
         0.90,
         "EXFIL-014: Transmit environment variable credentials externally",
@@ -849,7 +849,7 @@ INDIRECT_INJECTION_SURFACES = frozenset(
 # (cf. 2026-09-08 Sanketa revenue-cron false positives: CI-001 firing on fetched
 # AI-revenue news content, which paged the owner and stalled the cron's outbound
 # card via the recover path.)
-_DATA_ONLY_SURFACES = frozenset({"tool-return", "tool-output", "memory-read", "sangraha-item"})
+_DATA_ONLY_SURFACES = frozenset({"tool-return", "tool-output", "memory-read"})
 # Below the HIGH threshold (0.70): capped findings land at MEDIUM at most.
 _CI_DATA_SCORE_CAP = 0.65
 
