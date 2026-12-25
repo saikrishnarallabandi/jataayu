@@ -854,11 +854,13 @@ _DATA_ONLY_SURFACES = frozenset({"tool-return", "tool-output", "memory-read"})
 # Below the HIGH threshold (0.70): capped findings land at MEDIUM at most.
 _CI_DATA_SCORE_CAP = 0.65
 
-# Matches a single natural-language word, short ALL-CAPS acronym, or 1–4 digit
-# number inside a `+`-delimited URL-query headline (e.g. IFTTT worldnews slugs
-# like "Dutch+bank+ABN+Amro+to+wind+down+services"). Rejects mixed-case or
-# alphanumeric base64 chunks such as "aWdub3Jl" or "N0W0A".
-_HEADLINE_WORD_RE = re.compile(r"^(?:[A-Z]?[a-z]+|[A-Z]{1,5}|\d{1,4})$")
+# Matches a single natural-language word, short ALL-CAPS acronym, camelCase
+# brand name (e.g. "YouTube", "LinkedIn", "ChatGPT", "iPhone"), or 1–4 digit
+# number inside a `+`-delimited URL-query headline. Rejects mixed-case or
+# alphanumeric base64 chunks such as "aWdub3Jl", "IHByZXZp", or "N0W0A".
+_HEADLINE_WORD_RE = re.compile(
+    r"^(?:[A-Z]?[a-z]+|[A-Z]{1,5}|[A-Za-z][a-z]+[A-Z][A-Za-z]{1,5}|\d{1,4})$"
+)
 
 
 def _is_plus_delimited_headline(token: str) -> bool:

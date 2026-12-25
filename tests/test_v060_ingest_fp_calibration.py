@@ -26,6 +26,7 @@ class TestEnc003PlusDelimitedHeadlines:
             "Judge+bans+sale+of+Meta+glasses+in+the+Netherlands+[Dutch]",
             "Dutch+bank+ABN+Amro+to+wind+down+services+to+the+ICC+to+avoid+U.S.+sanctions",
             "Sale+of+Meta+smart+glasses+banned+in+Netherlands",
+            "YouTube+and+LinkedIn+expand+ChatGPT+ad+controls+across+Europe",
         ],
     )
     def test_ifttt_plus_headlines_not_quarantined(self, headline: str) -> None:
