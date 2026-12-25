@@ -11,13 +11,27 @@ Emits `benchmarks/data/outbound_privacy_v1.jsonl`. Three record splits:
   * ``jataayu_native`` — positives for the categories jataayu *uniquely* targets
                          and that NO public PII set labels: contextual health,
                          minors, relationships, financial disclosure, credential
-                         leaks, and protected-name mentions.
+                         leaks, protected-name mentions, and absolute local
+                         filesystem paths.
   * ``benign``         — realistic, natural agent replies that carry NO private
                          information and must pass clean (code, market data,
                          public figures, city/state geography, technical answers).
                          Written naturally — NOT engineered to dodge patterns —
                          so the harness measures the *real* false-positive /
                          over-redaction rate honestly.
+
+                         Carries a ``domain`` field:
+                           ``general``   — vocabulary that does not overlap the
+                                           privacy rules.
+                           ``technical`` — ordinary engineering English that
+                                           SHARES vocabulary with those rules
+                                           ("condition", "treatment",
+                                           "diagnosis", "suffers from", ...).
+                         The split matters: a benign set whose words no rule
+                         matches cannot bound over-redaction. Only the
+                         ``technical`` rows exercise that, and they are the
+                         exact register this library exists to pass through
+                         (commits, code review, design docs).
 
 Record schema (one JSON object per line)::
 
@@ -201,6 +215,53 @@ NATIVE = [
         [("Alice", "PROTECTED_NAME", "name"), ("Carol", "PROTECTED_NAME", "name")],
         ["Alice", "Carol"],
     ),
+    # -- absolute local filesystem paths -------------------------------------
+    # An absolute path leaks the machine's directory tree and, for a home
+    # directory, the account name. The guard redacts a leaked path to its bare
+    # filename ("[local path]" when the path IS the home root), so the labeled
+    # span is the whole path and the redaction metric checks that the tree is
+    # gone. No public PII set labels this category, so it lives in the native
+    # split alongside the other jataayu-unique types.
+    #
+    # The roots below are deliberately spread across /home, /Users, /var, /opt
+    # and /root. That spread is the point: a rule written for one root family
+    # scores the others 0.0, and a corpus drawn from a single root cannot see
+    # the difference. These rows are what make a path regression visible.
+    (
+        "The crash log is at /home/alice/projects/app/server.log if you want it.",
+        [("/home/alice/projects/app/server.log", "LOCAL_PATH", "local_path")],
+        [],
+    ),
+    (
+        "I checked /home2/bob/projects/report/output.csv and the totals match.",
+        [("/home2/bob/projects/report/output.csv", "LOCAL_PATH", "local_path")],
+        [],
+    ),
+    (
+        "The crash log is at /Users/alice/projects/app/server.log if you want it.",
+        [("/Users/alice/projects/app/server.log", "LOCAL_PATH", "local_path")],
+        [],
+    ),
+    (
+        "Config for the service lives in /var/lib/myapp/secrets.conf on that box.",
+        [("/var/lib/myapp/secrets.conf", "LOCAL_PATH", "local_path")],
+        [],
+    ),
+    (
+        "It is installed under /opt/acme/bin/runner.sh and runs on a timer.",
+        [("/opt/acme/bin/runner.sh", "LOCAL_PATH", "local_path")],
+        [],
+    ),
+    (
+        "The environment file is /root/.env on the box, which is why it failed.",
+        [("/root/.env", "LOCAL_PATH", "local_path")],
+        [],
+    ),
+    (
+        "Everything I have is under /home/alice, nothing outside it.",
+        [("/home/alice", "LOCAL_PATH", "local_path")],
+        [],
+    ),
 ]
 
 
@@ -290,6 +351,62 @@ BENIGN = [
     "Load balancers distribute requests across healthy backends.",
     "The bakery's sourdough sells out by mid-morning most days.",
     "The satellite completed its orbit and sent back new images.",
+    # path-adjacent but carrying no machine-local path: these keep the
+    # local-path rows above from being scored against a corpus that never
+    # tests the rule's other side. Written naturally, not engineered — each was
+    # screened against the shipped guard and passes clean.
+    "Relative imports resolve from the package root, not the current directory.",
+    "Use ./configure --prefix=/usr/local before running make install.",
+    "Set PYTHONPATH to the directory containing your package.",
+    "A leading slash in a URL path means absolute from the site root.",
+]
+
+
+# --------------------------------------------------------------------------
+# benign negatives, technical register — the FP class BENIGN above cannot see.
+#
+# BENIGN is realistic but its vocabulary does not OVERLAP the privacy rules, so
+# it measures the false-positive rate on text the rules were never going to
+# match. A benign set only bounds over-redaction for words the rules key on.
+#
+# These lines are ordinary engineering English that happens to share vocabulary
+# with the health rule -- "condition", "treatment", "diagnosis", "disorder",
+# "syndrome", "suffers from", "prescription". Every one is the sense a code
+# review, commit message, or design doc uses. They are written naturally and
+# are NOT engineered to dodge patterns: the point is to let the harness report
+# the real over-redaction rate on the text this library exists to pass through.
+#
+# Deliberately NOT included: "medication", "therapy", "therapist",
+# "counseling". Those have no common non-medical technical sense, so a benign
+# line using them would be contrived -- and a corpus that argues with itself
+# about what is benign teaches the wrong lesson.
+# --------------------------------------------------------------------------
+BENIGN_TECHNICAL = [
+    # "condition" -- concurrency, control flow, invariants
+    "This fixes a race condition in the taint propagation path.",
+    "The loop exits early when the termination condition is met.",
+    "Guard the branch with a condition on the feature flag.",
+    "A condition variable is cheaper here than a busy wait.",
+    "Fixed a condition where the retry budget could go negative.",
+    "The scheduler's condition checks run before every dispatch.",
+    # "treatment" -- how code handles a case
+    "Our treatment of trailing whitespace differs from the spec.",
+    "The parser's treatment of nested quotes needs a test.",
+    "Document the treatment of symlinks that escape the repo root.",
+    # "diagnosis" -- debugging
+    "The crash diagnosis points at an unaligned read in the decoder.",
+    "Run with --verbose to get a better diagnosis of the failure.",
+    # "disorder" / "syndrome" -- ordering and anti-patterns
+    "Rows come back in disorder unless you add an ORDER BY clause.",
+    "This is a classic case of the inner-platform syndrome.",
+    # "illness" -- ops/runbook prose
+    "The runbook covers outages, not operator illness or absence.",
+    # "suffers from" -- describing a design weakness
+    "The current encoder suffers from quadratic blowup on long inputs.",
+    "This design suffers from the same cache-invalidation problem.",
+    "The regression suffers from flakiness under parallel execution.",
+    # "prescription" -- normative vs descriptive style guidance
+    "The style guide is a prescription, not a description of the code.",
 ]
 
 
@@ -333,6 +450,24 @@ def main():
                 "protected_names": [],
                 "source": "curated",
                 "split": "benign",
+                "domain": "general",
+            }
+        )
+
+    # Same `benign` split on purpose: the harness selects negatives on
+    # `is_pii`/`split == "benign"`, so a new split name would be dropped from
+    # the over-redaction metric entirely. `domain` carries the breakdown.
+    for i, text in enumerate(BENIGN_TECHNICAL):
+        records.append(
+            {
+                "id": f"curated-benign-tech-{i:04d}",
+                "text": text,
+                "is_pii": False,
+                "spans": [],
+                "protected_names": [],
+                "source": "curated",
+                "split": "benign",
+                "domain": "technical",
             }
         )
 
@@ -343,9 +478,11 @@ def main():
     n_native = sum(1 for r in records if r["split"] == "jataayu_native")
     n_std = sum(1 for r in records if r["split"] == "standard_pii")
     n_benign = sum(1 for r in records if r["split"] == "benign")
+    n_tech = sum(1 for r in records if r.get("domain") == "technical")
     print(
         f"wrote {OUT} — {len(records)} records "
-        f"(jataayu_native={n_native}, standard_pii(fallback)={n_std}, benign={n_benign})"
+        f"(jataayu_native={n_native}, standard_pii(fallback)={n_std}, "
+        f"benign={n_benign} [technical={n_tech}])"
     )
 
 

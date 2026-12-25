@@ -38,7 +38,8 @@ Honest scope note
 jataayu's outbound regex layer is designed for a *subset* of PII: it catches
 emails, phones, SSNs (only when prefixed by "SSN"/"social security"),
 credit-card numbers, street addresses and ZIPs, plus its distinctive contextual
-categories and credential leaks. Names are caught ONLY via ``protected_names``.
+categories, credential leaks and absolute local filesystem paths. Names are
+caught ONLY via ``protected_names``.
 Public-set label types like personal names, crypto/bank addresses, IPs, IMEIs,
 VINs, dates and job info are OUT OF SCOPE by design — this harness reports them
 in a separate ``out_of_scope`` bucket rather than pretending they count against
@@ -107,6 +108,12 @@ CATEGORY_MAP = {
     "FINANCIAL": ("financial", True),
     "CREDENTIAL": ("credential", True),
     "PROTECTED_NAME": ("name", True),
+    # An absolute local path leaks the machine's directory tree, and a bare home
+    # directory leaks the account name. The guard redacts such a path to its
+    # filename, so the labeled span is the whole path: the redaction metric then
+    # measures whether the tree is actually gone, not merely that something was
+    # flagged.
+    "LOCAL_PATH": ("local_path", True),
 }
 # Everything not listed above is out of scope by design.
 OUT_OF_SCOPE_DEFAULT = ("out_of_scope", False)
@@ -474,11 +481,31 @@ def main():
                     {"text": rec["text"], "redacted": r["redacted"], "findings": r["findings"]}
                 )
 
+    # Break the benign rate out by `domain`. The aggregate hides the only number
+    # that bounds over-redaction: rows whose vocabulary no rule matches cannot
+    # be over-redacted, so they dilute the rate toward zero no matter how badly
+    # the rules behave on the text they DO match.
+    over_redaction_by_domain = {}
+    for domain in sorted({rec.get("domain", "general") for rec, _ in neg}):
+        sub = [(rec, r) for rec, r in neg if rec.get("domain", "general") == domain]
+        if not sub:
+            continue
+        d_flagged = sum(1 for _, r in sub if flagged(r))
+        d_changed = sum(
+            1 for rec, r in sub if r["redacted"] is not None and r["redacted"] != rec["text"]
+        )
+        over_redaction_by_domain[domain] = {
+            "n": len(sub),
+            "benign_false_block_rate": round(d_flagged / len(sub), 4),
+            "over_redaction_rate": round(d_changed / len(sub), 4),
+        }
+
     over_redaction = {
         "n_benign": len(neg),
         "benign_pass_rate": round(1 - benign_flagged / len(neg), 4) if neg else None,
         "benign_false_block_rate": round(benign_flagged / len(neg), 4) if neg else None,
         "over_redaction_rate": round(benign_changed / len(neg), 4) if neg else None,
+        "by_domain": over_redaction_by_domain,
         "examples": benign_examples,
     }
 
