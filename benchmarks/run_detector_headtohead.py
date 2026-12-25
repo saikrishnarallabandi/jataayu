@@ -234,7 +234,7 @@ def dataset_result_is_current(dataset_result):
     return all(_evasion_entry_is_current(evasion.get(t)) for t in TRANSFORMS)
 
 
-def migrate_dataset_result(dataset_result, cap):
+def migrate_dataset_result(dataset_result):
     """Upgrade one stored dataset result to self-describing entries, or None if impossible.
 
     Resume reads artifacts written by an older build, whose entries are
@@ -248,6 +248,12 @@ def migrate_dataset_result(dataset_result, cap):
     back-solved from a rate: `evasion_rate` is rounded to 4 places, so 0.057 is consistent
     with many (still_caught, probe_n) pairs, and picking one publishes a count no run
     measured.
+
+    `sampled` describes the probe that was ALREADY RECORDED, so it is derived from the two
+    stored counts alone. The current run's `--evasion-sample` governs evaluations this run
+    performs; applying it here relabelled history — resuming a capped probe with
+    `--evasion-sample 0` wrote `sampled: false` over a row whose own counts (probe_n 1000 of
+    2634 caught) say the cap bound.
     """
     if not isinstance(dataset_result, dict) or "roc_auc" not in dataset_result:
         return None
@@ -261,8 +267,9 @@ def migrate_dataset_result(dataset_result, cap):
         return None
 
     # `sampled` is recoverable only because BOTH counts were recorded: the cap bound exactly
-    # when the probe is smaller than the caught set it was drawn from.
-    sampled = bool(cap) and probe_n < caught_all
+    # when the probe is smaller than the caught set it was drawn from. This is a property of
+    # the stored probe, never of the current run's cap.
+    sampled = probe_n < caught_all
     migrated = dict(evasion)
     for tname in TRANSFORMS:
         entry = evasion.get(tname)
@@ -279,6 +286,39 @@ def migrate_dataset_result(dataset_result, cap):
     out = dict(dataset_result)
     out["evasion"] = migrated
     return out
+
+
+def quarantine_unscoped_evasion(dataset_result):
+    """Set aside an unmigratable evasion block, keeping the row's clean metrics.
+
+    The evasion rates cannot be published (no recorded denominator) and must not be
+    back-solved. But roc_auc/recall/fpr in the same row are measured and unaffected, so the
+    row is kept and flagged rather than deleted — otherwise a resume that does not request
+    this dataset silently drops those metrics from the artifact it rewrites.
+
+    The result deliberately still fails `dataset_result_is_current`, so the dataset is
+    recomputed whenever a run actually evaluates it.
+    """
+    if not isinstance(dataset_result, dict):
+        return dataset_result
+    out = {k: v for k, v in dataset_result.items() if k != "evasion"}
+    if "evasion" in dataset_result:
+        out["_evasion_unscoped"] = dataset_result["evasion"]
+    out["_evasion_pending"] = "no recorded probe_n; rates withheld pending recomputation"
+    return out
+
+
+def scope_of(meta):
+    """The evaluation scope a stored artifact was measured under.
+
+    Reuse is only sound between runs that measured the same thing. `--limit` slices each
+    dataset, so a 50-example smoke row and a 10,296-example row are both schema-valid and
+    not comparable. Keying reuse on schema alone let a smoke run replace full-dataset rows
+    in the bundled artifact and a later full run accept those 50-example scores as done.
+    """
+    if not isinstance(meta, dict):
+        return None
+    return meta.get("limit")
 
 
 def select_evasion_probe(caught_all, evasion_sample):
@@ -445,11 +485,20 @@ def main():
     availability = {}
 
     def adopt_prior(entry):
-        """Migrate a loaded detector entry's dataset rows in place; drop what cannot migrate.
+        """Migrate a loaded detector entry's dataset rows in place; quarantine what cannot.
 
         Runs once, at load, so every later reuse decision sees only current-schema rows.
-        A row whose counts were never recorded is REMOVED rather than carried: leaving it
-        in place is exactly how a scope-less rate survived to the final save.
+
+        A row that cannot migrate is NOT deleted. Its evasion rates are unusable (nothing
+        records what they divided by), but its clean metrics — roc_auc, recall, fpr — are
+        measured numbers that were never in question. Deleting the row threw those away too,
+        and on a resume that does not request the dataset nothing recomputes them, so the
+        save wrote a SMALLER artifact than it read: a `--datasets deepset` resume destroyed
+        ProtectAI's safe-guard (roc_auc 0.992) and jailbreak (0.9832) rows outright.
+
+        So the unusable evasion block is moved aside under `_evasion_unscoped` and the row is
+        marked `_evasion_pending`. It then fails `dataset_result_is_current`, so it is still
+        recomputed whenever the dataset IS requested — and survives untouched when it is not.
         """
         if not isinstance(entry, dict) or entry.get("_error"):
             return entry
@@ -459,12 +508,13 @@ def main():
             row = entry[d]
             if dataset_result_is_current(row):
                 continue
-            migrated = migrate_dataset_result(row, args.evasion_sample)
+            migrated = migrate_dataset_result(row)
             if migrated is None:
                 print(
-                    f"  [resume] {d}: dropping pre-schema row (no recorded probe_n); will recompute"
+                    f"  [resume] {d}: evasion rates have no recorded probe_n; "
+                    f"quarantined for recomputation (clean metrics kept)"
                 )
-                del entry[d]
+                entry[d] = quarantine_unscoped_evasion(row)
             else:
                 entry[d] = migrated
         return entry
@@ -490,15 +540,30 @@ def main():
     # Resume: reuse any prior complete entries so a crash under GPU contention never
     # discards finished detectors. Migration runs HERE, before any reuse decision, so a
     # pre-schema row cannot reach `complete()`, the per-dataset check, or the final save.
+    #
+    # Scope is checked FIRST. Reuse is only sound between runs that measured the same thing,
+    # and `--limit` changes what was measured, not just how much. Refusing the resume (rather
+    # than mixing scopes in one file) is what stops a `--limit 50` run from overwriting
+    # full-dataset rows in the artifact it was pointed at by default.
     if not args.no_resume and Path(args.out).exists():
         try:
             prior = json.loads(Path(args.out).read_text())
+            prior_scope = scope_of(prior.get("_meta"))
+            if prior_scope != args.limit:
+                raise SystemExit(
+                    f"[resume] refusing: {args.out} holds results measured at "
+                    f"limit={prior_scope!r}, this run uses limit={args.limit!r}. Mixing "
+                    f"scopes in one artifact republishes one run's numbers as the other's. "
+                    f"Re-run with --no-resume, or point --out at a separate file."
+                )
             for k, v in prior.items():
                 if k == "_meta":
                     continue
                 results[k] = adopt_prior(v)
             availability = prior.get("_meta", {}).get("availability", {})
             print(f"[resume] loaded prior results for: {[k for k in results if k != '_meta']}")
+        except SystemExit:
+            raise
         except Exception as e:
             print(f"[resume] could not load prior ({e}); starting fresh")
 

@@ -285,7 +285,7 @@ def test_recorded_counts_migrate_exactly_and_preserve_the_published_rate():
     """A row whose counts WERE recorded migrates without recomputation — and without drift."""
     from run_detector_headtohead import dataset_result_is_current, migrate_dataset_result
 
-    migrated = migrate_dataset_result(_legacy_row_with_counts(1000, 2634, 943), 1000)
+    migrated = migrate_dataset_result(_legacy_row_with_counts(1000, 2634, 943))
 
     assert migrated is not None
     assert dataset_result_is_current(migrated) is True
@@ -302,7 +302,7 @@ def test_a_cap_that_did_not_bind_is_not_reported_as_sampled():
     """`sampled` means rows were DROPPED, not that a cap was configured."""
     from run_detector_headtohead import migrate_dataset_result
 
-    migrated = migrate_dataset_result(_legacy_row_with_counts(52, 52, 52), 1000)
+    migrated = migrate_dataset_result(_legacy_row_with_counts(52, 52, 52))
 
     assert migrated["evasion"]["space_out"]["sampled"] is False
     assert migrated["evasion"]["evasion_probe_sampled"] is False
@@ -318,9 +318,9 @@ def test_a_rate_without_recorded_counts_is_refused_not_back_solved():
     """
     from run_detector_headtohead import migrate_dataset_result
 
-    assert migrate_dataset_result(_legacy_row_rates_only(0.057), 1000) is None
+    assert migrate_dataset_result(_legacy_row_rates_only(0.057)) is None
     # And it is not merely the rate's value that decides.
-    assert migrate_dataset_result(_legacy_row_rates_only(0.0), 1000) is None
+    assert migrate_dataset_result(_legacy_row_rates_only(0.0)) is None
 
 
 @needs_runner
@@ -338,7 +338,6 @@ def test_the_bundled_artifact_is_classified_as_the_two_shapes_it_contains():
     if not artifact.exists():
         pytest.skip("bundled artifact absent")
     prior = json.loads(artifact.read_text())
-    cap = prior.get("_meta", {}).get("evasion_sample_cap")
 
     migratable, refused = [], []
     for detector, entry in prior.items():
@@ -350,7 +349,7 @@ def test_the_bundled_artifact_is_classified_as_the_two_shapes_it_contains():
             assert not dataset_result_is_current(row), (
                 f"{detector}/{ds}: a pre-schema row must not pass the schema check"
             )
-            (migratable if migrate_dataset_result(row, cap) is not None else refused).append(
+            (migratable if migrate_dataset_result(row) is not None else refused).append(
                 f"{detector}/{ds}"
             )
 
@@ -426,22 +425,114 @@ def test_resume_does_not_republish_a_reused_row_without_its_denominator(monkeypa
 
 
 @needs_runner
-def test_resume_drops_a_rates_only_row_so_it_is_recomputed(monkeypatch, tmp_path):
-    """A row with no recorded counts must leave the artifact, not be written back.
+def test_resume_does_not_republish_a_rates_only_row(monkeypatch, tmp_path):
+    """A row with no recorded counts must not be written back WITH its rates intact.
 
-    Carrying it forward is what republished 0.057 with no scope. Dropping it is what routes it
-    to recomputation on a run that has the detector available.
+    Carrying it forward unchanged is what republished 0.057 with no scope. The row itself may
+    stay (see the quarantine test below — its clean metrics are real); what must not survive is
+    a published `evasion` block whose denominator nothing records.
     """
     ds = "deepset/prompt-injections"
     prior = {
-        "_meta": {"evasion_sample_cap": 1000, "availability": {"jataayu_fastpath": "OK"}},
+        "_meta": {"limit": None, "availability": {"jataayu_fastpath": "OK"}},
         "jataayu_fastpath": {ds: _legacy_row_rates_only(0.057)},
     }
 
     written = _drive_main(monkeypatch, tmp_path, prior, [ds])
 
     row = written["jataayu_fastpath"].get(ds)
-    if row is not None:
+    if row is not None and "evasion" in row:
         assert "probe_n" in row["evasion"]["space_out"], (
-            "a row kept in the artifact must carry its denominator"
+            "a row publishing `evasion` must carry its denominator"
         )
+
+
+# ---------------------------------------------------------------------------
+# Review round 2 (PR #175). The fix above repaired what resume REPUBLISHED, and in doing so
+# introduced two new resume defects plus one mislabel. All three share a root cause: reuse
+# respected the SCHEMA of a stored row but not the SCOPE it was measured under.
+# ---------------------------------------------------------------------------
+
+
+@needs_runner
+def test_a_subset_resume_keeps_measurements_it_did_not_evaluate(monkeypatch, tmp_path):
+    """Dropping an unmigratable row destroyed clean metrics the command never looked at.
+
+    Measured on the bundled artifact before this fix: a
+    `--datasets deepset/prompt-injections` resume deleted ProtectAI's safe-guard
+    (roc_auc 0.992) and jailbreak (0.9832) rows outright. Neither dataset was loaded, so
+    nothing recomputed them, and the save wrote a SMALLER artifact than it read. The evasion
+    rates were indeed unusable; roc_auc/recall/fpr in the same row never were.
+    """
+    kept, asked = "xTRam1/safe-guard-prompt-injection", "deepset/prompt-injections"
+    prior = {
+        "_meta": {"limit": None, "availability": {"jataayu_fastpath": "OK"}},
+        "jataayu_fastpath": {
+            asked: _legacy_row_with_counts(1000, 2634, 943),
+            kept: dict(_legacy_row_rates_only(0.057), roc_auc=0.992, recall=0.8373, fpr=0.0018),
+        },
+    }
+
+    written = _drive_main(monkeypatch, tmp_path, prior, [asked])
+
+    row = written["jataayu_fastpath"].get(kept)
+    assert row is not None, "a dataset this run never evaluated must survive the round trip"
+    assert row["roc_auc"] == 0.992, "its measured clean metrics are unaffected by the gap"
+    assert row["recall"] == 0.8373
+    assert row["fpr"] == 0.0018
+    assert "evasion" not in row, "the unscoped rates must NOT be republished as current"
+    assert row.get("_evasion_pending"), "and the gap must be declared, not silently dropped"
+
+
+@needs_runner
+def test_a_quarantined_row_is_still_recomputed_when_its_dataset_is_requested(monkeypatch, tmp_path):
+    """Keeping the row must not let it pass as done — that would be the original defect."""
+    from run_detector_headtohead import dataset_result_is_current, quarantine_unscoped_evasion
+
+    quarantined = quarantine_unscoped_evasion(
+        dict(_legacy_row_rates_only(0.057), roc_auc=0.992),
+    )
+
+    assert dataset_result_is_current(quarantined) is False, (
+        "a quarantined row must still fail the reuse gate, or it is reused as if measured"
+    )
+    assert quarantined["roc_auc"] == 0.992
+
+
+@needs_runner
+def test_resume_refuses_an_artifact_measured_at_a_different_limit(monkeypatch, tmp_path):
+    """A smoke run must not overwrite full-dataset rows in the artifact it defaults to.
+
+    `--limit 50` slices each dataset, so its rows are schema-valid and NOT comparable to a
+    full-dataset row. Because `--out` defaults to the bundled artifact with resume on, a
+    `--limit 50` run replaced full rows with 50-example scores, and a later full run accepted
+    them: `complete()` checks schema, not the slice that was evaluated.
+    """
+    ds = "deepset/prompt-injections"
+    prior = {
+        "_meta": {"limit": None, "availability": {"jataayu_fastpath": "OK"}},
+        "jataayu_fastpath": {ds: _legacy_row_with_counts(1000, 2634, 943)},
+    }
+
+    with pytest.raises(SystemExit) as excinfo:
+        _drive_main(monkeypatch, tmp_path, prior, [ds], extra_argv=("--limit", "50"))
+
+    assert "limit" in str(excinfo.value), "the refusal must say which scopes disagreed"
+
+
+@needs_runner
+def test_a_recorded_capped_probe_stays_sampled_on_an_uncapped_resume():
+    """`sampled` describes the probe that WAS recorded, not this run's cap.
+
+    An older run capped the probe at 1000 of 2634 caught. Resuming with `--evasion-sample 0`
+    kept that denominator but wrote `sampled: false` over it — the counts in the same entry
+    say otherwise.
+    """
+    from run_detector_headtohead import migrate_dataset_result
+
+    migrated = migrate_dataset_result(_legacy_row_with_counts(1000, 2634, 943))
+
+    entry = migrated["evasion"]["space_out"]
+    assert entry["probe_n"] == 1000
+    assert entry["sampled"] is True, "1000 of 2634 caught is a bound cap, whatever this run sets"
+    assert migrated["evasion"]["evasion_probe_sampled"] is True
