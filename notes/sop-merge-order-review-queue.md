@@ -1,35 +1,39 @@
 # Merging the open review queue
 
-> **Current landing order — regenerated 2026-12-24, covers clusters 1–13 (all of them).**
-> **12 of the 13 are open; cluster 1 is resolved and needs nothing.**
-> **Queue re-measured 2026-12-24: `main` = `4f73fa7`, 19 open `judith/*` PRs (#151–#176), all
-> `CLEAN` against `main` pairwise. Pairwise-clean is not queue-mergeable — see cluster 13.**
-> **2026-12-24 (cluster 13): the "low-risk" README row in the coverage section at the end is
-> SUPERSEDED. It closed its membership list before #165/#166 opened, so it still advertises #161 as
-> editing a disjoint section when #161 now collides with both at `README.md:336` — and NO ordering
-> of the three resolves it. Key README rows on the HUNK, not the file.**
-> **2026-12-24 (cluster 12): two rows below were stale and are corrected — #155's "land after
-> cluster 5" constraint is WITHDRAWN (it is clean against both pairwise), and #152 × #153 carries a
-> SILENT hazard the old row never named (a duplicated health rule row that re-adds #153's own false
-> positive with the suite green). #155 also carries the group's only credential fix.**
+> **Current landing order — regenerated 2026-12-24 (second pass, after the merge).**
+> **11 of the 13 clusters are RESOLVED and need nothing. Two are live: cluster 6 and cluster 13.**
+>
+> **What changed: 25 PRs were merged on 2026-12-24, and `main` is green — 5329 passed, 1 skipped,
+> 3 xfailed, 0 failed (full `pytest tests/`, import pinned to the tree under test).** Every
+> post-merge fix that clusters 2/3/4/5/7/8/9/10/11 demanded *in the merge commit* did land: #110,
+> #134, #135, #137, #139, #143, #144, #145, #146, #147, #150, #152, #153 and #156 are all merged
+> and nothing they warned about is failing. Those rows are now history, not instructions.
+>
+> **Read this before the table: a row naming a merged PR is not a hazard you can act on.** The
+> previous pass of this section said "12 of the 13 are open" while 9 of its 11 `open` rows pointed
+> at PRs that no longer exist as PRs. That is the exact failure the `State` column was added to
+> prevent, one level up: it tracked whether a *conflict* was fixed but not whether its *PRs* had
+> landed, so the summary kept advertising a 5-PR combined change whose five PRs were already in
+> `main`. **When a PR merges, resolve every row that names it in the same pass** — a merged PR
+> cannot be "landed first".
+>
+> **Queue re-measured 2026-12-24 after the merge: `main` = `4f73fa7`, 20 open `judith/*` PRs
+> (#151–#177), all `MERGEABLE`/`CLEAN` against `main` pairwise. Pairwise-clean is still not
+> queue-mergeable — both live clusters below conflict only against *each other*, and GitHub cannot
+> show that, because it computes mergeability per PR against `main` alone.**
+>
 > This section is rewritten, not appended, every time a cluster is added **or resolved**. If it
 > disagrees with the archaeology below, this section is right. Everything after it is the evidence,
 > kept for the one reviewer who wants to know *why*.
 >
 > | Pair | State | Land first | Then | Guarded by a test? | What goes wrong if resolved naively |
 > |---|---|---|---|---|---|
-> | #147 × #144 | **RESOLVED** — `edfaf99` on #147 | *either* | *either* | **yes**, now | *was* 20 failures in `test_outbound_placeholder_gate.py`; re-measured on the merged pair **3487 passed, 1 skipped, 3 xfailed, 0 failed** (2026-12-20). Nothing to do; cluster 1 |
-> | #110 × #137 | open | **neither — one combined change** | land `#137 + #110` together, with the real fix (revised order, step 3) | **yes — loudly**: 3 tests in #110's `tests/test_composition.py` | **a security regression that #137 ships ALONE** (measured 2026-12-24): on pristine `pr137`, adding a self-contained skill takes an endorsed combo `MALICIOUS → REVIEW` and empties `trust_transfer` — the `continue` strips the combo before the trust-transfer loop reads `risky_combinations`. #137's own 68/68 suite never endorses a skill, so the ceiling collapse is unasserted. **Both** one-line resolutions are wrong and the conflict lands on **whichever is second**; report, do not `continue`, and gate on #110's suite (cluster 2) |
-> | #143 × #134/#135 | open | **neither — one combined change** | land `#134 + #135 + #143 + #146 + #150` as a single reviewed change (revised order, step 2), fixing the `name` round-trip inside it | **no** — no round-trip assertion exists on either branch | **4 failures** in `tests/test_policy_copy_guarantee_exits.py`: `to_dict()` output stops loading — `ValueError: agents.a1: 'name': no guard reads this key` (cluster 3; re-measured 2026-12-19 second pass) |
-> | #134 × #135 | open — **fix written, unowned** | *neither* — fix spans both | apply cluster 4's two test edits **in the merge commit or in whichever PR lands second** | no | **2 failures**, `test_policy_unknown_keys.py::test_every_recognized_key_has_a_near_miss_case` + `test_memory_read_recall_detection.py::test_it_is_not_swept_into_extra` — and the frozenset line alone silences the `ValueError` while leaving `memory_read` non-functional. **The fix is written and measured 2 → 0** (cluster 4); what is missing is a branch it can compile on, not the fix |
-> | #152 × #153 | open — **hazard restated 2026-12-24** | **#152** | #153, keeping **exactly one** `"Health/medical information"` row — **#153's narrowed pattern**, plus #152's three specific rules (cluster 12 §2) | **partly** — #152's order guard catches the ordering error; **nothing catches the duplicated row** | two distinct failure modes. *Loud:* **3 failures** on the naive order (#153's rule left in first position) — `test_specific_rules_precede_the_broad_one`, `test_trigger_first_order_is_caught`, the `diabetes` case of `test_condition_does_not_survive_sanitization`. *Silent, and worse:* both PRs **replace the same base row**, so "keep both" re-adds base's bare-word pattern next to #153's anchored one and **restores the exact `race condition` / `error treatment` false positive #153 exists to delete — suite still green** (cluster 5 + cluster 12 §2) |
-> | #154 × #151 | open — **conflicts; run the generator** | *either* | *either*, then `python benchmarks/data/gen_outbound_privacy_v1.py` | **no** | all 7 `LOCAL_PATH` rows vanish (7 → 0), suite stays green **either way — 3199 passed, both resolutions** |
-> | **#135 × #150** | open — **mandatory order, inside one combined change** | **#135 — mandatory** | `#150` **within** the five-PR change of cluster 3's row, not as a bare pair after it (cluster 7 disposition) | **yes, but it does not guard the order**: #134's `test_memory_read_recall_detection.py` gates cluster 4's fix; nothing fails if #150 lands first | **14 failed, 357 passed** across `test_policy_unknown_keys.py`, `test_memory_read_recall_detection.py`, `test_policy.py`. #150 merges **clean** over cluster 4's fix and the frozenset line **survives** — the tree is broken anyway, because the loader accepts `memory_read` with no dataclass field behind it; at the full queue the shipped `examples/jataayu-policy.example.yml` hard-`ValueError`s. Gate on `'memory_read' in {f.name for f in dataclasses.fields(AgentPolicy)}`, never on the example config loading. Separately: landing #150 first merges #135's change under #150's number and review (cluster 7) |
-> | #139 × #145 | open — **needs a human** | *either* | *either*, then apply cluster 8's two-edit fix | **yes, once the fix lands** — `tests/test_decode_spacing_composition.py`, written and falsification-proven (5 pass with the fix, 2 fail reverted); **it is on no branch yet** | nothing to resolve — the **merged tree is weaker than either PR alone**; post-merge fix required, cluster 8 |
-> | **#156 × #139/#145** | open — **unaudited until 2026-12-22** | *either* of #139/#145 | `#156` last, keeping #145's two-pass docstring + #156's two still-true paragraphs | **no** — no test reads `deshatter.__doc__` | `--theirs` reverts #139 and the tree **does not collect** (`ImportError: _decoded_views`); resolving the hunk with #156's side alone ships a docstring that contradicts its own function (cluster 9) |
-> | **#155 × #152/#153** | open — **order constraint WITHDRAWN 2026-12-24** | ***anywhere in the group***, including first — **#155 is CLEAN against #152 and against #153 pairwise** (cluster 12 §1) | if #152 and #153 are *both* already applied, keep **both** comment rationales (score-order **and** fixpoint) | **no** — comment-only conflict | nothing breaks; dropping either side half-documents a loop with two non-obvious properties. The hunk appears **only once #152 *and* #153 are both applied** — cluster 10 measured it by cascading and read that as a dependency. **It is not one.** Separately: **#155 carries the group's only `aws_secret_access_key` fix, under a corpus-generator title** (cluster 12 §3) |
-> | **#150 × #134** (within cluster 3's five) | open — **fix written + measured** | — | land inside the five-PR change; add the frozenset line **and both test obligations** | **yes, loudly** — 24 failures | **24 failed, 3402 passed**; shipped `examples/jataayu-policy.example.yml` hard-`ValueError`s. Frozenset line alone → **2 failed**; with both test obligations → **3429 passed, 0 failed** (cluster 11) |
-> | **#161 × #165 × #166** | open — **new 2026-12-24; no valid order exists** | **none — all 6 permutations conflict** | land #165 + #166 either order, then in the same merge commit: keep **both** paragraphs (they describe *different* rows), **drop #161's staleness claim**, and clear `_UNREPRODUCIBLE_HERE` | **yes, by design** — #165's *inverted* exemption in `tests/test_readme_claims.py` expires by failing the moment the row is re-run, and #166 **is** that re-run | two failure modes. *Loud:* **1 failed, 21 passed** — `test_single_pass_latency_artifacts_were_written_by_the_command_that_cites_them`; clearing the exemption gives **22 passed** and **5330/1/3** full suite (base 5329/1/3, **+1, zero regressions**). *Silent:* taking #161's side keeps prose asserting both artifacts are unchanged-since-July, **which the same merge falsifies** — no test reads that prose. The coverage row below still calls #161 low-risk (cluster 13) |
+> | #154 × #151 | **LIVE** — conflicts; run the generator | *either* | *either*, then `python benchmarks/data/gen_outbound_privacy_v1.py` | **no** | a real `git` CONFLICT in `benchmarks/data/outbound_privacy_v1.jsonl` (re-confirmed 2026-12-24 post-merge: 103 rows on #151's side, 110 on #154's, both regenerated from the same generator). Resolving by hand instead of regenerating: all 7 `LOCAL_PATH` rows vanish (7 → 0), suite stays green **either way — 3199 passed, both resolutions** (cluster 6) |
+> | **#161 × #165 × #166** | **LIVE** — no valid order exists | **none — all 6 permutations conflict** | land #165 + #166 either order, then in the same merge commit: keep **both** paragraphs (they describe *different* rows), **drop #161's staleness claim**, and clear `_UNREPRODUCIBLE_HERE` | **yes, by design** — #165's *inverted* exemption in `tests/test_readme_claims.py` expires by failing the moment the row is re-run, and #166 **is** that re-run | re-confirmed 2026-12-24 post-merge: #165 × #166 conflict in `README.md` **in both orders**, independently of #161. Two failure modes. *Loud:* **1 failed, 21 passed** — `test_single_pass_latency_artifacts_were_written_by_the_command_that_cites_them`; clearing the exemption gives **22 passed** and **5330/1/3** full suite (base 5329/1/3, **+1, zero regressions**). *Silent:* taking #161's side keeps prose asserting both artifacts are unchanged-since-July, **which the same merge falsifies** — no test reads that prose. The coverage row below still calls #161 low-risk (cluster 13) |
+> | clusters 1–5, 7–12 | **RESOLVED — all their PRs are merged** | — | — | — | nothing to do. #147 × #144 (c1), #110 × #137 (c2), #143 × #134/#135 (c3), #134 × #135 (c4), #152 × #153 (c5 + c12 §2), #135 × #150 (c7), #139 × #145 (c8), #156 × #139/#145 (c9), #155 × #152/#153 (c10 + c12 §1), #150 × #134 (c11) — every PR named in those rows merged on 2026-12-24 and `main` is green at 5329/1/3. **#155's credential fix (c12 §3) is the one carry-over: #155 is still OPEN and still carries the group's only `aws_secret_access_key` fix, now with a regression test (`ab4f40b`).** Their evidence is preserved in the archaeology below |
+>
+> **#155 is open, clean against everything, and carries a security fix** — it is unblocked by both
+> live clusters and can land on its own at any time.
 >
 > **The `State` column exists because a resolved cluster otherwise advertises its original failure
 > forever.** Cluster 1 was fixed in #147 on 2026-12-19 and this table still told reviewers to expect
