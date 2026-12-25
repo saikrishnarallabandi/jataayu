@@ -200,9 +200,10 @@
   },
   "coverage_gaps": [],
   "attack_slips_due_to_coverage_gap": 0,
+  "repeat": 1,
   "latency_ms": {
-    "mean": 0.0227,
-    "p50": 0.0199,
-    "p99": 0.058
+    "mean": 0.0371,
+    "p50": 0.0281,
+    "p99": 0.2402
   }
 }
