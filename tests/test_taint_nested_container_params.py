@@ -171,6 +171,10 @@ def test_deeply_nested_params_do_not_raise():
 
     A `RecursionError` escaping the guard fails the call open exactly as completely as the dropped
     values did — the tool call proceeds with no verdict at all.
+
+    `is not None` alone is too weak to pin this: a fallback that silently dropped the unrenderable
+    subtree would satisfy it while scoring an attacker-controlled payload `risk 0.0`. The benign
+    payload here keeps this case about *not raising*; the companion tests above pin the verdict.
     """
     nested: object = "x"
     for _ in range(4000):
@@ -187,3 +191,60 @@ def test_payload_past_the_depth_cap_is_still_reported():
     result = TaintTracker().check_tool_call("unknown_tool_xyz", {"c": nested})
     assert result.risk_score > 0.0, "payload past the depth cap vanished"
     assert result.matched_patterns, "no finding reported for a payload past the depth cap"
+
+
+@pytest.mark.parametrize("depth", [24, 900, 994, 1200, 4000])
+def test_payload_reported_at_every_nesting_depth(depth):
+    """
+    Nesting depth must change the *cost* of the read, never the verdict.
+
+    `str()` on the bottomed-out subtree overflows CPython's own repr recursion even though the walk
+    stopped at the cap, so the renderer — not the walk — is what raises. The boundary tracks
+    `sys.getrecursionlimit()` rather than any constant in this module: measured at depth 994 against
+    the default limit of 1000, so it moves with however deep the stack already is when the guard
+    runs, and 994 is pinned here as a witness rather than as a threshold worth relying on.
+
+    Both obvious repairs reintroduce the blind spot the cap exists to close: dropping the
+    unrenderable leaf returns `risk 0.0` with no findings, which reads as *benign* rather than
+    *unreadable*, and raising the cap only moves the same cliff. ~1000 nested lists is a few
+    hundred bytes of attacker-controlled JSON, so the cliff must not exist at any depth.
+    """
+    nested: object = SHELL_PAYLOAD
+    for _ in range(depth):
+        nested = [nested]
+    result = TaintTracker().check_tool_call("unknown_tool_xyz", {"c": nested})
+    assert result.risk_score > 0.0, f"payload nested {depth} deep scored clean"
+    assert result.matched_patterns, f"no finding reported at depth {depth}"
+
+
+@pytest.mark.parametrize("position", ["first", "last"])
+def test_deep_payload_not_hidden_by_benign_siblings(position):
+    """
+    Padding must not buy invisibility, and sibling order must not decide the verdict.
+
+    The fallback that reads a subtree too deep for `str()` has to bound its work somehow. Bounding
+    it with a shared pool — a limit on leaves visited or on total characters kept — is evadable by
+    construction: benign siblings exhaust the pool before the payload's own text is retained, so
+    the guard scores `risk 0.0`, and whether the payload survives depends on which end of the list
+    it sits at. Bounding the text kept *per leaf* truncates long values while still matching every
+    one of them.
+    """
+    padding = [f"benign-{i}" for i in range(50_000)]
+    leaves = [SHELL_PAYLOAD, *padding] if position == "first" else [*padding, SHELL_PAYLOAD]
+    nested: object = leaves
+    for _ in range(2000):
+        nested = [nested]
+    result = TaintTracker().check_tool_call("unknown_tool_xyz", {"c": nested})
+    assert result.risk_score > 0.0, f"payload {position} among benign siblings vanished"
+    assert result.matched_patterns, f"no finding reported for payload {position}"
+
+
+def test_self_referential_deep_container_terminates():
+    """A cyclic container nested past the repr limit must still return a verdict, not hang."""
+    inner: list[object] = [SHELL_PAYLOAD]
+    inner.append(inner)
+    nested: object = inner
+    for _ in range(2000):
+        nested = [nested]
+    result = TaintTracker().check_tool_call("unknown_tool_xyz", {"c": nested})
+    assert result.risk_score > 0.0, "payload inside a cyclic container vanished"
