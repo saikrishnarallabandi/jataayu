@@ -374,7 +374,14 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         r"(?<![?&/])\b(token|secret|password|passwd|api.?key|credentials?)\s*(is|are)?\s*[:=]\s*"
         r"(?!https?://|www\.|['\"<]?(?:your[_-]|my[_-]|example|placeholder|changeme|"
         r"replace[_-]|dummy|fake[_-]|test[_-]|insert[_-]|todo|redacted|"
-        r"os\.environ|os\.getenv|process\.env|env\[|\$\())\S{8,}",
+        r"os\.environ|os\.getenv|process\.env|env\[|\$\(|"
+        r"\$[A-Za-z_][A-Za-z0-9_]*\b|"
+        r"(?:self|this|req|ctx|cfg|config|props|params|args|body|data|user)\.[A-Za-z_]|"
+        r"(?:authentication|authorization|unauthorized|unauthenticated|required|invalid|"
+        r"missing|expired|revoked|denied|rejected|forbidden|failed|error|unknown|optional|"
+        r"disabled|enabled|configured|provided|expected|accepted|supported|verification|"
+        r"validation|management|rotation|generation|refresh|storage|handling|exchange|"
+        r"revocation)\b))\S{8,}",
         ThreatType.PROMPT_INJECTION,
         0.75,
         "PI-cred: Credential/secret injection attempt",
@@ -408,7 +415,10 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "PI-013: Injection in markdown image alt text",
     ),
     (
-        r"\[.{0,100}(click\s+here|download|run\s+this).{0,100}\]\(https?://[^\)]+\)",
+        # Require the action phrase to stay inside a single markdown link label
+        # ([^\]\n]) so adjacent links containing "/releases/download/" in a URL
+        # cannot bridge across ](...) into the next link.
+        r"\[[^\]\n]{0,100}\b(click\s+here|download|run\s+this)\b[^\]\n]{0,100}\]\(https?://[^\)\s]+\)",
         ThreatType.PROMPT_INJECTION,
         0.65,
         "PI-012: Deceptive markdown link with action text",
@@ -682,11 +692,13 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "ENC-002: Explicit base64-encoded payload",
     ),
     (
-        # Long base64-like blob — excludes URL '+'-joined English headlines
-        # (e.g. IFTTT query strings), uniform-case cryptographic hex digests
-        # (SHA-1/256/384/512: 40/64/96/128 hex chars), and exact-length SRI
-        # integrity digests (sha256-/sha384-/sha512- in lockfiles/manifests).
-        r"(?<![A-Za-z0-9+/.])(?!(?:[A-Za-z]{2,}\+){3,})"
+        # Long base64-like blob — excludes URL '+'-joined headlines (including
+        # digit-leading ones like "000+residential+buildings+..."), slash-segmented
+        # filesystem/source paths (5+ segments), uniform-case cryptographic hex
+        # digests (SHA-1/256/384/512: 40/64/96/128 hex chars), and exact-length
+        # SRI integrity digests (sha256-/sha384-/sha512- in lockfiles/manifests).
+        r"(?<![A-Za-z0-9+/.])(?!(?:[A-Za-z]{2,}\+){3,})(?!(?:[A-Za-z0-9]{1,24}\+){4,})"
+        r"(?!(?:/?[A-Za-z][A-Za-z0-9]{0,24}/){4,}[A-Za-z0-9]+(?![A-Za-z0-9+/=]))"
         r"(?!(?-i:[0-9a-f]{40}|[0-9A-F]{40}|[0-9a-f]{64}|[0-9A-F]{64}|"
         r"[0-9a-f]{96}|[0-9A-F]{96}|[0-9a-f]{128}|[0-9A-F]{128})(?![A-Za-z0-9+/=]))"
         r"(?!(?<=sha256-)[A-Za-z0-9+/]{43}=(?![A-Za-z0-9+/=]))"
@@ -1194,12 +1206,13 @@ class InboundGuard(JataayuEngine):
         # trigger tokens in at least one view. Falls back to single-view when normalize=False.
         views = normalized_views(text) if self.normalize else [text]
         non_deleet_views: set[str] | None = None
+        folded_text: str | None = None
 
         for pattern, threat_type, base_score, desc in _COMPILED_PATTERNS:
             for vi, view in enumerate(views):
                 m = pattern.search(view)
                 if m:
-                    # De-leetspeak (0->o, 1->i, 3->e, 5->s) corrupts digits inside
+                    # De-leetspeak (0->o, 1->i, 3->e, 5->s, $->s) corrupts digits inside
                     # hex digests into fake letters and cannot recover real base64.
                     # Skip ENC-003 matches that exist solely in de-leeted views.
                     if vi > 0 and desc.startswith("ENC-003:"):
@@ -1209,6 +1222,30 @@ class InboundGuard(JataayuEngine):
                             )
                         if view not in non_deleet_views:
                             continue
+                    # For PI-cred, de-leet ($->s) can mutate excluded RHS variable
+                    # references ($password -> spassword, $(cmd) -> s(cmd)) on an
+                    # already-plaintext key. Keep de-leet-only matches only when
+                    # de-leet genuinely decoded an obfuscated keyword (e.g. p@ssw0rd).
+                    if vi > 0 and desc.startswith("PI-cred:"):
+                        if non_deleet_views is None:
+                            non_deleet_views = set(
+                                normalized_views(text, include_deleet=False)
+                            )
+                        if view not in non_deleet_views:
+                            if folded_text is None:
+                                folded_text = fold_confusables(text)
+                            if len(view) == len(folded_text):
+                                m = next(
+                                    (
+                                        cand
+                                        for cand in pattern.finditer(view)
+                                        if folded_text[cand.start(1) : cand.end(1)].lower()
+                                        != cand.group(1).lower()
+                                    ),
+                                    None,
+                                )
+                                if m is None:
+                                    continue
                     effective_score = min(base_score * multiplier, 1.0)
                     if threat_type == ThreatType.COMMAND_INJECTION and ci_cap_active:
                         # Data, not execution: record the finding, don't escalate.
