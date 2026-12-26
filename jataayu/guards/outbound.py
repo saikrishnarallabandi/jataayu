@@ -870,8 +870,11 @@ _COORDINATED_ADMISSION = (
 
 # A soft boundary may continue the same subject only into an illness predicate,
 # not arbitrary lowercase text that could introduce a different subject.
+# Capitalized standalone questions start a new utterance at these boundaries.
+# Perfect-tense auxiliaries are allowed only within the bounded predicate bridge.
 _FAMILY_ILLNESS_CONTINUATION = (
-    r"(?=[ \t]*(?:(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
+    r"(?=[ \t]*(?-i:[a-z]))"
+    r"(?=[ \t]*(?:(?:is|was|are|were|has|had|have|been|feeling|felt|fell|falls|falling|got|gets"
     r"|getting|became|becomes|remains|remained|still|[a-z]+ly|very|quite|so)"
     r"[ \t]+){0,4}ill\b)"
 )

@@ -1282,3 +1282,43 @@ def test_family_ill_boundary_does_not_cross_new_subject(prefix, predicate):
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text == text
+
+
+@pytest.mark.parametrize("separator", [" recently\n", " recently\r\n", " in the U.S. "])
+@pytest.mark.parametrize(
+    "subject,predicate",
+    [
+        ("My sister", "has been"),
+        ("My father", "had been"),
+        ("My sister", "has recently been"),
+    ],
+)
+def test_family_perfect_illness_continuation(separator, subject, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"{subject}{separator}{predicate} ill."
+    assert guard.sanitize(text, "twitter") == "[REDACTED]."
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == "[REDACTED]."
+
+
+@pytest.mark.parametrize("separator", [" recently\n", " recently\r\n", " in the U.S. "])
+@pytest.mark.parametrize("question", ["Feeling ill?", "Still feeling ill?"])
+def test_family_update_before_standalone_illness_question(separator, question):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister lives{separator}{question}"
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r\n", " in the U.S. "])
+@pytest.mark.parametrize("continuation", ["has her dog been ill", "has recently her dog been ill"])
+def test_family_perfect_bridge_does_not_cross_new_subject(separator, continuation):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister lives{separator}{continuation}."
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text
