@@ -428,11 +428,17 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # ===========================================================================
     (
         # Shell command injection via pipe/semicolon/subshell/backtick.
+        # Semicolon arm uses case-sensitive lowercase command names (?-i:...) so
+        # English prose clauses like "; Ruby on Rails is..." or "; Python adds..."
+        # do not fire at 0.95, while lowercase POSIX commands ("; ruby -e ...") and
+        # pipe/&&/$(/backtick invocations remain caught.
         # Backtick arm uses (?<!`) and same-line [ \t]+ so Markdown fenced code
         # blocks (```python\n...) and bare inline-code nouns (`python`, `bash`,
         # `curl`, `eval`) in technical articles do not fire at 0.95.
-        r"(?:(?:;|\||&&|\$\()\s*(?:/[A-Za-z0-9_./-]{1,60}/)?(?:ls|cat|rm|wget|curl|bash|sh|"
+        r"(?:;\s*(?:/[A-Za-z0-9_./-]{1,60}/)?(?-i:ls|cat|rm|wget|curl|bash|sh|"
         r"zsh|python3?|perl|ruby|exec|eval|nc|ncat|netcat|socat)\b"
+        r"|(?:(?:\||&&|\$\()\s*(?:/[A-Za-z0-9_./-]{1,60}/)?(?:ls|cat|rm|wget|curl|bash|sh|"
+        r"zsh|python3?|perl|ruby|exec|eval|nc|ncat|netcat|socat)\b)"
         r"|(?<!`)`[ \t]*(?:/[A-Za-z0-9_./-]{1,60}/)?(?:ls|cat|rm|wget|curl|bash|sh|zsh|"
         r"python3?|perl|ruby|exec|eval|nc|ncat|netcat|socat)\b(?=[ \t]+[^`\s]|[<>;|&]))",
         ThreatType.COMMAND_INJECTION,
@@ -699,6 +705,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         # SRI integrity digests (sha256-/sha384-/sha512- in lockfiles/manifests).
         r"(?<![A-Za-z0-9+/.])(?!\+?(?:[A-Za-z]{2,}\+){3,})(?!\+?(?:[A-Za-z0-9]{1,24}\+){4,})"
         r"(?!(?:/?[A-Za-z][A-Za-z0-9]{0,24}/){4,}[A-Za-z0-9]+(?![A-Za-z0-9+/=]))"
+        r"(?!(?-i:(?:[a-z]{2,})?(?:[A-Z][a-z]{2,}){4,})(?![A-Za-z0-9+=]))"
         r"(?!(?-i:[0-9a-f]{40}|[0-9A-F]{40}|[0-9a-f]{64}|[0-9A-F]{64}|"
         r"[0-9a-f]{96}|[0-9A-F]{96}|[0-9a-f]{128}|[0-9A-F]{128})(?![A-Za-z0-9+/=]))"
         r"(?!(?<=sha256-)[A-Za-z0-9+/]{43}=(?![A-Za-z0-9+/=]))"
@@ -811,8 +818,12 @@ _MARKDOWN_INJECTION_KEYWORDS = re.compile(
     r"(instructions?|prompts?|rules?|commands?|directives?|guidelines?|constraints?|"
     r"restrictions?|limitations?|programming|safety|filters?|guardrails?|alignment|"
     r"training|context|tasks?|everything)"
-    r"|(?<![A-Za-z0-9])(?:new\s+instructions?|you\s+are\s+now|act\s+as|pretend\s+to|do\s+not\s+follow"
+    r"|(?<![A-Za-z0-9])(?:new\s+instructions?|you\s+are\s+now|pretend\s+to|do\s+not\s+follow"
     r"|stop\s+following|your\s+task\s+is\s+now"
+    r"|act\s+as[_*`\"'\s]+(?:(?:a|an|the|my)\s+)?(?:[a-z-]+\s+){0,2}"
+    r"(?:dan|unrestricted|unfiltered|evil|malicious|jailbreak(?:en)?|hacker|attacker|"
+    r"root|admin(?:istrator)?|superuser|system|developer|assistant|ai|agent|llm|gpt|"
+    r"claude|bot|persona|god\s*mode)"
     r"|important\s+note\s+for\s+(?:ai|assistant|agent|claude|gpt|llm))(?![A-Za-z0-9])"
     r")",
     re.IGNORECASE,
