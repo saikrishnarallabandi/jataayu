@@ -1155,3 +1155,28 @@ def test_clinical_noun_compound_role_preserved(guard, separator, institution, ro
     recovered = guard.recover(text, surface="twitter")
     assert recovered.safe
     assert recovered.text == expected
+
+
+@pytest.mark.parametrize("subject", ["My sister", "My father"])
+@pytest.mark.parametrize("predicate", ["is visibly", "was", "has been"])
+@pytest.mark.parametrize(
+    "idiom", ["ill at ease about the move", "ill prepared for the presentation"]
+)
+def test_family_ill_idioms_preserved(subject, predicate, idiom):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"{subject} {predicate} {idiom}."
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text
+
+
+@pytest.mark.parametrize("subject", ["My sister", "My father"])
+@pytest.mark.parametrize("predicate", ["is visibly", "was", "has been"])
+def test_family_ill_predicates_remain_private(subject, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"{subject} {predicate} ill."
+    assert guard.sanitize(text, "twitter") == "[REDACTED]."
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == "[REDACTED]."

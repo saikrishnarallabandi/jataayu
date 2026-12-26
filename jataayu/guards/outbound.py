@@ -1432,13 +1432,14 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # following window: "sister cares for chronically ill patients" describes
         # the patients. Accept -ly modifiers here only, after the subject-bound
         # predicate; an adverb vocabulary must not decide whether illness is private.
+        # Nonmedical idioms must be excluded from both illness-predicate paths.
         # Keep the bounded window for the other existing triggers.
         r"(?:(?:(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
         r"|getting|became|becomes|(?:has|had)\s+(?:been|become))\s+)"
         r"(?:(?:feeling|[a-z]+ly|very|quite"
-        r"|still|so)\s+){0,2}ill\b(?![-‐‑])"
+        r"|still|so)\s+){0,2}ill\b(?![-‐‑]|\s+(?:at\s+ease|prepared)\b)"
         r"|.{0,50}\b(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
-        r"|getting|became|becomes)\s+ill\b(?![-‐‑])"
+        r"|getting|became|becomes)\s+ill\b(?![-‐‑]|\s+(?:at\s+ease|prepared)\b)"
         r"|.{0,50}\bill\b(?=\s+(?:with|for|since|again)\b)"
         r"|.{0,50}\b(?:health|healthcare|sick|sickness|illness"
         r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"
