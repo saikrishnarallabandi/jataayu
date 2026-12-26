@@ -1427,7 +1427,7 @@ def _inspect_package_archive(path: Path) -> tuple[bool, bool, list[str], list[di
             return
         scripts = pkg_meta.get("scripts")
         if isinstance(scripts, dict):
-            for hk in _NPM_LIFECYCLE_HOOKS:
+            for hk in sorted(_NPM_LIFECYCLE_HOOKS):
                 if hk in scripts and isinstance(scripts[hk], str):
                     has_hooks = True
                     _screen_script_text(scripts[hk], is_python=False, rel_name="package.json")
