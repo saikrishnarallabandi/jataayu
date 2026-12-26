@@ -887,6 +887,21 @@ _FAMILY_ILLNESS_WINDOW = (
     + r"){0,50}"
 )
 
+# Broad medical keywords need boundary protection too. A bridge must lead
+# directly into a health/death predicate, not a newly introduced subject.
+_FAMILY_MEDICAL_CONTINUATION = (
+    r"(?=[ \t]*(?-i:[a-z]))"
+    r"(?=[ \t]*(?:(?:is|was|are|were|has|had|have|been|became|still|[a-z]+ly)"
+    r"[ \t]+){0,4}(?:sick|hospitalized|hospitalised|diagnosed|died|dying)\b)"
+)
+_FAMILY_MEDICAL_WINDOW = (
+    r"(?:[^.!?\r\n]|\b(?:[a-z]\.){2,}"
+    + _FAMILY_MEDICAL_CONTINUATION
+    + r"|(?<!  )(?<!\\)\r?\n"
+    + _FAMILY_MEDICAL_CONTINUATION
+    + r"){0,50}"
+)
+
 # Format: (pattern, ThreatType, base_risk_score, description, categories)
 _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
     # Home address
@@ -1464,7 +1479,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         + r"\b(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
         r"|getting|became|becomes)\s+ill\b(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
         r"|" + _FAMILY_ILLNESS_WINDOW + r"\bill\b(?=\s+(?:with|for|since|again)\b)"
-        r"|[^.!?\r\n]{0,50}\b(?:health|healthcare|sick|sickness|illness"
+        r"|" + _FAMILY_MEDICAL_WINDOW + r"\b(?:health|healthcare|sick|sickness|illness"
         r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"
         r"|diagnosed|diagnosis|diagnoses|passed|died|dying|death|deaths)\b)"
         + _COORDINATED_HOSPITALIZATION,

@@ -1379,3 +1379,25 @@ def test_capitalized_illness_question_preserved(separator, question):
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text == text
+
+
+@pytest.mark.parametrize("bridge", ["in the U.S. ", "recently\n", "recently\r\n", "recently "])
+@pytest.mark.parametrize("predicate", ["was sick", "was hospitalized", "died"])
+def test_family_medical_predicate_boundary_disclosure(bridge, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister {bridge}{predicate}."
+    assert guard.sanitize(text, "twitter") == "[REDACTED]."
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == "[REDACTED]."
+
+
+@pytest.mark.parametrize("boundary", [". ", "! ", "? ", "\n\n", "\n", "\r\n", " in the U.S. "])
+@pytest.mark.parametrize("predicate", ["was sick", "was hospitalized", "died"])
+def test_family_medical_boundary_new_subject_preserved(boundary, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister arrived{boundary}the dog {predicate}."
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text
