@@ -1432,3 +1432,25 @@ def test_family_illness_statement_before_separate_question_redacted(boundary):
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text == expected
+
+
+@pytest.mark.parametrize("separator", [" in the U.S. ", " recently\n", " recently\r\n"])
+@pytest.mark.parametrize("modifier", ["very", "quite", "seriously"])
+def test_modified_illness_soft_boundary_disclosure(separator, modifier):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister{separator}Was {modifier} ill."
+    assert guard.sanitize(text, "twitter") == "[REDACTED]."
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == "[REDACTED]."
+
+
+@pytest.mark.parametrize("separator", [" in the U.S. ", " recently\n", " recently\r\n"])
+@pytest.mark.parametrize("modifier", ["very", "quite", "seriously"])
+def test_modified_first_person_illness_preserved(separator, modifier):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister moved{separator}Was {modifier} ill myself, so I missed her call."
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text
