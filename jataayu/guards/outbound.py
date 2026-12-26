@@ -816,7 +816,14 @@ _COORDINATED_HOSPITALIZATION = (
 _APPOINTMENT_INLINE = r"(?:(?!\badmitted\b)[^.!?;\r\n]|(?<=\bDr)\.(?=[ \t]))"
 _APPOINTMENT_SOFT_WRAP = r"(?<!  )(?<!\\)\r?\n(?=[ \t]*(?-i:[a-z]))"
 _ADMISSION_AUXILIARY = r"(?:is|was|has[ \t]+been|had[ \t]+been)[ \t]+"
-_ADMISSION_PREDICATE = _ADMISSION_AUXILIARY + r"(?:subsequently[ \t]+)?admitted\b"
+# Explicit nonclinical destinations belong to the following clause, not the
+# appointment disclosure. Bare admissions still inherit the medical context.
+_ADMISSION_PREDICATE = (
+    _ADMISSION_AUXILIARY
+    + r"(?:subsequently[ \t]+)?admitted\b"
+    + r"(?![ \t]+to[ \t]+(?:the[ \t]+)?(?:bar|club|university)\b"
+    + r"(?![ \t]+(?:hospital|clinic|medical)\b))"
+)
 _ADMISSION_INLINE = r"[ \t]+and[ \t]+" + _ADMISSION_PREDICATE
 _ADMISSION_WRAPPED = _APPOINTMENT_SOFT_WRAP + r"[ \t]*and[ \t]+" + _ADMISSION_PREDICATE
 _COORDINATED_ADMISSION = (

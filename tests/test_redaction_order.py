@@ -776,6 +776,8 @@ def test_wrapped_appointment_context_budget(guard, separator, width, redacts):
 @pytest.mark.parametrize(
     "suffix",
     (
+        " and was admitted.",
+        " and was admitted to the university hospital.",
         " and was admitted overnight.",
         " and was subsequently admitted overnight.",
         "\nand was admitted overnight.",
@@ -833,3 +835,15 @@ def test_coordinated_admission_does_not_allow_second_wrap(guard, newline):
     expected = "I had a [REDACTED]" + newline + "and was admitted."
     assert guard.sanitize(text, "twitter") == expected
     assert guard.recover(text, surface="twitter").text == expected
+
+
+@pytest.mark.parametrize("separator", (" and ", "\nand ", "\r\nand "))
+@pytest.mark.parametrize("complement", ("to the bar", "to the club", "to the university"))
+def test_coordinated_nonmedical_admission_preserves_clause(guard, separator, complement):
+    suffix = separator + "was admitted " + complement + "."
+    text = "I had a hospital visit" + suffix
+    expected = "I had a [REDACTED]" + suffix
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == expected
