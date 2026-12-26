@@ -1493,7 +1493,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         + _FAMILY_ILLNESS_CONTINUATION
         + r"[ \t]*(?:is|was|are|were|been|feeling|felt|fell|got|became)[ \t]+"
         r"(?:(?:feeling|[a-z]+ly|very|quite|still|so)[ \t]+){1,2}"
-        r"ill\b(?![-‐‑]|[ \t]+(?:myself|prepared|at[ \t]+ease)\b)"
+        r"ill\b(?![-‐‑]|[ \t]+myself\b|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
         r"|" + _FAMILY_ILLNESS_WINDOW + r"\bill\b(?=\s+(?:with|for|since|again)\b)"
         r"|" + _FAMILY_MEDICAL_WINDOW + r"\b(?:health|healthcare|sick|sickness|illness"
         r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"

@@ -1454,3 +1454,28 @@ def test_modified_first_person_illness_preserved(separator, modifier):
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text == text
+
+
+@pytest.mark.parametrize("separator", [" in the U.S. ", " recently\n", " recently\r\n"])
+@pytest.mark.parametrize("wrap", ["\n", "\r\n"])
+@pytest.mark.parametrize("idiom", ["prepared", "at ease", "at\nease", "at\r\nease"])
+def test_modified_illness_wrapped_idiom_preserved(separator, wrap, idiom):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister{separator}Was very ill{wrap}{idiom}."
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text
+
+
+@pytest.mark.parametrize("separator", [" in the U.S. ", " recently\n", " recently\r\n"])
+@pytest.mark.parametrize("boundary", ["\n\n", "\r\n\r\n", "\n \n"])
+@pytest.mark.parametrize("tail", ["Prepared for the trip.", "At ease now."])
+def test_modified_illness_paragraph_disclosure(separator, boundary, tail):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister{separator}Was very ill{boundary}{tail}"
+    expected = f"[REDACTED]{boundary}{tail}"
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == expected
