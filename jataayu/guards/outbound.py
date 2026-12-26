@@ -823,7 +823,7 @@ _ADMISSION_AUXILIARY = r"(?:is|was|has[ \t]+been|had[ \t]+been)[ \t]+"
 # A leading "at" can join a university name to its campus/facility name.
 # Permit it only here, not inside a later purpose or funding phrase.
 _CLINICAL_DESTINATION_SUFFIX = (
-    r"(?:[ \t]+(?!(?:and|or|but|on|for|with|from|at|to|under|near|beside|behind|opposite)\b)[\w’'-]+){0,5}"
+    r"(?:[ \t]+(?!(?:and|or|but|on|for|with|from|at|to|under|near|beside|behind|opposite|inside|outside)\b)[\w’'-]+){0,5}"
     r"[ \t]+(?:hospital|clinic|medical[ \t]+(?:center|centre|ward))\b"
 )
 _UNIVERSITY_CLINICAL_DESTINATION = r"(?:[ \t]+at\b)?" + _CLINICAL_DESTINATION_SUFFIX

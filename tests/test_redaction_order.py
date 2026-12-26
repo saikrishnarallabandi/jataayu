@@ -976,3 +976,18 @@ def test_clinical_facility_name_starting_with_nonclinical_word(guard, separator,
     recovered = guard.recover(text, surface="twitter")
     assert recovered.safe
     assert recovered.text == sanitized
+
+
+@pytest.mark.parametrize("separator", (" and ", "\nand ", "\r\nand "))
+@pytest.mark.parametrize("institution", ("club", "bar", "university"))
+@pytest.mark.parametrize("location", ("inside", "outside"))
+def test_nonclinical_admission_inside_outside_medical_venue(
+    guard, separator, institution, location
+):
+    suffix = separator + f"was admitted to the {institution} {location} the hospital."
+    text = "I had a hospital visit" + suffix
+    expected = "I had a [REDACTED]" + suffix
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == expected
