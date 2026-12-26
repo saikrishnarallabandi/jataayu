@@ -964,3 +964,15 @@ def test_university_admission_near_medical_landmark_is_preserved(
     recovered = guard.recover(text, surface="twitter")
     assert recovered.safe
     assert recovered.text == expected
+
+
+@pytest.mark.parametrize("separator", (" and ", "\nand ", "\r\nand "))
+@pytest.mark.parametrize("prefix", ("Bar", "Club"))
+@pytest.mark.parametrize("facility", ("hospital", "clinic", "medical center"))
+def test_clinical_facility_name_starting_with_nonclinical_word(guard, separator, prefix, facility):
+    text = "I had a hospital visit" + separator + f"was admitted to the {prefix} River {facility}."
+    sanitized = guard.sanitize(text, "twitter")
+    assert "admitted" not in sanitized
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == sanitized
