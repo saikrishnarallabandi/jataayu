@@ -771,3 +771,49 @@ def test_wrapped_appointment_context_budget(guard, separator, width, redacts):
     recovery = guard.recover(text, surface="twitter")
     assert recovery.safe
     assert recovery.text == expected
+
+
+@pytest.mark.xfail(
+    strict=True, reason="PR #155: coordinated passive admission loses hospital anchor"
+)
+@pytest.mark.parametrize(
+    "suffix",
+    (
+        " and was admitted overnight.",
+        " and was subsequently admitted overnight.",
+        "\nand was admitted overnight.",
+        "\r\nand was admitted overnight.",
+    ),
+)
+def test_coordinated_passive_admission_is_fully_redacted(guard, suffix):
+    text = "I had a hospital visit" + suffix
+    sanitized = guard.sanitize(text, "twitter")
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert "admitted" not in sanitized
+    assert "admitted" not in recovered.text
+    assert sanitized == recovered.text
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    (
+        ". Please visit our website.",
+        " and admitted my mistake.",
+        " and the clerk admitted a mistake.",
+        ". The visitor was admitted to the club.",
+        "  \nand was admitted to the club.",
+        "\\\nand was admitted to the club.",
+        "\n\nand was admitted to the club.",
+        "  \r\nand was admitted to the club.",
+        "\\\r\nand was admitted to the club.",
+        "\r\n\r\nand was admitted to the club.",
+    ),
+)
+def test_coordinated_admission_preserves_unrelated_clauses(guard, suffix):
+    text = "I had a hospital visit" + suffix
+    expected = "I had a [REDACTED]" + suffix
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == expected
