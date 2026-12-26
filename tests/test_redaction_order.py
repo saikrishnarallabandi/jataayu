@@ -580,3 +580,15 @@ def test_markdown_hard_break_does_not_expose_diagnosis(
     recovery = guard.recover(text, surface="twitter")
     assert recovery.safe
     assert recovery.text == expected
+
+
+@pytest.mark.parametrize("subject", ("My sister has diabetes", "My sister is ill"))
+@pytest.mark.parametrize("detail", ("a private appointment", "a follow-up visit"))
+def test_hospitalization_preserves_overlapping_appointment_redaction(
+    guard: OutboundGuard, subject: str, detail: str
+) -> None:
+    text = f"{subject} and is in the hospital for {detail}."
+    assert guard.sanitize(text, "twitter") == "[REDACTED]."
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == "[REDACTED]."

@@ -2793,7 +2793,41 @@ class OutboundGuard(JataayuEngine):
                 continue
             if score >= 0.75 or desc in fired:
                 for _attempt in range(_REDACT_FIXPOINT_LIMIT):
-                    once = pattern.sub("[REDACTED]", redacted)
+                    if "Medical appointment / visit disclosure" not in fired:
+                        once = pattern.sub("[REDACTED]", redacted)
+                        if once == redacted:
+                            break
+                        redacted = once
+                        continue
+                    # A higher-score rule can consume "hospital" before the
+                    # appointment rule sees it. Extend only actual overlaps on
+                    # this pass; collecting every original PII match would also
+                    # restore broad false positives suppressed by score order.
+                    spans = [match.span() for match in pattern.finditer(redacted)]
+                    if "health" in self.config.check_categories:
+                        for appointment, _, _, appointment_desc, _ in _COMPILED_PII:
+                            if appointment_desc != "Medical appointment / visit disclosure":
+                                continue
+                            if appointment_desc not in fired:
+                                continue
+                            overlaps = [
+                                match.span()
+                                for match in appointment.finditer(redacted)
+                                if any(
+                                    start < match.end() and match.start() < end
+                                    for start, end in spans
+                                )
+                            ]
+                            spans.extend(overlaps)
+                    merged: list[tuple[int, int]] = []
+                    for start, end in sorted(spans):
+                        if merged and start < merged[-1][1]:
+                            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+                        else:
+                            merged.append((start, end))
+                    once = redacted
+                    for start, end in reversed(merged):
+                        once = once[:start] + "[REDACTED]" + once[end:]
                     if once == redacted:
                         break
                     redacted = once
