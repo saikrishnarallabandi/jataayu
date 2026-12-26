@@ -697,7 +697,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         # filesystem/source paths (5+ segments), uniform-case cryptographic hex
         # digests (SHA-1/256/384/512: 40/64/96/128 hex chars), and exact-length
         # SRI integrity digests (sha256-/sha384-/sha512- in lockfiles/manifests).
-        r"(?<![A-Za-z0-9+/.])(?!(?:[A-Za-z]{2,}\+){3,})(?!(?:[A-Za-z0-9]{1,24}\+){4,})"
+        r"(?<![A-Za-z0-9+/.])(?!\+?(?:[A-Za-z]{2,}\+){3,})(?!\+?(?:[A-Za-z0-9]{1,24}\+){4,})"
         r"(?!(?:/?[A-Za-z][A-Za-z0-9]{0,24}/){4,}[A-Za-z0-9]+(?![A-Za-z0-9+/=]))"
         r"(?!(?-i:[0-9a-f]{40}|[0-9A-F]{40}|[0-9a-f]{64}|[0-9A-F]{64}|"
         r"[0-9a-f]{96}|[0-9A-F]{96}|[0-9a-f]{128}|[0-9A-F]{128})(?![A-Za-z0-9+/=]))"

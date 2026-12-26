@@ -768,6 +768,7 @@ class TestShadowCalibrationBatch3:
             "wordlist: /usr/share/seclists/Discovery/DNS/subdomains-top1million-5000.txt",
             "file: apps/web/src/screens/notes/lib/connected-note-application.ts",
             "https://news.example/?q=Nearly+5,000+residential+buildings+in+Kyiv+have+been+damaged+since+the+start",
+            "https://news.example/?q=Russia,+European+governments+and+NATO+are+belatedly+racing+to+defend+critical+energy+infrastructure",
         ]
         for text in benign:
             res = guard.check(text, surface="sangraha-item")
