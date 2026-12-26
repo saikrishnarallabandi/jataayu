@@ -773,9 +773,6 @@ def test_wrapped_appointment_context_budget(guard, separator, width, redacts):
     assert recovery.text == expected
 
 
-@pytest.mark.xfail(
-    strict=True, reason="PR #155: coordinated passive admission loses hospital anchor"
-)
 @pytest.mark.parametrize(
     "suffix",
     (
@@ -817,3 +814,22 @@ def test_coordinated_admission_preserves_unrelated_clauses(guard, suffix):
     recovered = guard.recover(text, surface="twitter")
     assert recovered.safe
     assert recovered.text == expected
+
+
+@pytest.mark.parametrize("newline", ("\n", "\r\n"))
+@pytest.mark.parametrize("width", (29, 30, 31))
+def test_coordinated_admission_keeps_context_budget(guard, newline, width):
+    tail = "visit" + newline + "and was admitted overnight."
+    prefix = "x" * (width - len("visit\nand was ") - 1) + " "
+    text = "I had a hospital " + prefix + tail
+    sanitized = guard.sanitize(text, "twitter")
+    assert ("admitted" not in sanitized) == (width <= 30)
+    assert guard.recover(text, surface="twitter").text == sanitized
+
+
+@pytest.mark.parametrize("newline", ("\n", "\r\n"))
+def test_coordinated_admission_does_not_allow_second_wrap(guard, newline):
+    text = "I had a hospital routine" + newline + "visit" + newline + "and was admitted."
+    expected = "I had a [REDACTED]" + newline + "and was admitted."
+    assert guard.sanitize(text, "twitter") == expected
+    assert guard.recover(text, surface="twitter").text == expected

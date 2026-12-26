@@ -809,6 +809,34 @@ _COORDINATED_HOSPITALIZATION = (
     r"(?![ \t]+(?:parking|cafeteria|gift[ \t]+shop|lobby|cafe|garden|grounds)\b)))?"
 )
 
+# Prefer a coordinated passive admission before the ordinary appointment span.
+# Enumerate where the single soft wrap may occur; no alternative permits two.
+# Stop prefix scanning at an admission so the budget lookahead cannot validate
+# an earlier admission while the consuming expression reaches a later one.
+_APPOINTMENT_INLINE = r"(?:(?!\badmitted\b)[^.!?;\r\n]|(?<=\bDr)\.(?=[ \t]))"
+_APPOINTMENT_SOFT_WRAP = r"(?<!  )(?<!\\)\r?\n(?=[ \t]*(?-i:[a-z]))"
+_ADMISSION_AUXILIARY = r"(?:is|was|has[ \t]+been|had[ \t]+been)[ \t]+"
+_ADMISSION_PREDICATE = _ADMISSION_AUXILIARY + r"(?:subsequently[ \t]+)?admitted\b"
+_ADMISSION_INLINE = r"[ \t]+and[ \t]+" + _ADMISSION_PREDICATE
+_ADMISSION_WRAPPED = _APPOINTMENT_SOFT_WRAP + r"[ \t]*and[ \t]+" + _ADMISSION_PREDICATE
+_COORDINATED_ADMISSION = (
+    r"(?=(?:\r\n|[^\r\n]|\n){0,30}\badmitted\b)"
+    r"(?:"
+    + _APPOINTMENT_INLINE
+    + r"*?\b(?:visit|appointment|referred)\b(?:"
+    + _ADMISSION_INLINE
+    + r"|"
+    + _ADMISSION_WRAPPED
+    + r")|"
+    + _APPOINTMENT_INLINE
+    + r"*?"
+    + _APPOINTMENT_SOFT_WRAP
+    + _APPOINTMENT_INLINE
+    + r"*?\b(?:visit|appointment|referred)\b"
+    + _ADMISSION_INLINE
+    + r")"
+)
+
 # Format: (pattern, ThreatType, base_risk_score, description, categories)
 _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
     # Home address
@@ -1292,14 +1320,14 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # The lookahead keeps the 30-character context budget; lazy context
         # consumption stops at the first eligible appointment term in that budget.
         r"\b(hospital|clinic|doctor|physician|specialist|psychiatrist|psychologist)"
-        r"(?:[ \t]+"
+        r"(?:[ \t]+" + _COORDINATED_ADMISSION + r"|(?:[ \t]+"
         r"(?=(?:\r\n|[^\r\n]|\n){0,30}\b(?:visit|appointment|referred|admitted)\b)"
         r"(?:[^.!?;\r\n]|(?<=\bDr)\.(?=[ \t]))*?"
         r"(?:(?<!  )(?<!\\)\r?\n(?=[ \t]*(?-i:[a-z]))"
         r"(?:[^.!?;\r\n]|(?<=\bDr)\.(?=[ \t]))*?)?"
         r"|\r?\n(?=[ \t]*(?-i:[a-z]))"
         r"(?:[^.!?;\r\n]|(?<=\bDr)\.(?=[ \t])){0,30}?)"
-        r"\b(visit|appointment|referred|admitted)\b",
+        r"\b(visit|appointment|referred|admitted)\b)",
         ThreatType.PRIVACY_VIOLATION,
         0.72,
         "Medical appointment / visit disclosure",
