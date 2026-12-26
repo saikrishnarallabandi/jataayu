@@ -826,7 +826,7 @@ _ADMISSION_AUXILIARY = r"(?:is|was|has[ \t]+been|had[ \t]+been)[ \t]+"
 # Name joiners must be single and internal; punctuation runs end the name scan.
 # A plural possessive may end in one apostrophe after s, immediately before whitespace.
 _CLINICAL_DESTINATION_SUFFIX = (
-    r"(?:[ \t]+(?!(?:and|or|but|on|for|with|from|at|to|under|near|beside|behind|opposite|inside|outside)(?![\w’'-]))\w+(?:[’'-]\w+)*(?:(?<=s)[’'](?=[ \t]))?){0,5}"
+    r"(?:[ \t]+(?!(?:and|or|but|on|for|with|from|at|to|as|under|near|beside|behind|opposite|inside|outside)(?![\w’'-]))\w+(?:[’'-]\w+)*(?:(?<=s)[’'](?=[ \t]))?){0,5}"
     r"[ \t]+(?:hospital|clinic|medical[ \t]+(?:center|centre|ward))\b"
 )
 _UNIVERSITY_CLINICAL_DESTINATION = r"(?:[ \t]+at\b)?" + _CLINICAL_DESTINATION_SUFFIX

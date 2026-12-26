@@ -1043,3 +1043,27 @@ def test_admission_name_punctuation_does_not_bridge_conjunction(guard, joiner, i
     recovered = guard.recover(text, surface="twitter")
     assert recovered.safe
     assert recovered.text == expected
+
+
+@pytest.mark.parametrize("separator", (" and ", "\nand ", "\r\nand "))
+@pytest.mark.parametrize("institution", ("club", "bar", "university"))
+@pytest.mark.parametrize("name", ("Veterans'", "Veterans’"))
+def test_nonclinical_admission_as_hospital_volunteer(guard, separator, institution, name):
+    suffix = separator + f"was admitted to the {institution} as a {name} Hospital volunteer."
+    text = "I had a hospital visit" + suffix
+    expected = "I had a [REDACTED]" + suffix
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == expected
+
+
+@pytest.mark.parametrize("institution", ("Bar", "Club", "University"))
+@pytest.mark.parametrize("name", ("Aspen", "As-Salam", "As’River"))
+def test_clinical_name_as_prefix_remains_medical(guard, institution, name):
+    text = f"I had a hospital visit and was admitted to the {institution} {name} Hospital."
+    sanitized = guard.sanitize(text, "twitter")
+    assert "admitted" not in sanitized
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == sanitized
