@@ -798,12 +798,12 @@ _COST_VERBS = (
 # Recognized compound places and adjectival patient subjects are not clinical
 # predicates about the original subject. Exclude those noun continuations, not
 # arbitrary following words: hospitalization can have free-form time adjuncts.
-# An explicit auxiliary makes hospitalized a predicate, even before a holiday
-# date such as Children's Day; only bare adjectival uses need the noun exclusion.
+# An auxiliary can introduce a role as well as a passive predicate. Keep noun
+# continuations excluded, except the explicit calendar phrase Children's Day.
 _COORDINATED_HOSPITALIZATION = (
     r"(?:[ \t]+and[ \t]+(?:"
-    r"(?:is|was|has[ \t]+been|had[ \t]+been)[ \t]+hospitali[sz]ed\b"
-    r"|hospitali[sz]ed\b(?![ \t]+(?:patients?|people|children|adults?)\b)"
+    r"(?:(?:is|was|has[ \t]+been|had[ \t]+been)[ \t]+)?hospitali[sz]ed\b"
+    r"(?![ \t]+(?:patients?|people|children(?!['’]s[ \t]+Day\b)|adults?)\b)"
     r"|(?:(?:is|was|has[ \t]+been|had[ \t]+been)[ \t]+)?"
     r"in[ \t]+(?:the[ \t]+)?hospital\b"
     r"(?![ \t]+(?:parking|cafeteria|gift[ \t]+shop|lobby|cafe|garden|grounds)\b)))?"

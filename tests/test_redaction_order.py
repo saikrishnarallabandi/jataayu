@@ -707,3 +707,18 @@ def test_hospitalization_before_holiday_date(guard, subject, predicate, holiday)
     recovery = guard.recover(text, surface="twitter")
     assert recovery.safe
     assert recovery.text == expected
+
+
+@pytest.mark.parametrize("subject", ("My sister has diabetes", "My sister is ill"))
+@pytest.mark.parametrize("auxiliary", ("is", "was", "has been", "had been"))
+@pytest.mark.parametrize(
+    "role", ("patients’ advocate", "patients' first point of contact", "children’s advocate")
+)
+def test_hospitalized_role_description_is_preserved(guard, subject, auxiliary, role):
+    suffix = f" and {auxiliary} hospitalized {role}."
+    text = subject + suffix
+    expected = "[REDACTED]" + suffix
+    assert guard.sanitize(text, "twitter") == expected
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == expected
