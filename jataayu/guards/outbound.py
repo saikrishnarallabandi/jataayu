@@ -1218,10 +1218,11 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # A condition used as a topic modifier starts a different noun phrase, not
         # another diagnosis: "diabetes and cancer research is his top priority".
         # A single Markdown soft wrap may continue a lowercase topic phrase.
-        # Blank lines and capitalized next-line sentences remain boundaries.
+        # Markdown hard breaks (two trailing spaces), blank lines, and
+        # capitalized next-line sentences remain boundaries.
         r"(?!(?:[^\S\r\n\v\f\x85\u2028\u2029]+"
         r"(?:research|awareness|fundraising|education|prevention)"
-        r"|[ \t]*\r?\n[ \t]*(?-i:research|awareness|fundraising|education|prevention))\b))*"
+        r"|[ \t]*(?<!  )\r?\n[ \t]*(?-i:research|awareness|fundraising|education|prevention))\b))*"
         + _COORDINATED_HOSPITALIZATION,
         ThreatType.PRIVACY_VIOLATION,
         # Scored ABOVE the 0.82 family rule, and that is load-bearing, not a judgement that

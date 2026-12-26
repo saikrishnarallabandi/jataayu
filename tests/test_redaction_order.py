@@ -565,3 +565,18 @@ def test_lowercase_new_paragraph_does_not_expose_diagnosis(
     recovery = guard.recover(text, surface="twitter")
     assert recovery.safe
     assert recovery.text == expected
+
+
+@pytest.mark.parametrize("separator", ("  \n", "   \n", "  \r\n", "   \r\n", "\\\n", "\\\r\n"))
+@pytest.mark.parametrize(
+    "topic", ("research", "awareness", "fundraising", "education", "prevention")
+)
+def test_markdown_hard_break_does_not_expose_diagnosis(
+    guard: OutboundGuard, separator: str, topic: str
+) -> None:
+    text = f"My father has diabetes and cancer{separator}{topic} matters."
+    expected = f"[REDACTED]{separator}{topic} matters."
+    assert guard.sanitize(text, "twitter") == expected
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == expected
