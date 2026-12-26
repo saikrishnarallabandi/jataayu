@@ -606,3 +606,67 @@ def test_appointment_redaction_preserves_next_instruction(
     recovery = guard.recover(text, surface="twitter")
     assert recovery.safe
     assert "Please visit our website." in recovery.text
+
+
+@pytest.mark.parametrize("subject", ("My sister has diabetes", "My sister is ill"))
+@pytest.mark.parametrize(
+    "suffix",
+    (
+        " and is in the hospital parking lot waiting for me.",
+        " and is in the hospital cafeteria buying lunch.",
+        " and is in the hospital gift shop.",
+        " and hospitalized patients need visitors.",
+        " and hospitalised patients need visitors.",
+    ),
+)
+def test_hospital_suffix_preserves_compound_places_and_new_subjects(
+    guard: OutboundGuard, subject: str, suffix: str
+) -> None:
+    expected = "[REDACTED]" + suffix
+    assert guard.sanitize(subject + suffix, "twitter") == expected
+    recovery = guard.recover(subject + suffix, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == expected
+
+
+@pytest.mark.parametrize("subject", ("My sister has diabetes", "My sister is ill"))
+@pytest.mark.parametrize(
+    "suffix",
+    (
+        " and hospitalized.",
+        " and hospitalised.",
+        " and was hospitalized.",
+        " and has been hospitalized.",
+        " and is in the hospital.",
+        " and is in hospital.",
+    ),
+)
+def test_hospital_suffix_still_removes_shared_subject_predicates(
+    guard: OutboundGuard, subject: str, suffix: str
+) -> None:
+    assert guard.sanitize(subject + suffix, "twitter") == "[REDACTED]."
+    recovery = guard.recover(subject + suffix, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == "[REDACTED]."
+
+
+@pytest.mark.parametrize("subject", ("My sister has diabetes", "My sister is ill"))
+@pytest.mark.parametrize(
+    "suffix",
+    (
+        " and was hospitalized at noon.",
+        " and hospitalized last week.",
+        " and is in the hospital overnight.",
+        " and is in the hospital awaiting treatment.",
+    ),
+)
+def test_hospital_suffix_keeps_redaction_with_free_form_adjuncts(
+    guard: OutboundGuard, subject: str, suffix: str
+) -> None:
+    expected_tail = suffix.split("hospital", 1)[1]
+    expected_tail = expected_tail.removeprefix("ized")
+    expected = "[REDACTED]" + expected_tail
+    assert guard.sanitize(subject + suffix, "twitter") == expected
+    recovery = guard.recover(subject + suffix, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == expected

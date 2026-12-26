@@ -795,9 +795,14 @@ _COST_VERBS = (
 # Consume a shared-subject hospitalization before redaction removes its subject.
 # Require a clinical predicate, not any hospital mention (e.g. volunteering),
 # and never bridge a sentence or line boundary to infer a shared subject.
+# Recognized compound places and adjectival patient subjects are not clinical
+# predicates about the original subject. Exclude those noun continuations, not
+# arbitrary following words: hospitalization can have free-form time adjuncts.
 _COORDINATED_HOSPITALIZATION = (
     r"(?:[ \t]+and[ \t]+(?:(?:is|was|has[ \t]+been|had[ \t]+been)[ \t]+)?"
-    r"(?:hospitali[sz]ed\b|in[ \t]+(?:the[ \t]+)?hospital\b))?"
+    r"(?:hospitali[sz]ed\b(?![ \t]+(?:patients?|people|children|adults?)\b)"
+    r"|in[ \t]+(?:the[ \t]+)?hospital\b"
+    r"(?![ \t]+(?:parking|cafeteria|gift[ \t]+shop|lobby|cafe|garden|grounds)\b)))?"
 )
 
 # Format: (pattern, ThreatType, base_risk_score, description, categories)
