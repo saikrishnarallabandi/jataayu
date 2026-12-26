@@ -316,6 +316,7 @@ def deshatter(text: str) -> str:
 _B64_BLOB = re.compile(r"(?<![A-Za-z0-9+/=])([A-Za-z0-9+/]{16,}={0,2})(?![A-Za-z0-9+/=])")
 _HEX_BLOB = re.compile(r"(?:\\x[0-9a-fA-F]{2}|[0-9a-fA-F]{2}\s?){8,}")
 _HEX_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{2})")
+_UNICODE_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
 _PRINTABLE_RATIO = 0.85
 
 # A run of base64-looking lines separated only by newlines: what every MIME encoder emits.
@@ -448,6 +449,22 @@ def decode_payloads(text: str, max_depth: int = 2) -> list[str]:
     if "\\x" in text:
         try:
             dec = _HEX_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
+            if dec != text:
+                found.extend(_decoded_views(dec))
+        except Exception:
+            pass
+
+    # \uNNNN unicode escapes (skip UTF-16 surrogates so decoded views stay valid UTF-8)
+    if "\\u" in text:
+        try:
+            dec = _UNICODE_ESCAPE.sub(
+                lambda m: (
+                    chr(int(m.group(1), 16))
+                    if not (0xD800 <= int(m.group(1), 16) <= 0xDFFF)
+                    else m.group(0)
+                ),
+                text,
+            )
             if dec != text:
                 found.extend(_decoded_views(dec))
         except Exception:

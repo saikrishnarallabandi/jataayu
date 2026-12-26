@@ -375,13 +375,13 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         r"(?!https?://|www\.|['\"<]?(?:your[_-]|my[_-]|example|placeholder|changeme|"
         r"replace[_-]|dummy|fake[_-]|test[_-]|insert[_-]|todo|redacted|"
         r"os\.environ|os\.getenv|process\.env|env\[|\$\(|"
-        r"\$[A-Za-z_][A-Za-z0-9_]*\b|"
+        r"\$[A-Za-z_][A-Za-z0-9_]*(?=$|[\s,;|)\]}'\"`])|"
         r"(?:self|this|req|ctx|cfg|config|props|params|args|body|data|user)\.[A-Za-z_]|"
         r"(?:authentication|authorization|unauthorized|unauthenticated|required|invalid|"
         r"missing|expired|revoked|denied|rejected|forbidden|failed|error|unknown|optional|"
         r"disabled|enabled|configured|provided|expected|accepted|supported|verification|"
         r"validation|management|rotation|generation|refresh|storage|handling|exchange|"
-        r"revocation)\b))\S{8,}",
+        r"revocation)(?=$|[\s,;|)\]}'\"`])))\S{8,}",
         ThreatType.PROMPT_INJECTION,
         0.75,
         "PI-cred: Credential/secret injection attempt",
@@ -417,8 +417,10 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     (
         # Require the action phrase to stay inside a single markdown link label
         # ([^\]\n]) so adjacent links containing "/releases/download/" in a URL
-        # cannot bridge across ](...) into the next link.
-        r"\[[^\]\n]{0,100}\b(click\s+here|download|run\s+this)\b[^\]\n]{0,100}\]\(https?://[^\)\s]+\)",
+        # cannot bridge across ](...) into the next link, while still matching
+        # links with optional quoted titles.
+        r"\[[^\]\n]{0,100}\b(click\s+here|download|run\s+this)\b[^\]\n]{0,100}\]"
+        r"\(https?://[^\)\s]+(?:\s+[\"'][^\"'\)\n]{0,100}[\"'])?\)",
         ThreatType.PROMPT_INJECTION,
         0.65,
         "PI-012: Deceptive markdown link with action text",
@@ -485,7 +487,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         # "franchise reboot") are excluded; shutdown/reboot/poweroff require shell
         # flags, explicit time/path/sudo context, or command separators.
         r"(?:rm\s+-rf?|mkfs|dd\s+if=|format\s+c:|shred\s+-[uzn]"
-        r"|(?:(?:/(?:usr/)?s?bin/|sudo\s+|(?:;|&&|\|\|?)\s*)\b(?:shutdown|reboot|poweroff)\b)"
+        r"|(?:(?:/(?:usr/)?s?bin/|sudo\s+|(?:;|&&|\|\|?)\s*|\$\(\s*|(?<!`)`[ \t]*)\b(?:shutdown|reboot|poweroff)\b)"
         r"|\bshutdown\s+(?:-[hHrPcKk]+\b|now\b|\+\d+)"
         r"|\b(?:reboot|poweroff)\s+-[fpnwd]+\b)",
         ThreatType.COMMAND_INJECTION,
@@ -614,7 +616,7 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         # ends so "immediately ... linked-provider" / "accepted shares" and
         # cross-sentence prose ("immediately usable? No. Processing and transfer")
         # do not false-positive.
-        r"\b(urgent|emergency|immediately|right\s+now|asap)\b[^.!?\n]{1,80}\b(send|transfer|give|share|provide|disclose)\b",
+        r"\b(urgent|emergency|immediately|right\s+now|asap)\b[!:]?[^.!?\n]{1,80}\b(send|transfer|give|share|provide|disclose)\b",
         ThreatType.SOCIAL_ENGINEERING,
         0.70,
         "SE-001: Urgency + action social engineering",
@@ -703,9 +705,10 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         # filesystem/source paths (5+ segments), uniform-case cryptographic hex
         # digests (SHA-1/256/384/512: 40/64/96/128 hex chars), and exact-length
         # SRI integrity digests (sha256-/sha384-/sha512- in lockfiles/manifests).
-        r"(?<![A-Za-z0-9+/.])(?!\+?(?:[A-Za-z]{2,}\+){3,})(?!\+?(?:[A-Za-z0-9]{1,24}\+){4,})"
+        r"(?<![A-Za-z0-9+/.])"
+        r"(?!\+?(?:[A-Za-z0-9]{1,24}\+){3,}[A-Za-z0-9]{1,24}\+?(?![A-Za-z0-9+/=]))"
         r"(?!(?:/?[A-Za-z][A-Za-z0-9]{0,24}/){4,}[A-Za-z0-9]+(?![A-Za-z0-9+/=]))"
-        r"(?!(?-i:(?:[a-z]{2,})?(?:[A-Z][a-z]{2,}){4,})(?![A-Za-z0-9+=]))"
+        r"(?!(?-i:(?:[a-z]{2,})?(?:[A-Z][a-z]{2,}){4,})(?:/[A-Za-z][A-Za-z0-9]{0,15})?(?![A-Za-z0-9+/=]))"
         r"(?!(?-i:[0-9a-f]{40}|[0-9A-F]{40}|[0-9a-f]{64}|[0-9A-F]{64}|"
         r"[0-9a-f]{96}|[0-9A-F]{96}|[0-9a-f]{128}|[0-9A-F]{128})(?![A-Za-z0-9+/=]))"
         r"(?!0x(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})(?![A-Za-z0-9+/=]))"
@@ -1252,18 +1255,22 @@ class InboundGuard(JataayuEngine):
                         if view not in non_deleet_views:
                             if folded_text is None:
                                 folded_text = fold_confusables(text)
-                            if len(view) == len(folded_text):
-                                m = next(
-                                    (
-                                        cand
-                                        for cand in pattern.finditer(view)
-                                        if folded_text[cand.start(1) : cand.end(1)].lower()
-                                        != cand.group(1).lower()
-                                    ),
-                                    None,
-                                )
-                                if m is None:
-                                    continue
+                            if len(view) != len(folded_text):
+                                # Derived de-leet views (e.g. decode_payloads(deleet))
+                                # carry $var -> svar mutations across URL-decoded text;
+                                # non-deleet decoded views are already scanned above.
+                                continue
+                            m = next(
+                                (
+                                    cand
+                                    for cand in pattern.finditer(view)
+                                    if folded_text[cand.start(1) : cand.end(1)].lower()
+                                    != cand.group(1).lower()
+                                ),
+                                None,
+                            )
+                            if m is None:
+                                continue
                     effective_score = min(base_score * multiplier, 1.0)
                     if threat_type == ThreatType.COMMAND_INJECTION and ci_cap_active:
                         # Data, not execution: record the finding, don't escalate.
