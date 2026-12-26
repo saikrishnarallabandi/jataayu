@@ -760,3 +760,14 @@ def test_appointment_context_budget(guard, width, redacts):
     text = "clinic " + "x" * (width - 1) + " visit"
     expected = "[REDACTED]" if redacts else text
     assert guard.recover(text, surface="twitter").text == expected
+
+
+@pytest.mark.parametrize("separator", ("\n", "\r\n"))
+@pytest.mark.parametrize("width,redacts", ((29, True), (30, True), (31, False)))
+def test_wrapped_appointment_context_budget(guard, separator, width, redacts):
+    text = "clinic " + "x" * (width - 1) + separator + "visit"
+    expected = "[REDACTED]" if redacts else text
+    assert guard.sanitize(text, "twitter") == expected
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == expected

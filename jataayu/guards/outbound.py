@@ -1288,11 +1288,12 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
     (
         # Bound the whole phrase to one soft wrap, including the separator after
         # the medical noun. Markdown hard breaks cannot join an appointment.
+        # Count CRLF as one logical newline within the context budget.
         # The lookahead keeps the 30-character context budget; lazy context
         # consumption stops at the first eligible appointment term in that budget.
         r"\b(hospital|clinic|doctor|physician|specialist|psychiatrist|psychologist)"
         r"(?:[ \t]+"
-        r"(?=[\s\S]{0,30}\b(?:visit|appointment|referred|admitted)\b)"
+        r"(?=(?:\r\n|[^\r\n]|\n){0,30}\b(?:visit|appointment|referred|admitted)\b)"
         r"(?:[^.!?;\r\n]|(?<=\bDr)\.(?=[ \t]))*?"
         r"(?:(?<!  )(?<!\\)\r?\n(?=[ \t]*(?-i:[a-z]))"
         r"(?:[^.!?;\r\n]|(?<=\bDr)\.(?=[ \t]))*?)?"
