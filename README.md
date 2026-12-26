@@ -63,7 +63,7 @@ the 2026 standards (OWASP Agentic Top 10, NIST) converged on — is that the dur
 
 ## Status
 
-**v0.5.1 — alpha.** Not yet on PyPI. Install from GitHub (see below). API may still shift before 1.0.
+**v0.6.0 — alpha.** Not yet on PyPI. Install from GitHub (see below). API may still shift before 1.0.
 See [CHANGELOG.md](CHANGELOG.md) for what landed in each release.
 Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md); security reports go to [SECURITY.md](SECURITY.md).
 

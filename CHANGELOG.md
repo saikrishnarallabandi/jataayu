@@ -3,6 +3,55 @@
 All notable changes to jataayu are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## 0.6.0 — Artifact, skill & execution boundary
+
+Implements `notes/prd-v0.6.0-artifact-execution-boundary.md` across all three
+rollout phases (host-neutral, Apache-2.0, zero breaking changes to v0.5.x):
+
+- **Artifact & supply-chain boundary (`jataayu/artifacts.py`, `jataayu/guards/skill_vet.py`):**
+  - External operator-owned pin & signing-key registry (`load_artifact_registry`,
+    `parse_artifact_registry`, `ArtifactRegistry`, `ArtifactPin`, `KeyPin`) with strict
+    schema validation and canonical file/directory SHA-256 hashing (`hash_artifact_path`).
+  - Hardened deterministic `artifact-skill` gate (`jataayu_screen_skill`, `jataayu vet <path>`,
+    `examples/github-action-vet-skills.yml`): inspects binaries/magic headers even on inert
+    extensions, flags `.pt`/`.pth` checkpoints, performs bounded streaming archive inspection,
+    hardened Python AST capability/obfuscation analysis, `AgentPolicy` capability isolation,
+    and fail-closed loadability & reconciliation (`jataayu_is_artifact_loadable`,
+    `jataayu_audit_loaded_artifacts`).
+  - `artifact-package` (`jataayu_screen_package`, `jataayu_screen_lockfile`,
+    `jataayu artifact check-package|check-lockfile`): 72h default release-age cooldown,
+    PEP 503 name normalization, hash & publisher continuity (`sha256:` and `sha512:`),
+    sdist / PEP 517 `pyproject.toml` / npm lifecycle build-hook screening, and fail-closed
+    lockfile verification for `requirements.txt`, `package-lock.json` (v1–v3), and `uv.lock`.
+  - `artifact-download` (`jataayu_screen_download`, `jataayu artifact check-file`): hash &
+    signature/key verification, unverified binary & renamed archive quarantine, and static
+    script + Python AST screening (fail-closed above 2 MB).
+  - `artifact-key` (`jataayu_verify_key_continuity`, `jataayu_pin_key`,
+    `jataayu keys verify|pin`): pinned signing-key continuity with atomic operator re-pinning
+    and `key_event` receipts.
+- **Execution taint, sandbox compilers & credential-access gate (`jataayu/execution.py`, `jataayu/config/policy.py`):**
+  - Additive `version: 1` policy sections: `artifact_policy:`, `sandbox_profiles:`, and
+    `credential_policy:` with strict validation (rejecting credential env vars in
+    `env_passthrough`, flag-injection container images, empty `forbid_paths`, and non-finite
+    cooldowns).
+  - `exec-taint` (`jataayu_check_exec_taint`, `jataayu_build_sandbox_command`,
+    `jataayu_stamp_tainted_outputs`, `jataayu_is_output_tainted`, `jataayu_run_sandboxed`,
+    `jataayu sandbox run`): compiles declarative profiles to `bwrap`, `docker`, `podman`, and
+    `systemd-run` (`env -i` scrubbed), fails closed on missing runners or unenforced
+    `network: allowlist`, and stamps outputs even on timeout.
+  - `credential-access` (`jataayu_authorize_credential`, `jataayu cred check`): non-overridable
+    `DENY` whenever tainted or sandboxed, process-local HMAC issuance verification,
+    metadata-only `credential_release` receipts, and pluggable `CredentialBackend` adapters
+    (`EnvExecBackend`, `SystemdCredsBackend` with `O_NOFOLLOW`, `CallbackTokenBackend`).
+- **Unified metadata-only receipts (`jataayu/observability.py`):** Extends `summarize()` with
+  `artifact_receipt`, `key_event`, `execution_taint`, `credential_release`, and
+  `artifact_reconciliation` rollups (zero payloads, zero file contents, zero secret values).
+- **Live shadow-mode FP calibration (`jataayu/guards/inbound.py`, `jataayu/core/normalize.py`):**
+  Calibrated `PI-cred`, `PI-012`, `CI-001` (case-sensitive `;` commands), `CI-003`, `SE-001`,
+  `ENC-001` (repeated escape runs + `\uNNNN` decode in `normalize.py`), `ENC-003` (hex/SRI/EVM
+  digests, deep paths, URL `+`-headlines, PascalCase identifiers), and `_MARKDOWN_INJECTION_KEYWORDS`
+  (`act as` persona scoping, `do not follow` instruction-object scoping).
+
 ## 0.5.1 — Precision calibration, trigger metadata & policy-defined ingest surfaces
 
 - **Non-payload trigger metadata:** `ThreatResult.trigger_spans`, `jataayu_check_inbound()`,
