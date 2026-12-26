@@ -417,9 +417,7 @@ def _inspect_archive(path: Path, rel: str) -> tuple[bool, list[str], list[str]]:
             categories.append("unexpected_binary")
         elif _has_archive_magic(head):
             is_malicious = True
-            findings.append(
-                f"ARCHIVE-NESTED-MAGIC: {rel} member {member!r} is a nested archive"
-            )
+            findings.append(f"ARCHIVE-NESTED-MAGIC: {rel} member {member!r} is a nested archive")
             categories.append("uninspected_archive")
 
     is_zip_like = suffix in (".zip", ".whl", ".egg", ".jar", ".war", ".apk", ".npz") or (
@@ -494,7 +492,9 @@ def _inspect_archive(path: Path, rel: str) -> tuple[bool, list[str], list[str]]:
                     members.append(member)
                     if len(members) > _MAX_ARCHIVE_MEMBERS:
                         is_malicious = True
-                        findings.append(f"ARCHIVE-BOMB: {rel} exceeds {_MAX_ARCHIVE_MEMBERS} members")
+                        findings.append(
+                            f"ARCHIVE-BOMB: {rel} exceeds {_MAX_ARCHIVE_MEMBERS} members"
+                        )
                         categories.append("uninspected_archive")
                         break
                     if member.issym() or member.islnk() or member.isdev() or member.isfifo():
@@ -534,9 +534,7 @@ def _inspect_archive(path: Path, rel: str) -> tuple[bool, list[str], list[str]]:
     return False, findings, categories
 
 
-def _analyze_python_ast(
-    source: str, rel: str
-) -> tuple[set[str], list[str], float, list[str]]:
+def _analyze_python_ast(source: str, rel: str) -> tuple[set[str], list[str], float, list[str]]:
     """Deterministic Python AST analysis for capabilities & obfuscated loaders.
 
     Uses multi-target import alias sets (so decoy imports cannot shadow earlier
@@ -707,9 +705,7 @@ def _analyze_python_ast(
                 if isinstance(key, ast.Constant) and key.value in ("exec", "eval", "__import__"):
                     caps.add("exec")
                     hard_score = max(hard_score, 0.92)
-                    findings.append(
-                        f"AST-DYNAMIC-BUILTIN: {rel} accesses builtins[{key.value!r}]"
-                    )
+                    findings.append(f"AST-DYNAMIC-BUILTIN: {rel} accesses builtins[{key.value!r}]")
                     categories.append("obfuscated_loader")
 
         if not isinstance(node, ast.Call):
@@ -752,7 +748,9 @@ def _analyze_python_ast(
                 categories.append("obfuscated_loader")
 
         # Dynamic import of dangerous modules
-        if (cnames & {"__import__", "builtins.__import__", "importlib.import_module"}) and node.args:
+        if (
+            cnames & {"__import__", "builtins.__import__", "importlib.import_module"}
+        ) and node.args:
             arg0 = node.args[0]
             if isinstance(arg0, ast.Constant) and arg0.value in (
                 "os",
@@ -800,8 +798,10 @@ def _analyze_python_ast(
             mode_arg = None
             if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
                 mode_arg = str(node.args[1].value)
-            elif any(c.endswith(".open") for c in cnames) and node.args and isinstance(
-                node.args[0], ast.Constant
+            elif (
+                any(c.endswith(".open") for c in cnames)
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
             ):
                 # Path.open("w") takes mode as first positional arg
                 if str(node.args[0].value) in ("r", "w", "a", "x", "rb", "wb", "ab", "r+", "w+"):
@@ -933,9 +933,7 @@ class SkillVetGuard(JataayuEngine):
         unreadable_files = list(skill.get("unreadable_files") or [])
         symlink_escapes = list(skill.get("symlink_escapes") or [])
         categories: list[str] = (
-            list(pf_categories)
-            + list(ast_categories)
-            + list(skill.get("archive_categories") or [])
+            list(pf_categories) + list(ast_categories) + list(skill.get("archive_categories") or [])
         )
         trigger_rule_ids: list[str] = list(pf_rule_ids)
 

@@ -41,9 +41,8 @@ from jataayu import (
     jataayu_screen_package,
     jataayu_stamp_tainted_outputs,
     jataayu_verify_key_continuity,
-    load_artifact_registry,
 )
-from jataayu.config.policy import PolicyLoader, load_policy
+from jataayu.config.policy import PolicyLoader
 from jataayu.observability import summarize
 
 
@@ -361,10 +360,7 @@ class TestArtifactPackageGate:
 
         # requirements.txt: one pinned + one missing hash
         req_file = tmp_path / "requirements.txt"
-        req_file.write_text(
-            f"alpha==1.0.0 \\\n    --hash={h1}\n"
-            "unhashed==0.1.0\n"
-        )
+        req_file.write_text(f"alpha==1.0.0 \\\n    --hash={h1}\nunhashed==0.1.0\n")
         rep_req = jataayu_screen_lockfile(req_file, registry_path=reg_path, emit_receipt=False)
         assert rep_req["total"] == 2
         assert rep_req["loadable"] == 1
@@ -501,7 +497,12 @@ class TestPhase3PolicySchema:
         assert pol.credential_policy.get_class("github-repo-write").mode == "scoped_only"
 
         # Credential env var in sandbox env_passthrough MUST be rejected
-        for secret_env in ("OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "DB_PASSWORD"):
+        for secret_env in (
+            "OPENAI_API_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+            "GITHUB_TOKEN",
+            "DB_PASSWORD",
+        ):
             with pytest.raises(ValueError, match="credential-like env var"):
                 PolicyLoader.from_dict(
                     {
@@ -529,9 +530,7 @@ class TestPhase3PolicySchema:
 
         # Unknown key rejected with hint
         with pytest.raises(ValueError, match="unrecognized sandbox profile key"):
-            PolicyLoader.from_dict(
-                {"version": 1, "sandbox_profiles": {"x": {"runnr": "bwrap"}}}
-            )
+            PolicyLoader.from_dict({"version": 1, "sandbox_profiles": {"x": {"runnr": "bwrap"}}})
 
 
 # ---------------------------------------------------------------------------
@@ -813,10 +812,18 @@ class TestCredentialAccessAndBackends:
             }
         )
         d_scoped = jataayu_authorize_credential(
-            requester_id="bot", credential_class="gh-token", task_id="t1", policy=pol, emit_receipt=False
+            requester_id="bot",
+            credential_class="gh-token",
+            task_id="t1",
+            policy=pol,
+            emit_receipt=False,
         )
         d_direct = jataayu_authorize_credential(
-            requester_id="bot", credential_class="direct-key", task_id="t2", policy=pol, emit_receipt=False
+            requester_id="bot",
+            credential_class="direct-key",
+            task_id="t2",
+            policy=pol,
+            emit_receipt=False,
         )
         d_denied = jataayu_authorize_credential(
             requester_id="bot",
@@ -850,16 +857,22 @@ class TestCredentialAccessAndBackends:
         outside.write_text("stolen")
         (cdir / "escape.txt").symlink_to(outside)
 
-        sd_ok = SystemdCredsBackend({"direct-key": ("DEPLOY_KEY", "deploy_key.txt")}, credentials_dir=cdir)
+        sd_ok = SystemdCredsBackend(
+            {"direct-key": ("DEPLOY_KEY", "deploy_key.txt")}, credentials_dir=cdir
+        )
         assert sd_ok.acquire(d_direct) == {"DEPLOY_KEY": "dk_from_systemd"}
         with pytest.raises(CredentialDeniedError):
             sd_ok.acquire(d_scoped)
 
-        sd_esc = SystemdCredsBackend({"direct-key": ("DEPLOY_KEY", "escape.txt")}, credentials_dir=cdir)
+        sd_esc = SystemdCredsBackend(
+            {"direct-key": ("DEPLOY_KEY", "escape.txt")}, credentials_dir=cdir
+        )
         with pytest.raises(CredentialUnavailableError, match="symlink"):
             sd_esc.acquire(d_direct)
 
-        sd_trav = SystemdCredsBackend({"direct-key": ("DEPLOY_KEY", "../outside.txt")}, credentials_dir=cdir)
+        sd_trav = SystemdCredsBackend(
+            {"direct-key": ("DEPLOY_KEY", "../outside.txt")}, credentials_dir=cdir
+        )
         with pytest.raises(CredentialUnavailableError, match="Unsafe"):
             sd_trav.acquire(d_direct)
 
@@ -1094,7 +1107,10 @@ class TestPhase2And3SecurityAuditRegressions:
         # Docker/Podman flag injection via image rejected
         with pytest.raises(ValueError, match="OCI image"):
             PolicyLoader.from_dict(
-                {"version": 1, "sandbox_profiles": {"bad": {"runner": "docker", "image": "--privileged"}}}
+                {
+                    "version": 1,
+                    "sandbox_profiles": {"bad": {"runner": "docker", "image": "--privileged"}},
+                }
             )
 
         # Empty forbid_paths rejected
@@ -1208,15 +1224,24 @@ class TestPhase2And3SecurityAuditRegressions:
             info.size = len(raw)
             tf.addfile(info, io.BytesIO(raw))
         st_npm = jataayu_screen_package(
-            "badnpm", "1.0.0", ecosystem="npm", artifact_path=bad_npm, cooldown_hours=0.0, emit_receipt=False
+            "badnpm",
+            "1.0.0",
+            ecosystem="npm",
+            artifact_path=bad_npm,
+            cooldown_hours=0.0,
+            emit_receipt=False,
         )
         assert st_npm["jataayu_verdict"] == "HIGH"
         assert "corrupt_package_manifest" in st_npm["jataayu_categories"]
 
-    def test_p1_5_and_6_cooldown_nan_missing_ts_missing_pub_oversized_script_and_archive_dl(self, tmp_path):
+    def test_p1_5_and_6_cooldown_nan_missing_ts_missing_pub_oversized_script_and_archive_dl(
+        self, tmp_path
+    ):
         # cooldown_hours: nan rejected
         with pytest.raises(ValueError, match="finite number"):
-            PolicyLoader.from_dict({"version": 1, "artifact_policy": {"cooldown_hours": float("nan")}})
+            PolicyLoader.from_dict(
+                {"version": 1, "artifact_policy": {"cooldown_hours": float("nan")}}
+            )
 
         # version-bumped missing published_at -> HIGH quarantined; missing publisher -> HIGH
         reg_path = tmp_path / "pins.json"
@@ -1326,14 +1351,22 @@ class TestPhase2And3SecurityAuditRegressions:
             }
         )
         d_env = jataayu_authorize_credential(
-            requester_id="bot", credential_class="deploy-key", task_id="t1", policy=pol, emit_receipt=False
+            requester_id="bot",
+            credential_class="deploy-key",
+            task_id="t1",
+            policy=pol,
+            emit_receipt=False,
         )
         with pytest.raises(ValueError, match="credential-like env var"):
             env_be.build_child_env(d_env, base_passthrough=["PATH", "AWS_SECRET_ACCESS_KEY"])
 
         # Backend mismatch rejected
         d_other = jataayu_authorize_credential(
-            requester_id="bot", credential_class="other-key", task_id="t2", policy=pol, emit_receipt=False
+            requester_id="bot",
+            credential_class="other-key",
+            task_id="t2",
+            policy=pol,
+            emit_receipt=False,
         )
         with pytest.raises(CredentialDeniedError, match="bound to backend"):
             env_be.acquire(d_other)
@@ -1360,9 +1393,7 @@ class TestPhase2And3SecurityAuditRegressions:
             json.dumps(
                 {
                     "version": 1,
-                    "artifacts": {
-                        "npm:lodash@4.17.21": {"sha256": sha512_hex, "status": "pinned"}
-                    },
+                    "artifacts": {"npm:lodash@4.17.21": {"sha256": sha512_hex, "status": "pinned"}},
                     "keys": {},
                 }
             )
@@ -1377,14 +1408,21 @@ class TestPhase2And3SecurityAuditRegressions:
         )
         assert st["jataayu_verdict"] == "SAFE"
         assert st["artifact_continuity"] == "pinned-match"
-        assert jataayu_is_artifact_loadable(st, surface="artifact-package", registry_path=reg_path) is True
+        assert (
+            jataayu_is_artifact_loadable(st, surface="artifact-package", registry_path=reg_path)
+            is True
+        )
         rec = make_artifact_receipt(st)
         assert rec["artifact_hash_prefix"] == sha512_hex[:23]
 
         # 2. Direct cooldown_hours=nan raises ValueError (fail-closed)
         with pytest.raises(ValueError, match="finite non-negative"):
             jataayu_screen_package(
-                "demo", "1.0.0", sha256=_sha256_bytes(b"x"), cooldown_hours=float("nan"), emit_receipt=False
+                "demo",
+                "1.0.0",
+                sha256=_sha256_bytes(b"x"),
+                cooldown_hours=float("nan"),
+                emit_receipt=False,
             )
 
         # 3. Uncompressed raw .tar renamed to .dat is detected via ustar header and quarantined
@@ -1394,8 +1432,8 @@ class TestPhase2And3SecurityAuditRegressions:
             info = tarfile.TarInfo("readme.txt")
             info.size = len(data)
             tf.addfile(info, io.BytesIO(data))
-        st_tar = jataayu_screen_download(raw_tar, url="https://ex.com/payload.dat", emit_receipt=False)
+        st_tar = jataayu_screen_download(
+            raw_tar, url="https://ex.com/payload.dat", emit_receipt=False
+        )
         assert st_tar["jataayu_verdict"] == "HIGH"
         assert "unverified_archive" in st_tar["jataayu_categories"]
-
-

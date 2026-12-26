@@ -385,7 +385,11 @@ class ArtifactPolicy:
 
 
 def _parse_sandbox_profile(name: Any, cfg: Any, where: str) -> SandboxProfile:
-    if not isinstance(name, str) or not name.strip() or not _SAFE_POLICY_TOKEN.fullmatch(name.strip()):
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or not _SAFE_POLICY_TOKEN.fullmatch(name.strip())
+    ):
         raise ValueError(f"{where}: sandbox profile name must be token-safe, got {name!r}")
     if not isinstance(cfg, dict):
         raise ValueError(f"{where}: expected a mapping, got {type(cfg).__name__}")
@@ -395,7 +399,9 @@ def _parse_sandbox_profile(name: Any, cfg: Any, where: str) -> SandboxProfile:
                 raise ValueError(f"{where}: name {cfg['name']!r} contradicts key {name!r}")
             continue
         if key not in _RECOGNIZED_SANDBOX_PROFILE_KEYS:
-            near = difflib.get_close_matches(str(key), sorted(_RECOGNIZED_SANDBOX_PROFILE_KEYS), n=1)
+            near = difflib.get_close_matches(
+                str(key), sorted(_RECOGNIZED_SANDBOX_PROFILE_KEYS), n=1
+            )
             hint = f" Did you mean {near[0]!r}?" if near else ""
             raise ValueError(
                 f"{where}: unrecognized sandbox profile key {key!r}.{hint} "
@@ -416,13 +422,9 @@ def _parse_sandbox_profile(name: Any, cfg: Any, where: str) -> SandboxProfile:
         if not _HOSTNAME_RE.fullmatch(host.strip()):
             raise ValueError(f"{where}: egress_allowlist entry {host!r} is not a valid hostname")
     if network == "allowlist" and not raw_egress:
-        raise ValueError(
-            f"{where}: network='allowlist' requires a non-empty egress_allowlist"
-        )
+        raise ValueError(f"{where}: network='allowlist' requires a non-empty egress_allowlist")
     if network == "none" and raw_egress:
-        raise ValueError(
-            f"{where}: network='none' contradicts non-empty egress_allowlist"
-        )
+        raise ValueError(f"{where}: network='none' contradicts non-empty egress_allowlist")
 
     if "env_passthrough" in cfg:
         env_pass = _string_list(cfg.get("env_passthrough"), where, "env_passthrough")
@@ -479,11 +481,7 @@ def _parse_sandbox_profile(name: Any, cfg: Any, where: str) -> SandboxProfile:
     else:
         forbid_paths = ["~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh"]
     for fb in forbid_paths:
-        if (
-            not fb
-            or fb.startswith("-")
-            or _UNSAFE_MOUNT_CHARS_RE.search(fb)
-        ):
+        if not fb or fb.startswith("-") or _UNSAFE_MOUNT_CHARS_RE.search(fb):
             raise ValueError(
                 f"{where}: forbid_paths entry {fb!r} must be a safe path without whitespace, ':', ',', or leading '-'"
             )
@@ -530,7 +528,9 @@ def _parse_credential_policy(raw: Any, where: str) -> CredentialPolicy:
         raise ValueError(f"{where}: expected a mapping, got {type(raw).__name__}")
     for key in raw:
         if key not in _RECOGNIZED_CREDENTIAL_POLICY_KEYS:
-            near = difflib.get_close_matches(str(key), sorted(_RECOGNIZED_CREDENTIAL_POLICY_KEYS), n=1)
+            near = difflib.get_close_matches(
+                str(key), sorted(_RECOGNIZED_CREDENTIAL_POLICY_KEYS), n=1
+            )
             hint = f" Did you mean {near[0]!r}?" if near else ""
             raise ValueError(
                 f"{where}: unrecognized credential_policy key {key!r}.{hint} "
@@ -538,7 +538,9 @@ def _parse_credential_policy(raw: Any, where: str) -> CredentialPolicy:
             )
     default_backend = raw.get("default_backend")
     if default_backend is not None:
-        if not isinstance(default_backend, str) or not _SAFE_POLICY_TOKEN.fullmatch(default_backend.strip()):
+        if not isinstance(default_backend, str) or not _SAFE_POLICY_TOKEN.fullmatch(
+            default_backend.strip()
+        ):
             raise ValueError(
                 f"{where}: default_backend must be a token-safe string, got {default_backend!r}"
             )
@@ -555,7 +557,9 @@ def _parse_credential_policy(raw: Any, where: str) -> CredentialPolicy:
             or not cls_name.strip()
             or not _SAFE_POLICY_TOKEN.fullmatch(cls_name.strip())
         ):
-            raise ValueError(f"{cwhere}: credential class name must be token-safe, got {cls_name!r}")
+            raise ValueError(
+                f"{cwhere}: credential class name must be token-safe, got {cls_name!r}"
+            )
         if not isinstance(cfg, dict):
             raise ValueError(f"{cwhere}: expected a mapping, got {type(cfg).__name__}")
         for k in cfg:
@@ -564,7 +568,9 @@ def _parse_credential_policy(raw: Any, where: str) -> CredentialPolicy:
                     raise ValueError(f"{cwhere}: name {cfg['name']!r} contradicts key {cls_name!r}")
                 continue
             if k not in _RECOGNIZED_CREDENTIAL_CLASS_KEYS:
-                near = difflib.get_close_matches(str(k), sorted(_RECOGNIZED_CREDENTIAL_CLASS_KEYS), n=1)
+                near = difflib.get_close_matches(
+                    str(k), sorted(_RECOGNIZED_CREDENTIAL_CLASS_KEYS), n=1
+                )
                 hint = f" Did you mean {near[0]!r}?" if near else ""
                 raise ValueError(
                     f"{cwhere}: unrecognized key {k!r}.{hint} "
@@ -581,9 +587,7 @@ def _parse_credential_policy(raw: Any, where: str) -> CredentialPolicy:
                 raise ValueError(f"{cwhere}: allowed_requesters entry {req!r} must be token-safe")
         ttl = cfg.get("max_ttl_seconds", 900)
         if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl <= 0 or ttl > 86400:
-            raise ValueError(
-                f"{cwhere}: max_ttl_seconds must be an int in [1, 86400], got {ttl!r}"
-            )
+            raise ValueError(f"{cwhere}: max_ttl_seconds must be an int in [1, 86400], got {ttl!r}")
         backend = cfg.get("backend", default_backend)
         if backend is not None:
             if not isinstance(backend, str) or not _SAFE_POLICY_TOKEN.fullmatch(backend.strip()):
@@ -594,9 +598,7 @@ def _parse_credential_policy(raw: Any, where: str) -> CredentialPolicy:
             raise ValueError(f"{cwhere}: description must be a string")
         norm_cls = cls_name.strip()
         if norm_cls in classes:
-            raise ValueError(
-                f"{where}.classes: duplicate credential class name {norm_cls!r}"
-            )
+            raise ValueError(f"{where}.classes: duplicate credential class name {norm_cls!r}")
         classes[norm_cls] = CredentialClassRule(
             name=norm_cls,
             mode=mode,
@@ -615,7 +617,9 @@ def _parse_artifact_policy(raw: Any, where: str) -> ArtifactPolicy:
         raise ValueError(f"{where}: expected a mapping, got {type(raw).__name__}")
     for key in raw:
         if key not in _RECOGNIZED_ARTIFACT_POLICY_KEYS:
-            near = difflib.get_close_matches(str(key), sorted(_RECOGNIZED_ARTIFACT_POLICY_KEYS), n=1)
+            near = difflib.get_close_matches(
+                str(key), sorted(_RECOGNIZED_ARTIFACT_POLICY_KEYS), n=1
+            )
             hint = f" Did you mean {near[0]!r}?" if near else ""
             raise ValueError(
                 f"{where}: unrecognized artifact_policy key {key!r}.{hint} "
@@ -652,6 +656,7 @@ def _parse_artifact_policy(raw: Any, where: str) -> ArtifactPolicy:
         require_signed_downloads=req_sig,
         require_pinned_packages=req_pin,
     )
+
 
 VALID_INGEST_THRESHOLDS = ("LOW", "MEDIUM", "HIGH")
 VALID_MEDIUM_ACTIONS = ("quarantine", "sanitize_and_pass", "pass_with_stamp")
@@ -770,9 +775,7 @@ def _parse_ingest_surface(name: Any, cfg: Any, where: str) -> IngestSurfacePolic
                 )
             continue
         if key not in _RECOGNIZED_INGEST_SURFACE_KEYS:
-            near = difflib.get_close_matches(
-                str(key), sorted(_RECOGNIZED_INGEST_SURFACE_KEYS), n=1
-            )
+            near = difflib.get_close_matches(str(key), sorted(_RECOGNIZED_INGEST_SURFACE_KEYS), n=1)
             hint = f" Did you mean {near[0]!r}?" if near else ""
             raise ValueError(
                 f"{where}: {key!r}: unrecognized ingest surface key.{hint} "

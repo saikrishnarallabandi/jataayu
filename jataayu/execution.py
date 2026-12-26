@@ -450,7 +450,9 @@ def jataayu_stamp_tainted_outputs(
         "tainted": True,
         "source_run_id": _safe_token(source_run_id),
         "profile": _safe_token(profile_name),
-        "taint_reasons": [_safe_token(r) for r in taint_reasons if isinstance(r, str) and r.strip()],
+        "taint_reasons": [
+            _safe_token(r) for r in taint_reasons if isinstance(r, str) and r.strip()
+        ],
         "stamped_at": _utc_now(),
         "files": entries,
     }
@@ -517,7 +519,9 @@ def jataayu_run_sandboxed(
     """
     resolved_pol = _resolve_policy(policy=policy, policy_file=policy_file)
     if resolved_pol is None:
-        raise SandboxUnavailableError("Policy with sandbox_profiles is required for sandbox execution")
+        raise SandboxUnavailableError(
+            "Policy with sandbox_profiles is required for sandbox execution"
+        )
     profile = resolved_pol.get_sandbox_profile(profile_name)
     if profile is None:
         raise SandboxUnavailableError(f"Sandbox profile {profile_name!r} is not defined in policy")
@@ -627,9 +631,7 @@ def _sign_decision_fields(
         ],
         separators=(",", ":"),
     ).encode("utf-8")
-    return hmac.new(
-        _DECISION_ISSUANCE_SECRET.encode("ascii"), msg, hashlib.sha256
-    ).hexdigest()
+    return hmac.new(_DECISION_ISSUANCE_SECRET.encode("ascii"), msg, hashlib.sha256).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -703,7 +705,11 @@ def jataayu_authorize_credential(
         resolved_pol = _resolve_policy(policy=policy, policy_file=policy_file)
     except Exception:
         pol_load_failed = True
-    pol_ver = artifact_policy_version(policy=resolved_pol) if resolved_pol is not None else artifact_policy_version()
+    pol_ver = (
+        artifact_policy_version(policy=resolved_pol)
+        if resolved_pol is not None
+        else artifact_policy_version()
+    )
 
     def _finalize(
         decision: str,
@@ -808,9 +814,7 @@ def _assert_authorized(
         decision.max_ttl_seconds,
     )
     if not decision._issuance_mac or not hmac.compare_digest(decision._issuance_mac, expected_mac):
-        raise CredentialDeniedError(
-            "forged or externally constructed CredentialDecision rejected"
-        )
+        raise CredentialDeniedError("forged or externally constructed CredentialDecision rejected")
     if decision.taint_state != "clean" or decision.sandbox_active:
         raise CredentialDeniedError("refusing credential release to tainted or sandboxed execution")
     if decision.backend is not None and decision.backend != backend_name:
@@ -888,9 +892,7 @@ class EnvExecBackend:
             if not isinstance(k, str) or not _ENV_NAME_RE.fullmatch(k):
                 raise ValueError(f"invalid base_passthrough env var name {k!r}")
             if _SENSITIVE_ENV_RE.search(k):
-                raise ValueError(
-                    f"base_passthrough cannot forward credential-like env var {k!r}"
-                )
+                raise ValueError(f"base_passthrough cannot forward credential-like env var {k!r}")
             safe_pass.append(k)
         secrets_out = self.acquire(decision)
         env: dict[str, str] = {}
