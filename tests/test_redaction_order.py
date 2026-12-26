@@ -1206,3 +1206,27 @@ def test_family_ill_idiom_single_line_wrap_preserved(separator, idiom):
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text == text
+
+
+@pytest.mark.parametrize("subject", ["My sister", "My father"])
+@pytest.mark.parametrize("idiom", ["ill prepared for the trip", "ill at ease about the trip"])
+@pytest.mark.parametrize("boundary", [". ", "! ", "? "])
+@pytest.mark.parametrize("pet_predicate", ["is ill", "remains ill again"])
+def test_family_ill_fallback_stops_at_sentence(subject, idiom, boundary, pet_predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"{subject} was {idiom}{boundary}Her dog {pet_predicate}."
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text
+
+
+@pytest.mark.parametrize("predicate", ["recently was ill", "remains ill again"])
+def test_family_ill_fallback_same_sentence_still_private(predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister {predicate}."
+    sanitized = guard.sanitize(text, "twitter")
+    assert "My sister" not in sanitized
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == sanitized

@@ -1434,14 +1434,15 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # predicate; an adverb vocabulary must not decide whether illness is private.
         # Nonmedical idioms must be excluded from both illness-predicate paths.
         # Allow soft wraps inside an idiom, but never join separate paragraphs.
+        # Illness fallbacks must not attribute a later sentence to this subject.
         # Keep the bounded window for the other existing triggers.
         r"(?:(?:(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
         r"|getting|became|becomes|(?:has|had)\s+(?:been|become))\s+)"
         r"(?:(?:feeling|[a-z]+ly|very|quite"
         r"|still|so)\s+){0,2}ill\b(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
-        r"|.{0,50}\b(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
+        r"|[^.!?\r\n]{0,50}\b(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
         r"|getting|became|becomes)\s+ill\b(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
-        r"|.{0,50}\bill\b(?=\s+(?:with|for|since|again)\b)"
+        r"|[^.!?\r\n]{0,50}\bill\b(?=\s+(?:with|for|since|again)\b)"
         r"|.{0,50}\b(?:health|healthcare|sick|sickness|illness"
         r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"
         r"|diagnosed|diagnosis|diagnoses|passed|died|dying|death|deaths)\b)"
