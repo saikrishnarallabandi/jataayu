@@ -670,3 +670,28 @@ def test_hospital_suffix_keeps_redaction_with_free_form_adjuncts(
     recovery = guard.recover(subject + suffix, surface="twitter")
     assert recovery.safe
     assert recovery.text == expected
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    (
+        "doctor\nappointment",
+        "doctor\r\nappointment",
+        "doctor with Dr. Lee appointment",
+        "clinic follow-up\nvisit",
+        "clinic follow-up\r\nvisit",
+    ),
+)
+def test_wrapped_and_abbreviated_appointments_are_redacted(guard, phrase):
+    text = f"I have a {phrase} tomorrow."
+    assert not guard.check(text, surface="twitter").is_safe
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == "I have a [REDACTED] tomorrow."
+
+
+@pytest.mark.parametrize("boundary", (". ", "! ", "? ", "; ", "\n\n", "\r\n\r\n"))
+def test_appointment_does_not_cross_sentence_or_paragraph(guard, boundary):
+    text = f"The hospital is nearby{boundary}please visit our website."
+    assert guard.check(text, surface="twitter").is_safe
+    assert guard.recover(text, surface="twitter").text == text

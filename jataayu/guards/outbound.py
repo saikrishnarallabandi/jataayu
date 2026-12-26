@@ -1282,7 +1282,13 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         ["health"],
     ),
     (
-        r"\b(hospital|clinic|doctor|physician|specialist|psychiatrist|psychologist)[ \t]+[^.!?;\r\n]{0,30}(visit|appointment|referred|admitted)\b",
+        # A single lowercase continuation can wrap an appointment phrase; a
+        # paragraph or capitalized next-line instruction cannot. The period in
+        # the clinician title Dr. is not a sentence terminator.
+        r"\b(hospital|clinic|doctor|physician|specialist|psychiatrist|psychologist)"
+        r"(?:[ \t]+|\r?\n(?=[ \t]*(?-i:[a-z])))"
+        r"(?:[^.!?;\r\n]|(?<=\bDr)\.(?=[ \t])|\r?\n(?=[ \t]*(?-i:[a-z]))){0,30}"
+        r"\b(visit|appointment|referred|admitted)\b",
         ThreatType.PRIVACY_VIOLATION,
         0.72,
         "Medical appointment / visit disclosure",
