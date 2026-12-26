@@ -884,3 +884,28 @@ def test_university_nonclinical_destination_is_preserved(guard, destination):
     expected = "I had a [REDACTED]" + suffix
     assert guard.sanitize(text, "twitter") == expected
     assert guard.recover(text, surface="twitter").text == expected
+
+
+@pytest.mark.parametrize("separator", (" and ", "\nand ", "\r\nand "))
+@pytest.mark.parametrize(
+    "destination,clinical",
+    (
+        ("university medical ward", True),
+        ("university teaching hospital", True),
+        ("university medical history program", False),
+        ("university on a scholarship from the hospital", False),
+        ("university for research at the hospital", False),
+        ("university with funding from the clinic", False),
+    ),
+)
+def test_admission_destination_excludes_purpose_adjuncts(guard, separator, destination, clinical):
+    suffix = separator + "was admitted to the " + destination + "."
+    text = "I had a hospital visit" + suffix
+    sanitized = guard.sanitize(text, "twitter")
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == sanitized
+    if clinical:
+        assert "admitted" not in sanitized
+    else:
+        assert sanitized == "I had a [REDACTED]" + suffix
