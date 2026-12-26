@@ -1356,3 +1356,26 @@ def test_plural_family_separate_subject_preserved(subject, separator):
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text == text
+
+
+@pytest.mark.parametrize("separator", [" recently\n", " recently\r\n", " in the U.S. "])
+@pytest.mark.parametrize("predicate", ["Was ill", "Remains ill again", "Has recently been ill"])
+def test_capitalized_family_illness_continuation(separator, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister{separator}{predicate}."
+    expected = "[REDACTED] again." if predicate.endswith(" again") else "[REDACTED]."
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == expected
+
+
+@pytest.mark.parametrize("separator", [" recently\n", " recently\r\n", " in the U.S. "])
+@pytest.mark.parametrize("question", ["Was ill?", "Has recently been ill?"])
+def test_capitalized_illness_question_preserved(separator, question):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister lives{separator}{question}"
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text
