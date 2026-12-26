@@ -1401,3 +1401,34 @@ def test_family_medical_boundary_new_subject_preserved(boundary, predicate):
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text == text
+
+
+@pytest.mark.parametrize("separator", [" in the U.S. ", " recently\n", " recently\r\n"])
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "when Dr. Lee called?",
+        "when\nLee called?",
+        "when\r\nLee called?",
+        "in the U.K.?",
+        "when Dr. Lee\ncalled?",
+    ],
+)
+def test_capitalized_illness_question_soft_boundaries_preserved(separator, tail):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister lives{separator}Was ill {tail}"
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text
+
+
+@pytest.mark.parametrize("boundary", [". ", "! ", "\n\n", "\r\n\r\n", "  \n", "\\\n"])
+def test_family_illness_statement_before_separate_question_redacted(boundary):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister in the U.S. Was ill{boundary}Did Lee call?"
+    expected = f"[REDACTED]{boundary}Did Lee call?"
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == expected
