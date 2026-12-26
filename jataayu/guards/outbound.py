@@ -1474,6 +1474,30 @@ _COMPILED_PII: list[tuple[re.Pattern, ThreatType, float, str, list[str]]] = [
 ]
 
 
+# Plain text has no Markdown hard-break syntax. Only the coordinated-condition
+# topic boundary differs; never normalize the caller's original whitespace.
+_COMPILED_PII_PLAIN = [
+    (
+        re.compile(pattern.pattern.replace(r"(?<!  )", ""), pattern.flags)
+        if desc == "Named medical condition disclosure"
+        else pattern,
+        threat_type,
+        score,
+        desc,
+        cats,
+    )
+    for pattern, threat_type, score, desc, cats in _COMPILED_PII
+]
+
+
+def _pii_patterns(input_format: str):
+    if input_format == "markdown":
+        return _COMPILED_PII
+    if input_format == "plain":
+        return _COMPILED_PII_PLAIN
+    raise ValueError("input_format must be 'markdown' or 'plain'")
+
+
 # ---------------------------------------------------------------------------
 # Credential leak patterns — Aguara CRED_001-017 ported to Python regex
 # Format: (pattern, ThreatType, base_risk_score, description, rule_id)
@@ -2401,17 +2425,21 @@ class OutboundGuard(JataayuEngine):
             if name.strip()
         ]
 
-    def check(self, text: str, surface: str = "public") -> ThreatResult:
+    def check(
+        self, text: str, surface: str = "public", *, input_format: str = "markdown"
+    ) -> ThreatResult:
         """
         Evaluate outbound text for privacy/PII violations.
 
         Args:
             text: Outbound text to evaluate (agent reply, comment, message, etc.)
             surface: Target surface affects how strict the check is.
+            input_format: "markdown" (default) or "plain"; controls topic line breaks.
 
         Returns:
             ThreatResult. If is_safe is False, consider calling sanitize().
         """
+        _pii_patterns(input_format)
         if not text or not text.strip():
             return ThreatResult(
                 threat_level=ThreatLevel.CLEAN,
@@ -2420,7 +2448,7 @@ class OutboundGuard(JataayuEngine):
                 explanation="Empty input",
             )
 
-        fast_result = self._fast_path(text, surface)
+        fast_result = self._fast_path(text, surface, input_format=input_format)
 
         # Mandatory policy findings cannot be dismissed by a model. Recovery may
         # rewrite them, but the final candidate must pass these same rules again.
@@ -2430,18 +2458,22 @@ class OutboundGuard(JataayuEngine):
         if fast_result.risk_score >= 0.9 or mandatory:
             # Auto-populate sanitized_text / redacted for convenience
             if fast_result.sanitized_text is None:
-                fast_result.sanitized_text = self._regex_redact(text, fast_result)
+                fast_result.sanitized_text = self._regex_redact(
+                    text, fast_result, input_format=input_format
+                )
             return fast_result
 
         if self.use_llm and fast_result.risk_score >= self.llm_threshold:
             result = self._slow_path_check(text, surface, fast_result)
             if result.sanitized_text is None and not result.is_safe:
-                result.sanitized_text = self._regex_redact(text, result)
+                result.sanitized_text = self._regex_redact(text, result, input_format=input_format)
             return result
 
         # Auto-populate sanitized_text for non-safe results
         if fast_result.sanitized_text is None and not fast_result.is_safe:
-            fast_result.sanitized_text = self._regex_redact(text, fast_result)
+            fast_result.sanitized_text = self._regex_redact(
+                text, fast_result, input_format=input_format
+            )
 
         return fast_result
 
@@ -2451,6 +2483,7 @@ class OutboundGuard(JataayuEngine):
         surface: str = "public",
         *,
         max_attempts: int = 2,
+        input_format: str = "markdown",
     ) -> RecoveryResult:
         """
         Make outbound text SENDABLE rather than refusing to send it.
@@ -2480,11 +2513,12 @@ class OutboundGuard(JataayuEngine):
             text: The draft the agent wants to send.
             surface: Target surface (drives strictness).
             max_attempts: How many LLM rewrite rounds before falling back to redaction.
+            input_format: "markdown" (default) or "plain", also used for re-screening.
 
         Returns:
             RecoveryResult. Send `.text` iff `.safe`.
         """
-        result = self.check(text, surface)
+        result = self.check(text, surface, input_format=input_format)
         if result.is_safe:
             return RecoveryResult(text=text, action="send", changed=False, reason="already clean")
 
@@ -2513,7 +2547,7 @@ class OutboundGuard(JataayuEngine):
 
                 llm_used = True
                 stages.append("llm-rephrase")
-                recheck = self.check(rewritten, surface)
+                recheck = self.check(rewritten, surface, input_format=input_format)
 
                 if recheck.is_safe:
                     return RecoveryResult(
@@ -2546,9 +2580,9 @@ class OutboundGuard(JataayuEngine):
         # Safety net. The LLM is the primary path, but it is a network call to a model that can be
         # slow, down, or simply wrong — and a guard that only works when the model cooperates is
         # not a guard. Deterministic redaction removes everything the patterns can see.
-        redacted = self._regex_redact(text, result)
+        redacted = self._regex_redact(text, result, input_format=input_format)
         stages.append("redact")
-        recheck = self.check(redacted, surface)
+        recheck = self.check(redacted, surface, input_format=input_format)
         if recheck.is_safe:
             return RecoveryResult(
                 text=redacted,
@@ -2571,9 +2605,13 @@ class OutboundGuard(JataayuEngine):
             withheld_category="unrecoverable",
         )
 
-    def sanitize(self, text: str, surface: str = "public") -> str:
+    def sanitize(
+        self, text: str, surface: str = "public", *, input_format: str = "markdown"
+    ) -> str:
         """
         Sanitize outbound text, removing or redacting privacy violations.
+
+        Set input_format="plain" for plain-text line wrapping; the default is Markdown.
 
         Thin wrapper over `recover()`. Prefer `recover()` at a real send site — it tells you WHY
         something was withheld, which is the difference between alerting the operator about a
@@ -2582,12 +2620,14 @@ class OutboundGuard(JataayuEngine):
         Returns:
             Sanitized text, or a "[BLOCKED — …]" marker if nothing could be salvaged.
         """
-        outcome = self.recover(text, surface)
+        outcome = self.recover(text, surface, input_format=input_format)
         if outcome.safe:
             return outcome.text
         return "[BLOCKED — content contained only sensitive private information]"
 
-    def _fast_path(self, text: str, surface: str) -> ThreatResult:
+    def _fast_path(
+        self, text: str, surface: str, *, input_format: str = "markdown"
+    ) -> ThreatResult:
         """Pattern-based privacy and credential scan."""
         matched = []
         threat_types: set[ThreatType] = set()
@@ -2596,7 +2636,7 @@ class OutboundGuard(JataayuEngine):
         active_cats = set(self.config.check_categories)
 
         # Check PII patterns
-        for pattern, threat_type, base_score, desc, cats in _COMPILED_PII:
+        for pattern, threat_type, base_score, desc, cats in _pii_patterns(input_format):
             if not active_cats.intersection(cats):
                 continue
             if pattern.search(text):
@@ -2815,7 +2855,9 @@ class OutboundGuard(JataayuEngine):
             return "[LLM_UNAVAILABLE]"
         return result.strip()
 
-    def _regex_redact(self, text: str, fast_result: ThreatResult) -> str:
+    def _regex_redact(
+        self, text: str, fast_result: ThreatResult, *, input_format: str = "markdown"
+    ) -> str:
         """Fallback: apply crude regex redactions when LLM is unavailable."""
         redacted = text
 
@@ -2868,7 +2910,7 @@ class OutboundGuard(JataayuEngine):
         # each iteration either shortens the text or makes no change; the bound is a guard against
         # a pathological rule, not an expected path.
         fired = set(fast_result.matched_patterns or [])
-        by_specificity = sorted(_COMPILED_PII, key=lambda row: -row[2])
+        by_specificity = sorted(_pii_patterns(input_format), key=lambda row: -row[2])
         for pattern, _, score, desc, cats in by_specificity:
             if not set(cats).intersection(self.config.check_categories):
                 continue

@@ -280,7 +280,9 @@ def cmd_sanitize(args) -> int:
     protected = args.protect or []
     config = PrivacyConfig(protected_names=protected, use_llm=not args.no_llm)
     guard = OutboundGuard(config)
-    sanitized = guard.sanitize(text, surface=surface)
+    sanitized = guard.sanitize(
+        text, surface=surface, input_format=getattr(args, "input_format", "markdown")
+    )
 
     if args.json:
         print(json.dumps({"surface": surface, "sanitized": sanitized}))
@@ -493,6 +495,12 @@ def main() -> None:
     san_p.add_argument("--protect", "-p", nargs="*", metavar="NAME", help="Names to always redact")
     san_p.add_argument("--no-llm", action="store_true", help="Disable LLM (regex-only fallback)")
     san_p.add_argument("--json", action="store_true", help="Output as JSON")
+    san_p.add_argument(
+        "--input-format",
+        choices=("markdown", "plain"),
+        default="markdown",
+        help="Source format (default: markdown); never inferred from surface",
+    )
     san_p.set_defaults(func=cmd_sanitize)
 
     # --- vet-skill ---
