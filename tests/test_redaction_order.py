@@ -991,3 +991,17 @@ def test_nonclinical_admission_inside_outside_medical_venue(
     recovered = guard.recover(text, surface="twitter")
     assert recovered.safe
     assert recovered.text == expected
+
+
+@pytest.mark.parametrize("separator", (" and ", "\nand ", "\r\nand "))
+@pytest.mark.parametrize("institution", ("Bar", "Club", "University"))
+@pytest.mark.parametrize("name", ("Inside-Out", "Outside-In"))
+def test_hyphenated_clinical_name_preserves_whole_token(guard, separator, institution, name):
+    text = (
+        "I had a hospital visit" + separator + f"was admitted to the {institution} {name} hospital."
+    )
+    sanitized = guard.sanitize(text, "twitter")
+    assert "admitted" not in sanitized
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == sanitized
