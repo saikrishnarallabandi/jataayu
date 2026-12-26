@@ -695,3 +695,15 @@ def test_appointment_does_not_cross_sentence_or_paragraph(guard, boundary):
     text = f"The hospital is nearby{boundary}please visit our website."
     assert guard.check(text, surface="twitter").is_safe
     assert guard.recover(text, surface="twitter").text == text
+
+
+@pytest.mark.parametrize("subject", ("My sister has diabetes", "My sister is ill"))
+@pytest.mark.parametrize("predicate", ("was hospitalized", "has been hospitalised"))
+@pytest.mark.parametrize("holiday", ("Children's Day", "Children’s Day"))
+def test_hospitalization_before_holiday_date(guard, subject, predicate, holiday):
+    text = f"{subject} and {predicate} {holiday}."
+    expected = f"[REDACTED] {holiday}."
+    assert guard.sanitize(text, "twitter") == expected
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert recovery.text == expected
