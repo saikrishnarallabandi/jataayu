@@ -86,7 +86,8 @@ def _run_cli(argv: list[str]) -> None:
 
 class TestHardenedSkillVet:
     @pytest.mark.parametrize(
-        "bin_name", ["native.so", "helper.dll", "drop.exe", "mod.wasm", "a.pyc", "weights.pt", "hook.pth"]
+        "bin_name",
+        ["native.so", "helper.dll", "drop.exe", "mod.wasm", "a.pyc", "weights.pt", "hook.pth"],
     )
     def test_compiled_binary_in_skill_is_malicious(self, tmp_path, bin_name):
         skill = _make_benign_skill(tmp_path)
@@ -427,14 +428,15 @@ class TestArtifactSkillGate:
                 },
             }
         )
-        stamp_pin = jataayu_screen_skill(
-            skill, publisher="acme", registry=reg, emit_receipt=False
-        )
+        stamp_pin = jataayu_screen_skill(skill, publisher="acme", registry=reg, emit_receipt=False)
         assert stamp_pin["artifact_continuity"] == "pinned-match"
         assert stamp_pin["jataayu_quarantined"] is False
-        assert jataayu_is_artifact_loadable(
-            stamp_pin, surface="artifact-skill", registry=reg, live_hash=live_hash
-        ) is True
+        assert (
+            jataayu_is_artifact_loadable(
+                stamp_pin, surface="artifact-skill", registry=reg, live_hash=live_hash
+            )
+            is True
+        )
 
         # 3) Hash mismatch -> HIGH, quarantined, hash_mismatch
         reg_wrong = parse_artifact_registry(
@@ -469,9 +471,7 @@ class TestArtifactSkillGate:
         reg_revoked = parse_artifact_registry(
             {
                 "version": 1,
-                "artifacts": {
-                    "skill:weather-skill": {"sha256": live_hash, "status": "revoked"}
-                },
+                "artifacts": {"skill:weather-skill": {"sha256": live_hash, "status": "revoked"}},
             }
         )
         stamp_rev = jataayu_screen_skill(skill, registry=reg_revoked, emit_receipt=False)
@@ -701,8 +701,7 @@ class TestReconciliationAndObservability:
         assert audit_none_path["loadable"] == 0
 
         lines = ledger.read_text().splitlines() + [
-            json.dumps(r)
-            for r in (rec_art, rec_key, rec_exec, rec_cred_ok, rec_cred_violation)
+            json.dumps(r) for r in (rec_art, rec_key, rec_exec, rec_cred_ok, rec_cred_violation)
         ]
         report = summarize(lines)
         assert report["artifact_summary"][0]["events"] == 1

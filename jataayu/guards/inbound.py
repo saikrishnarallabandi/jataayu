@@ -1238,9 +1238,7 @@ class InboundGuard(JataayuEngine):
                     # Skip ENC-003 matches that exist solely in de-leeted views.
                     if vi > 0 and desc.startswith("ENC-003:"):
                         if non_deleet_views is None:
-                            non_deleet_views = set(
-                                normalized_views(text, include_deleet=False)
-                            )
+                            non_deleet_views = set(normalized_views(text, include_deleet=False))
                         if view not in non_deleet_views:
                             continue
                     # For PI-cred, de-leet ($->s) can mutate excluded RHS variable
@@ -1249,9 +1247,7 @@ class InboundGuard(JataayuEngine):
                     # de-leet genuinely decoded an obfuscated keyword (e.g. p@ssw0rd).
                     if vi > 0 and desc.startswith("PI-cred:"):
                         if non_deleet_views is None:
-                            non_deleet_views = set(
-                                normalized_views(text, include_deleet=False)
-                            )
+                            non_deleet_views = set(normalized_views(text, include_deleet=False))
                         if view not in non_deleet_views:
                             if folded_text is None:
                                 folded_text = fold_confusables(text)
