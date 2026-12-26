@@ -1017,3 +1017,29 @@ def test_nonclinical_admission_doubled_dash_clause_boundary(guard, separator, in
     recovered = guard.recover(text, surface="twitter")
     assert recovered.safe
     assert recovered.text == expected
+
+
+@pytest.mark.parametrize("separator", (" and ", "\nand ", "\r\nand "))
+@pytest.mark.parametrize("institution", ("Bar", "Club", "University"))
+@pytest.mark.parametrize("name", ("Veterans'", "Veterans’"))
+def test_plural_possessive_clinical_name(guard, separator, institution, name):
+    text = (
+        "I had a hospital visit" + separator + f"was admitted to the {institution} {name} hospital."
+    )
+    sanitized = guard.sanitize(text, "twitter")
+    assert "admitted" not in sanitized
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == sanitized
+
+
+@pytest.mark.parametrize("joiner", ("--", "''", "’’", "-", "'", "’"))
+@pytest.mark.parametrize("institution", ("club", "bar", "university"))
+def test_admission_name_punctuation_does_not_bridge_conjunction(guard, joiner, institution):
+    suffix = f" and was admitted to the {institution} and{joiner} the hospital was nearby."
+    text = "I had a hospital visit" + suffix
+    expected = "I had a [REDACTED]" + suffix
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == expected
