@@ -909,3 +909,30 @@ def test_admission_destination_excludes_purpose_adjuncts(guard, separator, desti
         assert "admitted" not in sanitized
     else:
         assert sanitized == "I had a [REDACTED]" + suffix
+
+
+@pytest.mark.parametrize("separator", (" and ", "\nand ", "\r\nand "))
+@pytest.mark.parametrize(
+    "destination,clinical",
+    (
+        ("university at Northbridge hospital", True),
+        ("university at Northbridge medical center", True),
+        ("university at Northbridge medical ward", True),
+        ("university at Northbridge", False),
+        ("university at Northbridge on a scholarship from the hospital", False),
+        ("university at Northbridge for research at the hospital", False),
+        ("university at Northbridge with funding from the clinic", False),
+        ("university for research at Northbridge hospital", False),
+    ),
+)
+def test_university_at_named_destination(guard, separator, destination, clinical):
+    suffix = separator + "was admitted to the " + destination + "."
+    text = "I had a hospital visit" + suffix
+    sanitized = guard.sanitize(text, "twitter")
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == sanitized
+    if clinical:
+        assert "admitted" not in sanitized
+    else:
+        assert sanitized == "I had a [REDACTED]" + suffix

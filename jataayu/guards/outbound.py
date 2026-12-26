@@ -820,7 +820,10 @@ _ADMISSION_AUXILIARY = r"(?:is|was|has[ \t]+been|had[ \t]+been)[ \t]+"
 # appointment disclosure. Bare admissions still inherit the medical context.
 # University clinical names may have intervening words. Keep this lookahead
 # bounded and inline; stop before conjunctions and purpose/funding adjuncts.
+# A leading "at" can join a university name to its campus/facility name.
+# Permit it only here, not inside a later purpose or funding phrase.
 _UNIVERSITY_CLINICAL_DESTINATION = (
+    r"(?:[ \t]+at\b)?"
     r"(?:[ \t]+(?!(?:and|or|but|on|for|with|from|at|to|under)\b)[\w’'-]+){0,5}"
     r"[ \t]+(?:hospital|clinic|medical[ \t]+(?:center|centre|ward))\b"
 )
