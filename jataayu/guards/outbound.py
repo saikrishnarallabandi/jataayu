@@ -868,6 +868,13 @@ _COORDINATED_ADMISSION = (
     + r")"
 )
 
+# Family illness fallback windows accept soft wraps and dotted initialisms only
+# before a lowercase continuation. Other periods and paragraph breaks end the scan.
+_FAMILY_ILLNESS_WINDOW = (
+    r"(?:[^.!?\r\n]|\b(?:[a-z]\.){2,}(?=[ \t]+(?-i:[a-z]))"
+    r"|(?<!  )(?<!\\)\r?\n(?=[ \t]*(?-i:[a-z]))){0,50}"
+)
+
 # Format: (pattern, ThreatType, base_risk_score, description, categories)
 _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
     # Home address
@@ -1440,9 +1447,11 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         r"|getting|became|becomes|(?:has|had)\s+(?:been|become))\s+)"
         r"(?:(?:feeling|[a-z]+ly|very|quite"
         r"|still|so)\s+){0,2}ill\b(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
-        r"|[^.!?\r\n]{0,50}\b(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
+        r"|"
+        + _FAMILY_ILLNESS_WINDOW
+        + r"\b(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
         r"|getting|became|becomes)\s+ill\b(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
-        r"|[^.!?\r\n]{0,50}\bill\b(?=\s+(?:with|for|since|again)\b)"
+        r"|" + _FAMILY_ILLNESS_WINDOW + r"\bill\b(?=\s+(?:with|for|since|again)\b)"
         r"|.{0,50}\b(?:health|healthcare|sick|sickness|illness"
         r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"
         r"|diagnosed|diagnosis|diagnoses|passed|died|dying|death|deaths)\b)"

@@ -1230,3 +1230,35 @@ def test_family_ill_fallback_same_sentence_still_private(predicate):
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text == sanitized
+
+
+@pytest.mark.parametrize("subject", ["My sister", "My father"])
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        "recently\nwas ill",
+        "recently\r\nwas ill",
+        "in the U.S. was ill",
+        "in the U.S. remains ill again",
+    ],
+)
+def test_family_ill_fallback_soft_wrap_and_initialism(subject, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"{subject} {predicate}."
+    sanitized = guard.sanitize(text, "twitter")
+    assert subject not in sanitized
+    assert "ill" not in sanitized
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == sanitized
+
+
+@pytest.mark.parametrize("boundary", ["\n\n", "\r\n\r\n", ". ", "! ", "? "])
+@pytest.mark.parametrize("predicate", ["is ill", "remains ill again"])
+def test_family_ill_fallback_keeps_topic_boundaries(boundary, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister lives in the U.S.{boundary}her dog {predicate}."
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text
