@@ -1067,3 +1067,29 @@ def test_clinical_name_as_prefix_remains_medical(guard, institution, name):
     recovered = guard.recover(text, surface="twitter")
     assert recovered.safe
     assert recovered.text == sanitized
+
+
+@pytest.mark.parametrize("separator", (" and ", "\nand ", "\r\nand "))
+@pytest.mark.parametrize("institution", ("Bar", "Club", "University"))
+@pytest.mark.parametrize("name", ("As Salam", "as salam", "AS SALAM"))
+def test_standalone_as_in_clinical_name(guard, separator, institution, name):
+    text = (
+        "I had a hospital visit" + separator + f"was admitted to the {institution} {name} Hospital."
+    )
+    sanitized = guard.sanitize(text, "twitter")
+    assert "admitted" not in sanitized
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == sanitized
+
+
+@pytest.mark.parametrize("institution", ("Bar", "Club", "University"))
+@pytest.mark.parametrize("role", ("as an honorary Hospital volunteer", "as the Hospital volunteer"))
+def test_admission_as_determined_role(guard, institution, role):
+    suffix = f" and was admitted to the {institution} {role}."
+    text = "I had a hospital visit" + suffix
+    expected = "I had a [REDACTED]" + suffix
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == expected

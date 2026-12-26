@@ -825,8 +825,9 @@ _ADMISSION_AUXILIARY = r"(?:is|was|has[ \t]+been|had[ \t]+been)[ \t]+"
 # Exclusions must end a whole name token: a hyphen/apostrophe is not a delimiter.
 # Name joiners must be single and internal; punctuation runs end the name scan.
 # A plural possessive may end in one apostrophe after s, immediately before whitespace.
+# A determiner after "as" introduces a role; bare As can be a facility-name token.
 _CLINICAL_DESTINATION_SUFFIX = (
-    r"(?:[ \t]+(?!(?:and|or|but|on|for|with|from|at|to|as|under|near|beside|behind|opposite|inside|outside)(?![\w’'-]))\w+(?:[’'-]\w+)*(?:(?<=s)[’'](?=[ \t]))?){0,5}"
+    r"(?:[ \t]+(?!as[ \t]+(?:a|an|the|my|your|his|her|our|their)\b)(?!(?:and|or|but|on|for|with|from|at|to|under|near|beside|behind|opposite|inside|outside)(?![\w’'-]))\w+(?:[’'-]\w+)*(?:(?<=s)[’'](?=[ \t]))?){0,5}"
     r"[ \t]+(?:hospital|clinic|medical[ \t]+(?:center|centre|ward))\b"
 )
 _UNIVERSITY_CLINICAL_DESTINATION = r"(?:[ \t]+at\b)?" + _CLINICAL_DESTINATION_SUFFIX
