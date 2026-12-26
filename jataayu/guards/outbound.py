@@ -1277,7 +1277,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         ["health"],
     ),
     (
-        r"\b(hospital|clinic|doctor|physician|specialist|psychiatrist|psychologist)\s+.{0,30}(visit|appointment|referred|admitted)\b",
+        r"\b(hospital|clinic|doctor|physician|specialist|psychiatrist|psychologist)[ \t]+[^.!?;\r\n]{0,30}(visit|appointment|referred|admitted)\b",
         ThreatType.PRIVACY_VIOLATION,
         0.72,
         "Medical appointment / visit disclosure",

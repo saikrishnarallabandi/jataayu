@@ -592,3 +592,17 @@ def test_hospitalization_preserves_overlapping_appointment_redaction(
     recovery = guard.recover(text, surface="twitter")
     assert recovery.safe
     assert recovery.text == "[REDACTED]."
+
+
+@pytest.mark.parametrize("boundary", (". ", "! ", "? ", "; ", "\n", "\r\n"))
+@pytest.mark.parametrize(
+    "prefix", ("My sister is at the hospital today", "My sister is at the hospital")
+)
+def test_appointment_redaction_preserves_next_instruction(
+    guard: OutboundGuard, boundary: str, prefix: str
+) -> None:
+    text = prefix + boundary + "Please visit our website."
+    assert "Please visit our website." in guard.sanitize(text, "twitter")
+    recovery = guard.recover(text, surface="twitter")
+    assert recovery.safe
+    assert "Please visit our website." in recovery.text
