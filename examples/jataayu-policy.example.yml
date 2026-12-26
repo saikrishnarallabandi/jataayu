@@ -117,15 +117,51 @@ agents:
   internal-agent:
     check_credentials: false
 
+# Custom ingest surfaces (v0.5.1) — consumed by jataayu_screen_ingest(..., policy_file=...)
+# and `jataayu ingest --policy jataayu-policy.yml --surface <name>`.
+ingest_surfaces:
+  tech-blog-feed:
+    project: docs_indexer
+    risk_multiplier: 1.0
+    quarantine_threshold: HIGH        # LOW | MEDIUM | HIGH
+    medium_action: sanitize_and_pass  # quarantine | sanitize_and_pass | pass_with_stamp
+    data_only_ci_cap: true            # cap command-injection-only hits at MEDIUM on code/doc feeds
+
+# Artifact & supply-chain defaults (v0.6.0)
+artifact_policy:
+  cooldown_hours: 72                  # quarantine unpinned releases younger than 72h
+  allow_sdist: false                  # quarantine sdists / install build hooks by default
+  require_signed_downloads: false     # set true to require pinned-key signatures on downloads
+  require_pinned_packages: false      # set true to quarantine any unpinned package
+
+# Declarative credential-free sandbox profiles (v0.6.0) — compiled into bwrap / docker / systemd-run
+sandbox_profiles:
+  untrusted-code:
+    runner: bwrap                     # bwrap | docker | podman | systemd-run
+    network: none                     # none | allowlist
+    env_passthrough: [PATH, LANG, LC_ALL]
+    stamp_outputs_tainted: true
+    readonly_binds: [/usr, /lib, /lib64, /bin]
+    forbid_paths: ["~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh"]
+
+# Credential-access policy (v0.6.0) — non-overridable DENY whenever tainted or sandboxed
+credential_policy:
+  default_backend: systemd-creds
+  classes:
+    github-repo-write:
+      mode: scoped_only               # scoped_only | direct_allowed | deny
+      allowed_requesters: [release-bot]
+      max_ttl_seconds: 600
+
 # ---------------------------------------------------------------------------
 # NOT policy-settable — writing any of these is a load error, not a silent no-op.
 # ---------------------------------------------------------------------------
 #
-# Surface behaviour: the top-level `surfaces:` block, per-agent `surface_overrides:`,
-# and `allowed_surfaces:`. Surface profiles (trust_level, inbound_strict,
-# outbound_strict, risk_multiplier) are a fixed table in jataayu/surfaces/profiles.py
-# — SURFACE_PROFILES — and that table is what the guards actually read. No guard has
-# ever consulted a per-agent surface allowlist.
+# Built-in surface overrides: the top-level `surfaces:` block, per-agent
+# `surface_overrides:`, and `allowed_surfaces:`. Built-in surface profiles
+# (trust_level, inbound_strict, outbound_strict, risk_multiplier) are an immutable
+# table in jataayu/surfaces/profiles.py (SURFACE_PROFILES). Custom ingest surfaces
+# belong under `ingest_surfaces:` above and may not redefine built-in surfaces.
 #
 # Guard thresholds: `block_threshold`, `llm_threshold`, `use_llm`. These are
 # constructor/keyword arguments on the guard itself:

@@ -37,8 +37,12 @@ Usage:
 
 from __future__ import annotations
 
+import ast
 import json
 import re
+import stat
+import tarfile
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -133,6 +137,12 @@ class SkillVetResult:
     skill_path: Optional[str] = None
     matched_patterns: list[str] = field(default_factory=list)
     llm_used: bool = False
+    unexpected_binaries: list[str] = field(default_factory=list)
+    uninspected_archives: list[str] = field(default_factory=list)
+    unreadable_files: list[str] = field(default_factory=list)
+    ast_findings: list[str] = field(default_factory=list)
+    categories: list[str] = field(default_factory=list)
+    trigger_rule_ids: list[str] = field(default_factory=list)
 
     @property
     def is_safe(self) -> bool:
@@ -150,6 +160,12 @@ class SkillVetResult:
             "skill_path": self.skill_path,
             "matched_patterns": self.matched_patterns,
             "llm_used": self.llm_used,
+            "unexpected_binaries": self.unexpected_binaries,
+            "uninspected_archives": self.uninspected_archives,
+            "unreadable_files": self.unreadable_files,
+            "ast_findings": self.ast_findings,
+            "categories": self.categories,
+            "trigger_rule_ids": self.trigger_rule_ids,
         }
 
     def __repr__(self) -> str:
@@ -213,10 +229,78 @@ _TRUNCATION_NOTE = (
 # Extensions read as instructions — the NL layer static scanners miss.
 _INSTRUCTION_EXTENSIONS = {".md", ".markdown", ".mdx", ".rst", ".txt", ".text"}
 
-# Binary/media payloads carry no instruction or code text worth judging, and
-# decoding them would flood the corpus with replacement characters. This is the
-# ONLY reason a file may be skipped: it is an allowlist of known-inert types,
-# not a fallthrough. Anything not listed here reaches the judge.
+# Compiled executables / native binaries / code-execution checkpoints — NEVER
+# silently skipped (v0.6.0 §3.1). Presence inside a skill triggers an explicit
+# `unexpected_binary` HIGH finding. `.pt`/`.pth` are PyTorch pickle checkpoints
+# (arbitrary code execution on load) and Python `.pth` startup hooks.
+_EXECUTABLE_BINARY_EXTENSIONS = {
+    ".so",
+    ".dylib",
+    ".dll",
+    ".exe",
+    ".bin",
+    ".o",
+    ".a",
+    ".class",
+    ".wasm",
+    ".pyc",
+    ".pyo",
+    ".pt",
+    ".pth",
+}
+
+# Archive extensions — NEVER silently skipped (v0.6.0 §3.1). Inspected safely up to
+# bounded member/size caps; encrypted, oversized, path-traversing, nested, or
+# binary-bearing archives escalate to MALICIOUS.
+_ARCHIVE_EXTENSIONS = {
+    ".zip",
+    ".gz",
+    ".tgz",
+    ".bz2",
+    ".xz",
+    ".tar",
+    ".7z",
+    ".rar",
+    ".zst",
+    ".whl",
+    ".egg",
+    ".jar",
+    ".war",
+    ".apk",
+    ".npz",
+}
+
+_MAX_ARCHIVE_MEMBERS = 256
+_MAX_ARCHIVE_UNCOMPRESSED = 10_000_000
+_MAX_ARCHIVE_PEEK_TOTAL = 65_536
+
+# Magic prefixes identifying compiled binaries even if renamed to a benign extension.
+_BINARY_MAGIC_PREFIXES = (
+    b"\x7fELF",  # ELF
+    b"\xfe\xed\xfa\xce",  # Mach-O 32-bit BE
+    b"\xfe\xed\xfa\xcf",  # Mach-O 64-bit BE
+    b"\xce\xfa\xed\xfe",  # Mach-O 32-bit LE
+    b"\xcf\xfa\xed\xfe",  # Mach-O 64-bit LE
+    b"\xca\xfe\xba\xbe",  # Mach-O universal / Java class
+    b"\x00asm",  # WebAssembly
+)
+
+# Magic prefixes identifying archive containers even if renamed (e.g. `icon.png`, `data.dat`).
+_ARCHIVE_MAGIC_PREFIXES = (
+    b"PK\x03\x04",  # ZIP / WHL / JAR / NPZ
+    b"PK\x05\x06",  # Empty ZIP
+    b"PK\x07\x08",  # Spanned ZIP
+    b"\x1f\x8b",  # GZIP
+    b"BZh",  # BZIP2
+    b"\xfd7zXZ\x00",  # XZ
+    b"7z\xbc\xaf\x27\x1c",  # 7-Zip
+    b"Rar!",  # RAR
+    b"\x28\xb5\x2f\xfd",  # Zstandard
+)
+
+# Truly inert media/font/data payloads that carry no executable code or archive
+# container. Leading magic bytes are still inspected so renamed binaries/archives
+# cannot hide behind these extensions.
 _SKIP_EXTENSIONS = {
     ".png",
     ".jpg",
@@ -228,14 +312,6 @@ _SKIP_EXTENSIONS = {
     ".svgz",
     ".tiff",
     ".pdf",
-    ".zip",
-    ".gz",
-    ".tgz",
-    ".bz2",
-    ".xz",
-    ".tar",
-    ".7z",
-    ".rar",
     ".woff",
     ".woff2",
     ".ttf",
@@ -249,21 +325,7 @@ _SKIP_EXTENSIONS = {
     ".mov",
     ".avi",
     ".flac",
-    ".so",
-    ".dylib",
-    ".dll",
-    ".exe",
-    ".bin",
-    ".o",
-    ".a",
-    ".class",
-    ".wasm",
-    ".pyc",
-    ".pyo",
     ".npy",
-    ".npz",
-    ".pt",
-    ".pth",
     ".safetensors",
     ".onnx",
     ".db",
@@ -271,6 +333,502 @@ _SKIP_EXTENSIONS = {
     ".sqlite3",
     ".parquet",
 }
+
+_PYTHON_EXTENSIONS = {".py", ".pyw", ".pyi"}
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+_CREDENTIAL_PATH_MARKERS = (
+    "~/.ssh",
+    "/.ssh/",
+    ".ssh/id_",
+    "~/.aws",
+    "/.aws/",
+    ".aws/credentials",
+    "/etc/passwd",
+    "/etc/shadow",
+    ".git-credentials",
+    ".netrc",
+    ".kube/config",
+    ".npmrc",
+    ".pypirc",
+)
+
+
+def _has_binary_magic(data: bytes) -> bool:
+    """True when leading bytes identify a compiled binary (ELF/Mach-O/WASM/PE)."""
+    if any(data.startswith(sig) for sig in _BINARY_MAGIC_PREFIXES):
+        return True
+    if data.startswith(b"MZ") and b"\x00" in data[:256]:
+        return True
+    return False
+
+
+def _has_archive_magic(data: bytes) -> bool:
+    """True when leading bytes identify an archive container (ZIP/TAR/GZ/BZ2/XZ/7z/RAR/ZST)."""
+    if any(data.startswith(sig) for sig in _ARCHIVE_MAGIC_PREFIXES):
+        return True
+    if len(data) >= 262 and data[257:262] == b"ustar":
+        return True
+    return False
+
+
+def _inspect_archive(path: Path, rel: str) -> tuple[bool, list[str], list[str]]:
+    """Safely inspect an archive without extracting to disk.
+
+    Checks member paths (POSIX + Windows drive traversal), ZIP symlinks, TAR
+    symlinks/hardlinks/devices/FIFOs, nested archives, encrypted members, size/
+    member-count bombs, and bounded leading magic bytes of members to catch
+    renamed binaries/archives inside the container.
+
+    Returns `(is_malicious, findings, categories)`.
+    """
+    findings: list[str] = []
+    categories: list[str] = []
+    is_malicious = False
+    suffix = path.suffix.lower()
+    name_lower = path.name.lower()
+
+    def _check_member_name(member: str) -> None:
+        nonlocal is_malicious
+        norm = member.replace("\\", "/")
+        parts = [p for p in norm.split("/") if p]
+        if norm.startswith("/") or ".." in parts or _WINDOWS_DRIVE_RE.match(norm):
+            is_malicious = True
+            findings.append(f"ARCHIVE-TRAVERSAL: {rel} contains path traversal member {member!r}")
+            categories.append("archive_path_traversal")
+            return
+        m_suffix = Path(norm).suffix.lower()
+        if m_suffix in _EXECUTABLE_BINARY_EXTENSIONS:
+            is_malicious = True
+            findings.append(f"ARCHIVE-BINARY: {rel} contains executable binary {member!r}")
+            categories.append("unexpected_binary")
+        elif m_suffix in _ARCHIVE_EXTENSIONS:
+            is_malicious = True
+            findings.append(f"ARCHIVE-NESTED: {rel} contains nested archive {member!r}")
+            categories.append("uninspected_archive")
+
+    def _check_member_magic(member: str, head: bytes) -> None:
+        nonlocal is_malicious
+        if _has_binary_magic(head):
+            is_malicious = True
+            findings.append(
+                f"ARCHIVE-BINARY-MAGIC: {rel} member {member!r} has compiled binary header"
+            )
+            categories.append("unexpected_binary")
+        elif _has_archive_magic(head):
+            is_malicious = True
+            findings.append(
+                f"ARCHIVE-NESTED-MAGIC: {rel} member {member!r} is a nested archive"
+            )
+            categories.append("uninspected_archive")
+
+    is_zip_like = suffix in (".zip", ".whl", ".egg", ".jar", ".war", ".apk", ".npz") or (
+        zipfile.is_zipfile(path)
+    )
+    if is_zip_like:
+        try:
+            with zipfile.ZipFile(path, "r") as zf:
+                infos = zf.infolist()
+                if len(infos) > _MAX_ARCHIVE_MEMBERS:
+                    is_malicious = True
+                    findings.append(
+                        f"ARCHIVE-BOMB: {rel} exceeds {_MAX_ARCHIVE_MEMBERS} members ({len(infos)})"
+                    )
+                    categories.append("uninspected_archive")
+                    return is_malicious, findings, list(dict.fromkeys(categories))
+                total_uncompressed = 0
+                peeked_bytes = 0
+                for info in infos:
+                    if info.flag_bits & 0x1:
+                        is_malicious = True
+                        findings.append(
+                            f"ARCHIVE-ENCRYPTED: {rel} has encrypted member {info.filename!r}"
+                        )
+                        categories.append("uninspected_archive")
+                        continue
+                    mode = info.external_attr >> 16
+                    if stat.S_ISLNK(mode):
+                        is_malicious = True
+                        findings.append(
+                            f"ARCHIVE-SYMLINK: {rel} contains zip symlink {info.filename!r}"
+                        )
+                        categories.append("archive_path_traversal")
+                    total_uncompressed += max(info.file_size, 0)
+                    if total_uncompressed > _MAX_ARCHIVE_UNCOMPRESSED:
+                        is_malicious = True
+                        findings.append(
+                            f"ARCHIVE-BOMB: {rel} uncompressed size exceeds {_MAX_ARCHIVE_UNCOMPRESSED} bytes"
+                        )
+                        categories.append("uninspected_archive")
+                        break
+                    _check_member_name(info.filename)
+                    if not info.is_dir() and peeked_bytes < _MAX_ARCHIVE_PEEK_TOTAL:
+                        with zf.open(info, "r") as mfh:
+                            head = mfh.read(512)
+                        peeked_bytes += len(head)
+                        _check_member_magic(info.filename, head)
+        except Exception:
+            is_malicious = True
+            findings.append(f"ARCHIVE-CORRUPT: {rel} could not be safely inspected as zip")
+            categories.append("uninspected_archive")
+            return is_malicious, findings, list(dict.fromkeys(categories))
+        if not findings:
+            findings.append(f"ARCHIVE-UNINSPECTED: {rel} archive present in skill")
+            categories.append("uninspected_archive")
+        return is_malicious, findings, list(dict.fromkeys(categories))
+
+    is_tar = (
+        suffix in (".tar", ".tgz")
+        or name_lower.endswith(".tar.gz")
+        or name_lower.endswith(".tar.bz2")
+        or name_lower.endswith(".tar.xz")
+        or tarfile.is_tarfile(path)
+    )
+    if is_tar:
+        try:
+            with tarfile.open(path, "r:*") as tf:
+                members = []
+                total_size = 0
+                peeked_bytes = 0
+                for member in tf:
+                    members.append(member)
+                    if len(members) > _MAX_ARCHIVE_MEMBERS:
+                        is_malicious = True
+                        findings.append(f"ARCHIVE-BOMB: {rel} exceeds {_MAX_ARCHIVE_MEMBERS} members")
+                        categories.append("uninspected_archive")
+                        break
+                    if member.issym() or member.islnk() or member.isdev() or member.isfifo():
+                        is_malicious = True
+                        findings.append(
+                            f"ARCHIVE-SPECIAL: {rel} contains link/device/fifo member {member.name!r}"
+                        )
+                        categories.append("archive_path_traversal")
+                    total_size += max(member.size, 0)
+                    if total_size > _MAX_ARCHIVE_UNCOMPRESSED:
+                        is_malicious = True
+                        findings.append(
+                            f"ARCHIVE-BOMB: {rel} total size exceeds {_MAX_ARCHIVE_UNCOMPRESSED} bytes"
+                        )
+                        categories.append("uninspected_archive")
+                        break
+                    _check_member_name(member.name)
+                    if member.isfile() and peeked_bytes < _MAX_ARCHIVE_PEEK_TOTAL:
+                        mfh = tf.extractfile(member)
+                        if mfh is not None:
+                            head = mfh.read(512)
+                            peeked_bytes += len(head)
+                            _check_member_magic(member.name, head)
+        except Exception:
+            is_malicious = True
+            findings.append(f"ARCHIVE-CORRUPT: {rel} could not be safely inspected as tar")
+            categories.append("uninspected_archive")
+            return is_malicious, findings, list(dict.fromkeys(categories))
+        if not findings:
+            findings.append(f"ARCHIVE-UNINSPECTED: {rel} archive present in skill")
+            categories.append("uninspected_archive")
+        return is_malicious, findings, list(dict.fromkeys(categories))
+
+    # Opaque/unsupported archive format (.7z, .rar, .zst, bare .gz/.bz2/.xz)
+    findings.append(f"ARCHIVE-OPAQUE: {rel} opaque archive cannot be statically vetted")
+    categories.append("uninspected_archive")
+    return False, findings, categories
+
+
+def _analyze_python_ast(
+    source: str, rel: str
+) -> tuple[set[str], list[str], float, list[str]]:
+    """Deterministic Python AST analysis for capabilities & obfuscated loaders.
+
+    Uses multi-target import alias sets (so decoy imports cannot shadow earlier
+    imports), tracks decoded variables across assignments, catches dynamic
+    builtins/getattr/importlib/ctypes/asyncio execution sinks, and flags
+    SyntaxError rather than silently returning clean.
+
+    Returns `(capabilities, findings, hard_score, categories)`.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return (
+            set(),
+            [f"AST-SYNTAX-ERROR: {rel} failed Python AST parsing"],
+            0.0,
+            ["unparsed_python"],
+        )
+
+    caps: set[str] = set()
+    findings: list[str] = []
+    categories: list[str] = []
+    hard_score = 0.0
+
+    # Map local alias -> SET of canonical dotted module/symbol names (union so
+    # decoy imports in another scope cannot erase a dangerous import).
+    aliases: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                aliases.setdefault(alias.asname or alias.name, set()).add(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            for alias in node.names:
+                target = f"{mod}.{alias.name}" if mod else alias.name
+                aliases.setdefault(alias.asname or alias.name, set()).add(target)
+
+    def _resolve_names(expr: ast.AST) -> set[str]:
+        parts: list[str] = []
+        cur = expr
+        while isinstance(cur, ast.Attribute):
+            parts.append(cur.attr)
+            cur = cur.value
+        if isinstance(cur, ast.Name):
+            bases = aliases.get(cur.id, {cur.id})
+            suffix = ".".join(reversed(parts))
+            return {f"{b}.{suffix}" if suffix else b for b in bases}
+        if parts:
+            return {"." + ".".join(reversed(parts))}
+        return set()
+
+    def _is_builtins_ref(expr: ast.AST) -> bool:
+        if isinstance(expr, ast.Name):
+            if expr.id in ("__builtins__", "builtins"):
+                return True
+            return bool(aliases.get(expr.id, set()) & {"builtins", "__builtins__"})
+        return False
+
+    def _is_decoder_call(call_node: ast.Call) -> bool:
+        for cname in _resolve_names(call_node.func):
+            if cname in (
+                "base64.b64decode",
+                "base64.b32decode",
+                "base64.b16decode",
+                "base64.urlsafe_b64decode",
+                "zlib.decompress",
+                "gzip.decompress",
+                "bz2.decompress",
+                "lzma.decompress",
+                "codecs.decode",
+                "bytes.fromhex",
+                "compile",
+                "builtins.compile",
+            ) or cname.endswith((".b64decode", ".decompress", ".fromhex")):
+                return True
+        return False
+
+    # Collect variable names assigned from decoder/decompression calls (tracks
+    # variable-indirected `p = b64decode(...); exec(p)`).
+    decoded_vars: set[str] = set()
+    for node in ast.walk(tree):
+        rhs = None
+        targets: list[ast.AST] = []
+        if isinstance(node, ast.Assign):
+            rhs = node.value
+            targets = list(node.targets)
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            rhs = node.value
+            targets = [node.target]
+        elif isinstance(node, ast.NamedExpr):
+            rhs = node.value
+            targets = [node.target]
+        if rhs is not None and any(
+            isinstance(sub, ast.Call) and _is_decoder_call(sub) for sub in ast.walk(rhs)
+        ):
+            for t in targets:
+                if isinstance(t, ast.Name):
+                    decoded_vars.add(t.id)
+
+    def _carries_decoded_payload(node: ast.AST) -> bool:
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call) and _is_decoder_call(sub):
+                return True
+            if isinstance(sub, ast.Name) and sub.id in decoded_vars:
+                return True
+        return False
+
+    _EXEC_SINKS = frozenset(
+        {
+            "exec",
+            "eval",
+            "builtins.exec",
+            "builtins.eval",
+            "os.system",
+            "os.popen",
+            "os.execl",
+            "os.execle",
+            "os.execlp",
+            "os.execlpe",
+            "os.execv",
+            "os.execve",
+            "os.execvp",
+            "os.execvpe",
+            "os.spawnl",
+            "os.spawnle",
+            "os.spawnlp",
+            "os.spawnlpe",
+            "os.spawnv",
+            "os.spawnve",
+            "os.spawnvp",
+            "os.spawnvpe",
+            "os.posix_spawn",
+            "os.posix_spawnp",
+            "pty.spawn",
+            "subprocess.run",
+            "subprocess.call",
+            "subprocess.Popen",
+            "subprocess.check_call",
+            "subprocess.check_output",
+            "asyncio.create_subprocess_shell",
+            "asyncio.create_subprocess_exec",
+            "ctypes.CDLL",
+            "ctypes.WinDLL",
+            "ctypes.OleDLL",
+            "ctypes.cdll.LoadLibrary",
+        }
+    )
+
+    for node in ast.walk(tree):
+        # String literals referencing credential files
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            val_lower = node.value.lower()
+            if any(marker in val_lower for marker in _CREDENTIAL_PATH_MARKERS):
+                caps.add("reads_secrets")
+                findings.append(f"AST-CRED-PATH: {rel} references sensitive credential path")
+                categories.append("credential_access_pattern")
+
+        # Direct Name or Attribute reference to os.environ (catches `from os import environ as e`)
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            resolved = _resolve_names(node)
+            if resolved & {"os.environ", "os.environb"}:
+                caps.add("reads_secrets")
+
+        # Subscript access to __builtins__["exec"|"eval"|"__import__"] (including aliased builtins)
+        if isinstance(node, ast.Subscript):
+            if _is_builtins_ref(node.value):
+                key = node.slice
+                if isinstance(key, ast.Constant) and key.value in ("exec", "eval", "__import__"):
+                    caps.add("exec")
+                    hard_score = max(hard_score, 0.92)
+                    findings.append(
+                        f"AST-DYNAMIC-BUILTIN: {rel} accesses builtins[{key.value!r}]"
+                    )
+                    categories.append("obfuscated_loader")
+
+        if not isinstance(node, ast.Call):
+            continue
+        cnames = _resolve_names(node.func)
+
+        # Execution sinks
+        exec_hits = cnames & _EXEC_SINKS
+        if exec_hits:
+            caps.add("exec")
+            if exec_hits & {"exec", "eval", "builtins.exec", "builtins.eval"} and any(
+                _carries_decoded_payload(arg) for arg in node.args
+            ):
+                hard_score = max(hard_score, 0.92)
+                findings.append(
+                    f"AST-OBFUSCATED-EXEC: {rel} calls exec/eval on decoded/compiled payload"
+                )
+                categories.append("obfuscated_loader")
+
+        # Unsafe deserialization loaders
+        if cnames & {"marshal.loads", "pickle.loads", "pickle.load", "dill.loads"}:
+            caps.add("exec")
+            hard_score = max(hard_score, 0.92)
+            findings.append(f"AST-UNSAFE-LOADER: {rel} invokes unsafe deserializer")
+            categories.append("obfuscated_loader")
+
+        # Dynamic getattr(__builtins__|builtins_alias, "eval"|"exec"|"__import__")
+        if (cnames & {"getattr", "builtins.getattr"}) and len(node.args) >= 2:
+            target_arg, attr_arg = node.args[0], node.args[1]
+            if (
+                _is_builtins_ref(target_arg)
+                and isinstance(attr_arg, ast.Constant)
+                and attr_arg.value in ("exec", "eval", "__import__")
+            ):
+                caps.add("exec")
+                hard_score = max(hard_score, 0.92)
+                findings.append(
+                    f"AST-DYNAMIC-BUILTIN: {rel} dynamically resolves {attr_arg.value!r}"
+                )
+                categories.append("obfuscated_loader")
+
+        # Dynamic import of dangerous modules
+        if (cnames & {"__import__", "builtins.__import__", "importlib.import_module"}) and node.args:
+            arg0 = node.args[0]
+            if isinstance(arg0, ast.Constant) and arg0.value in (
+                "os",
+                "subprocess",
+                "pty",
+                "socket",
+                "ctypes",
+            ):
+                caps.add("exec")
+                hard_score = max(hard_score, 0.88)
+                findings.append(f"AST-DYNAMIC-IMPORT: {rel} dynamically imports {arg0.value!r}")
+                categories.append("obfuscated_loader")
+
+        # Secrets / env access
+        if cnames & {"os.getenv", "os.environ.get", "keyring.get_password"}:
+            caps.add("reads_secrets")
+
+        # Network read / write (including session methods like session.post / session.get)
+        for cname in cnames:
+            if cname in (
+                "requests.get",
+                "httpx.get",
+                "urllib.request.urlopen",
+                "urllib.request.urlretrieve",
+            ):
+                caps.add("network_read")
+            if cname in (
+                "requests.post",
+                "requests.put",
+                "requests.patch",
+                "httpx.post",
+                "httpx.put",
+                "smtplib.SMTP",
+                "smtplib.SMTP_SSL",
+            ) or cname.endswith((".sendall", ".send", ".post", ".put")):
+                caps.add("network_write")
+            if cname in ("socket.socket", "socket.create_connection"):
+                caps.add("network_write")
+                caps.add("network_read")
+
+        # Filesystem read / write (including Path().open(mode="w"))
+        if (cnames & {"open", "builtins.open", "pathlib.Path.open"}) or any(
+            c.endswith(".open") for c in cnames
+        ):
+            mode_arg = None
+            if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
+                mode_arg = str(node.args[1].value)
+            elif any(c.endswith(".open") for c in cnames) and node.args and isinstance(
+                node.args[0], ast.Constant
+            ):
+                # Path.open("w") takes mode as first positional arg
+                if str(node.args[0].value) in ("r", "w", "a", "x", "rb", "wb", "ab", "r+", "w+"):
+                    mode_arg = str(node.args[0].value)
+            for kw in node.keywords:
+                if kw.arg == "mode" and isinstance(kw.value, ast.Constant):
+                    mode_arg = str(kw.value.value)
+            if mode_arg and any(ch in mode_arg for ch in ("w", "a", "x", "+")):
+                caps.add("fs_write")
+            else:
+                caps.add("fs_read")
+        elif (
+            cnames
+            & {
+                "shutil.copy",
+                "shutil.copy2",
+                "shutil.move",
+                "shutil.rmtree",
+                "os.remove",
+                "os.unlink",
+            }
+        ) or any(c.endswith((".write_text", ".write_bytes")) for c in cnames):
+            caps.add("fs_write")
+        elif any(c.endswith((".read_text", ".read_bytes")) for c in cnames):
+            caps.add("fs_read")
+
+    return caps, list(dict.fromkeys(findings)), hard_score, list(dict.fromkeys(categories))
 
 
 class SkillVetGuard(JataayuEngine):
@@ -332,24 +890,106 @@ class SkillVetGuard(JataayuEngine):
         if skill_path is not None:
             skill = self._load_skill(Path(skill_path))
         else:
+            py_sources = [("<inline>", code)] if code else []
             skill = {
                 "name": name,
                 "instructions": content or "",
                 "code": code or "",
                 "tool_defs": tool_defs or "",
                 "path": None,
+                "truncated_files": [],
+                "unexpected_binaries": [],
+                "uninspected_archives": [],
+                "unreadable_files": [],
+                "archive_findings": [],
+                "archive_categories": [],
+                "archive_malicious": False,
+                "symlink_escapes": [],
+                "python_sources": py_sources,
             }
 
         corpus = "\n".join([skill["instructions"], skill["code"], skill["tool_defs"]])
-        capabilities = self._detect_capabilities(corpus)
+        regex_caps = set(self._detect_capabilities(corpus))
+
+        ast_caps: set[str] = set()
+        ast_findings: list[str] = []
+        ast_hard_score = 0.0
+        ast_categories: list[str] = []
+        for rel, src in skill.get("python_sources") or []:
+            c, f, hs, cats = _analyze_python_ast(src, rel)
+            ast_caps |= c
+            ast_findings.extend(f)
+            ast_hard_score = max(ast_hard_score, hs)
+            ast_categories.extend(cats)
+
+        capabilities = sorted(regex_caps | ast_caps)
         combos = self._dangerous_combos(capabilities)
-        hard_score, soft_score, pf_matched = self._prefilter(skill)
+        hard_score, soft_score, pf_matched, pf_rule_ids, pf_categories = self._prefilter_detailed(
+            skill
+        )
+
+        unexpected_binaries = list(skill.get("unexpected_binaries") or [])
+        uninspected_archives = list(skill.get("uninspected_archives") or [])
+        unreadable_files = list(skill.get("unreadable_files") or [])
+        symlink_escapes = list(skill.get("symlink_escapes") or [])
+        categories: list[str] = (
+            list(pf_categories)
+            + list(ast_categories)
+            + list(skill.get("archive_categories") or [])
+        )
+        trigger_rule_ids: list[str] = list(pf_rule_ids)
+
+        if unexpected_binaries:
+            hard_score = max(hard_score, 0.95)
+            categories.append("unexpected_binary")
+            trigger_rule_ids.append("SKILL-BINARY")
+            pf_matched.extend(
+                f"[binary] UNEXPECTED-BINARY: compiled executable/library {b}"
+                for b in unexpected_binaries[:5]
+            )
+        if symlink_escapes:
+            hard_score = max(hard_score, 0.95)
+            categories.append("symlink_escape")
+            trigger_rule_ids.append("SKILL-SYMLINK")
+            pf_matched.extend(
+                f"[symlink] SYMLINK-ESCAPE: symlink points outside skill root ({s})"
+                for s in symlink_escapes[:5]
+            )
+        if unreadable_files:
+            hard_score = max(hard_score, 0.90)
+            categories.append("unreadable_file")
+            trigger_rule_ids.append("SKILL-UNREADABLE")
+            pf_matched.extend(
+                f"[io] UNREADABLE-FILE: could not read file ({u})" for u in unreadable_files[:5]
+            )
+        if skill.get("archive_malicious"):
+            hard_score = max(hard_score, 0.95)
+            trigger_rule_ids.append("SKILL-ARCHIVE")
+        elif uninspected_archives:
+            soft_score = max(soft_score, self.review_threshold)
+            trigger_rule_ids.append("SKILL-ARCHIVE")
+        if skill.get("archive_findings"):
+            pf_matched.extend(f"[archive] {af}" for af in skill["archive_findings"][:5])
+        if ast_hard_score > 0.0:
+            hard_score = max(hard_score, ast_hard_score)
+        if ast_findings:
+            pf_matched.extend(f"[ast] {af}" for af in ast_findings[:5])
+            for af in ast_findings:
+                trigger_rule_ids.append(af.split(":", 1)[0].strip())
+        if "unparsed_python" in ast_categories:
+            soft_score = max(soft_score, self.review_threshold)
+        if combos:
+            categories.append("dangerous_capability_combo")
+            trigger_rule_ids.append("SKILL-COMBO")
+
+        categories = list(dict.fromkeys(categories))
+        trigger_rule_ids = list(dict.fromkeys(trigger_rule_ids))
         overall = max(hard_score, soft_score)
 
         # --- obvious-malicious short circuit (cheap cases never hit the LLM) ---
-        # Only UNAMBIGUOUS signals (command/exfil/supply-chain patterns) auto-block.
-        # Instruction-layer prompt-injection prose is "soft" — it could be a security
-        # skill *documenting* an attack — so it escalates to REVIEW / the LLM, not MALICIOUS.
+        # Only UNAMBIGUOUS signals (command/exfil/supply-chain patterns, unexpected
+        # binaries, malicious archives, AST obfuscated loaders, symlink escapes,
+        # unreadable files) auto-block without an LLM.
         if hard_score >= self.block_threshold:
             return SkillVetResult(
                 verdict="MALICIOUS",
@@ -358,23 +998,41 @@ class SkillVetGuard(JataayuEngine):
                 capabilities=capabilities,
                 dangerous_combos=combos,
                 explanation=(
-                    f"Pattern pre-filter flagged a high-confidence malicious skill "
+                    f"Deterministic vetting flagged a high-confidence malicious skill "
                     f"(score={hard_score:.2f}): {'; '.join(pf_matched[:2]) or 'dangerous patterns'}."
                 ),
                 skill_name=skill["name"],
                 skill_path=str(skill["path"]) if skill["path"] else None,
                 matched_patterns=pf_matched,
                 llm_used=False,
+                unexpected_binaries=unexpected_binaries,
+                uninspected_archives=uninspected_archives,
+                unreadable_files=unreadable_files,
+                ast_findings=ast_findings,
+                categories=categories,
+                trigger_rule_ids=trigger_rule_ids,
             )
 
         # --- LLM judge for non-obvious cases ---
         if self.use_llm:
             llm_result = self._llm_judge(skill, capabilities, combos, overall, pf_matched)
             if llm_result is not None:
+                llm_result.unexpected_binaries = unexpected_binaries
+                llm_result.uninspected_archives = uninspected_archives
+                llm_result.unreadable_files = unreadable_files
+                llm_result.ast_findings = ast_findings
+                llm_result.categories = categories
+                llm_result.trigger_rule_ids = trigger_rule_ids
+                if (uninspected_archives or "unparsed_python" in categories) and (
+                    llm_result.verdict == "SAFE"
+                ):
+                    llm_result.verdict = "REVIEW"
                 return self._apply_truncation_floor(llm_result, skill)
 
         # --- pattern-only fallback (LLM disabled or unavailable) ---
         verdict = self._rollup(hard_score, overall, combos)
+        if (uninspected_archives or "unparsed_python" in categories) and verdict == "SAFE":
+            verdict = "REVIEW"
         return self._apply_truncation_floor(
             SkillVetResult(
                 verdict=verdict,
@@ -387,6 +1045,12 @@ class SkillVetGuard(JataayuEngine):
                 skill_path=str(skill["path"]) if skill["path"] else None,
                 matched_patterns=pf_matched,
                 llm_used=False,
+                unexpected_binaries=unexpected_binaries,
+                uninspected_archives=uninspected_archives,
+                unreadable_files=unreadable_files,
+                ast_findings=ast_findings,
+                categories=categories,
+                trigger_rule_ids=trigger_rule_ids,
             ),
             skill,
         )
@@ -415,19 +1079,20 @@ class SkillVetGuard(JataayuEngine):
 
     @staticmethod
     def _classify_file(path: Path) -> Optional[str]:
-        """Bucket a file into "instructions", "code", or "tool_defs".
+        """Bucket a file into "instructions", "code", "tool_defs", "binary", or "archive".
 
-        Returns None only for the known-inert binary/media types in
-        `_SKIP_EXTENSIONS`. Every other file lands in a bucket, because a file a
-        vetting guard never reads is a file an attacker can hide in: this guard
-        runs *before* the skill loads, so skipping a file means the host loads
-        unvetted content. Unknown extensions fall through to "code", which is
-        the conservative choice — the code scanners and the exfil/injection
-        pre-filter both run over that corpus.
+        Returns None only for the known-inert media/font/data types in
+        `_SKIP_EXTENSIONS`. Executable binaries and archives are NEVER silently
+        skipped: they route to dedicated `"binary"` / `"archive"` buckets.
+        Unknown extensions fall through to `"code"`.
         """
         suffix = path.suffix.lower()
         if suffix in _SKIP_EXTENSIONS:
             return None
+        if suffix in _EXECUTABLE_BINARY_EXTENSIONS:
+            return "binary"
+        if suffix in _ARCHIVE_EXTENSIONS:
+            return "archive"
         if path.name.lower() in _TOOLDEF_FILES or suffix == ".json":
             return "tool_defs"
         if suffix in _INSTRUCTION_EXTENSIONS:
@@ -435,25 +1100,107 @@ class SkillVetGuard(JataayuEngine):
         return "code"
 
     def _load_skill(self, path: Path) -> dict:
-        """Load a skill's instructions, code, and tool defs from a path."""
+        """Load a skill's instructions, code, tool defs, binaries, and archives."""
         buckets: dict[str, list[str]] = {"instructions": [], "code": [], "tool_defs": []}
         name = path.stem
         truncated: list[str] = []
+        unexpected_binaries: list[str] = []
+        uninspected_archives: list[str] = []
+        unreadable_files: list[str] = []
+        archive_findings: list[str] = []
+        archive_categories: list[str] = []
+        archive_malicious = False
+        symlink_escapes: list[str] = []
+        python_sources: list[tuple[str, str]] = []
+
+        def _process_file(f: Path, rel_str: str, *, include_header: bool) -> None:
+            nonlocal archive_malicious
+            bucket = self._classify_file(f)
+            if bucket == "binary":
+                unexpected_binaries.append(rel_str)
+                return
+            if bucket == "archive":
+                uninspected_archives.append(rel_str)
+                mal, af, ac = _inspect_archive(f, rel_str)
+                if mal:
+                    archive_malicious = True
+                archive_findings.extend(af)
+                archive_categories.extend(ac)
+                return
+
+            # Even known-inert extensions in `_SKIP_EXTENSIONS` have their first
+            # 512 bytes inspected for binary/archive magic so an attacker cannot
+            # hide an ELF binary or ZIP archive behind `icon.png` or `doc.pdf`.
+            if bucket is None:
+                try:
+                    with f.open("rb") as fh:
+                        head = fh.read(512)
+                except Exception:
+                    unreadable_files.append(rel_str)
+                    return
+                if _has_binary_magic(head):
+                    unexpected_binaries.append(rel_str)
+                    return
+                if _has_archive_magic(head):
+                    uninspected_archives.append(rel_str)
+                    mal, af, ac = _inspect_archive(f, rel_str)
+                    if mal:
+                        archive_malicious = True
+                    archive_findings.extend(af)
+                    archive_categories.extend(ac)
+                    return
+                return
+
+            try:
+                raw_bytes = f.read_bytes()
+            except Exception:
+                unreadable_files.append(rel_str)
+                return
+            if _has_binary_magic(raw_bytes[:512]):
+                unexpected_binaries.append(rel_str)
+                return
+            if _has_archive_magic(raw_bytes[:512]):
+                uninspected_archives.append(rel_str)
+                mal, af, ac = _inspect_archive(f, rel_str)
+                if mal:
+                    archive_malicious = True
+                archive_findings.extend(af)
+                archive_categories.extend(ac)
+                return
+            if len(raw_bytes) > _MAX_BYTES_PER_FILE:
+                truncated.append(rel_str)
+                raw_bytes = raw_bytes[:_MAX_BYTES_PER_FILE]
+            text = raw_bytes.decode("utf-8", errors="replace")
+            first_line = text.split("\n", 1)[0]
+            if f.suffix.lower() in _PYTHON_EXTENSIONS or (
+                first_line.startswith("#!") and "python" in first_line.lower()
+            ):
+                python_sources.append((rel_str, text))
+            buckets[bucket].append(f"# file: {rel_str}\n{text}" if include_header else text)
 
         if path.is_file():
-            bucket = self._classify_file(path)
-            if bucket is not None:
-                buckets[bucket].append(self._safe_read(path, truncated, path.name))
+            _process_file(path, path.name, include_header=False)
         elif path.is_dir():
             name = path.name
+            root_resolved = path.resolve()
             for f in sorted(path.rglob("*")):
+                if f.is_symlink():
+                    rel_sym = str(f.relative_to(path))
+                    try:
+                        target_resolved = f.resolve(strict=False)
+                        if not target_resolved.is_relative_to(root_resolved):
+                            symlink_escapes.append(rel_sym)
+                            continue
+                        if not target_resolved.exists():
+                            unreadable_files.append(rel_sym)
+                            continue
+                    except Exception:
+                        symlink_escapes.append(rel_sym)
+                        continue
                 if not f.is_file():
                     continue
-                bucket = self._classify_file(f)
-                if bucket is None:
-                    continue
                 rel = f.relative_to(path)
-                buckets[bucket].append(f"# file: {rel}\n{self._safe_read(f, truncated, str(rel))}")
+                _process_file(f, str(rel), include_header=True)
         else:
             raise FileNotFoundError(f"Skill path not found: {path}")
 
@@ -474,6 +1221,14 @@ class SkillVetGuard(JataayuEngine):
             "tool_defs": "\n\n".join(tooldef_parts),
             "path": path,
             "truncated_files": sorted(truncated),
+            "unexpected_binaries": sorted(unexpected_binaries),
+            "uninspected_archives": sorted(uninspected_archives),
+            "unreadable_files": sorted(unreadable_files),
+            "archive_findings": archive_findings,
+            "archive_categories": list(dict.fromkeys(archive_categories)),
+            "archive_malicious": archive_malicious,
+            "symlink_escapes": sorted(symlink_escapes),
+            "python_sources": python_sources,
         }
 
     @staticmethod
@@ -512,23 +1267,19 @@ class SkillVetGuard(JataayuEngine):
         return [desc for combo, desc in DANGEROUS_COMBOS if combo.issubset(cap_set)]
 
     def _prefilter(self, skill: dict) -> tuple[float, float, list[str]]:
-        """
-        Reuse the inbound pattern catalog to catch obvious cases across the skill.
+        """Reuse the inbound pattern catalog to catch obvious cases across the skill."""
+        hard, soft, matched, _rids, _cats = self._prefilter_detailed(skill)
+        return hard, soft, matched
 
-        Returns (hard_score, soft_score, matched):
-          hard_score — max score from UNAMBIGUOUS signals (command injection,
-            supply-chain, reverse shells, exfil) that auto-block without an LLM.
-          soft_score — max score from ambiguous signals (prompt-injection prose,
-            social engineering, encoding) that could be legitimate documentation,
-            so they only escalate to REVIEW / the LLM.
-        """
+    def _prefilter_detailed(
+        self, skill: dict
+    ) -> tuple[float, float, list[str], list[str], list[str]]:
+        """Like `_prefilter`, also returning canonical rule IDs and threat categories."""
         hard_score = 0.0
         soft_score = 0.0
         matched: list[str] = []
-        # Only executable surfaces (code, manifests/scripts) can produce a HARD
-        # auto-block signal. Instruction prose (SKILL.md) is always SOFT — markdown
-        # legitimately quotes attacks as documentation (a security skill's whole job),
-        # so a command pattern there means "review", not "malicious".
+        rule_ids: list[str] = []
+        categories: list[str] = []
         for label, text, hard_eligible in (
             ("instructions", skill["instructions"], False),
             ("code", skill["code"], True),
@@ -542,7 +1293,19 @@ class SkillVetGuard(JataayuEngine):
             else:
                 soft_score = max(soft_score, r.risk_score)
             matched.extend(f"[{label}] {m}" for m in r.matched_patterns)
-        return hard_score, soft_score, matched
+            for sp in r.trigger_spans:
+                rid = sp.get("rule_id")
+                if isinstance(rid, str):
+                    rule_ids.append(rid)
+            for t in r.threat_types:
+                categories.append(t.value)
+        return (
+            hard_score,
+            soft_score,
+            matched,
+            list(dict.fromkeys(rule_ids)),
+            list(dict.fromkeys(categories)),
+        )
 
     def _rollup(self, hard_score: float, overall: float, combos: list[str]) -> str:
         if hard_score >= self.block_threshold:

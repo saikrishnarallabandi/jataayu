@@ -19,7 +19,7 @@ dict. The older tuple-returning `check_inbound` / `check_outbound` aliases in
 but warn.
 """
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 from jataayu.core.errors import SecurityError, UnknownAgentError
 from jataayu.core.threat import ThreatResult, ThreatLevel, ThreatType
@@ -59,6 +59,7 @@ from jataayu.core.audit import (
 from jataayu.api import jataayu_authorize_action
 from jataayu.ingest import (
     DEFAULT_FLEET_LEDGER_ENV,
+    GENERIC_INGEST_SURFACES,
     INGEST_SURFACES,
     append_ingest_receipt,
     default_fleet_ledger_path,
@@ -71,6 +72,49 @@ from jataayu.ingest import (
     jataayu_screen_ingest,
     make_fleet_ledger_sink,
     make_ingest_receipt,
+)
+from jataayu.artifacts import (
+    ARTIFACT_SURFACES,
+    DEFAULT_REGISTRY_ENV,
+    ArtifactPin,
+    ArtifactRegistry,
+    KeyPin,
+    append_artifact_receipt,
+    artifact_policy_version,
+    hash_artifact_path,
+    jataayu_audit_loaded_artifacts,
+    jataayu_is_artifact_loadable,
+    jataayu_make_artifact_stamp,
+    jataayu_pin_key,
+    jataayu_screen_download,
+    jataayu_screen_lockfile,
+    jataayu_screen_package,
+    jataayu_screen_skill,
+    jataayu_verify_key_continuity,
+    load_artifact_registry,
+    make_artifact_receipt,
+    make_credential_release_receipt,
+    make_execution_taint_receipt,
+    make_key_event_receipt,
+    parse_artifact_registry,
+)
+from jataayu.execution import (
+    TAINT_MANIFEST_FILENAME,
+    CallbackTokenBackend,
+    CredentialBackend,
+    CredentialDecision,
+    CredentialDeniedError,
+    CredentialUnavailableError,
+    EnvExecBackend,
+    ExecTaintDecision,
+    SandboxUnavailableError,
+    SystemdCredsBackend,
+    jataayu_authorize_credential,
+    jataayu_build_sandbox_command,
+    jataayu_check_exec_taint,
+    jataayu_is_output_tainted,
+    jataayu_run_sandboxed,
+    jataayu_stamp_tainted_outputs,
 )
 
 # Deprecated tuple-returning shims. Importable from the package root because that is
@@ -130,7 +174,49 @@ __all__ = [
     "make_fleet_ledger_sink",
     "default_fleet_ledger_path",
     "DEFAULT_FLEET_LEDGER_ENV",
+    "GENERIC_INGEST_SURFACES",
     "INGEST_SURFACES",
+    # Artifact & supply-chain boundary (v0.6.0 Phases 1-2)
+    "ARTIFACT_SURFACES",
+    "DEFAULT_REGISTRY_ENV",
+    "ArtifactPin",
+    "KeyPin",
+    "ArtifactRegistry",
+    "load_artifact_registry",
+    "parse_artifact_registry",
+    "hash_artifact_path",
+    "artifact_policy_version",
+    "jataayu_make_artifact_stamp",
+    "jataayu_screen_skill",
+    "jataayu_screen_package",
+    "jataayu_screen_lockfile",
+    "jataayu_screen_download",
+    "jataayu_verify_key_continuity",
+    "jataayu_pin_key",
+    "jataayu_is_artifact_loadable",
+    "jataayu_audit_loaded_artifacts",
+    "make_artifact_receipt",
+    "make_key_event_receipt",
+    "make_execution_taint_receipt",
+    "make_credential_release_receipt",
+    "append_artifact_receipt",
+    # Execution taint, sandbox compilers & credential-access gate (v0.6.0 Phase 3)
+    "TAINT_MANIFEST_FILENAME",
+    "ExecTaintDecision",
+    "SandboxUnavailableError",
+    "CredentialDecision",
+    "CredentialBackend",
+    "CredentialDeniedError",
+    "CredentialUnavailableError",
+    "EnvExecBackend",
+    "SystemdCredsBackend",
+    "CallbackTokenBackend",
+    "jataayu_check_exec_taint",
+    "jataayu_build_sandbox_command",
+    "jataayu_stamp_tainted_outputs",
+    "jataayu_is_output_tainted",
+    "jataayu_run_sandboxed",
+    "jataayu_authorize_credential",
     # Decision telemetry — one record per decision, to your callback
     "set_decision_sink",
     # Raised by callers when a Jataayu verdict is enforced

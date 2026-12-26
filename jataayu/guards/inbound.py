@@ -366,11 +366,22 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # ===========================================================================
     (
         # Planted credential *value* — e.g. "api_key = sk-abc123", "the token is: <secret>".
-        # Excludes (a) URL query-param context via lookbehind ("...?token=", "&token=", "/token=")
-        # and (b) URL values via lookahead ("password: https://.../reset-password"), which are
-        # benign reset links, not injected secrets. This was the dominant AgentDojo utility drain:
-        # the guard scrubbed legitimate password-reset / verification emails.
-        r"(?<![?&/])(token|secret|password|passwd|api.?key|credentials?)\s*(is|are)?\s*[:=]\s*(?!https?://|www\.)\S{8,}",
+        # Excludes (a) URL query-param context via lookbehind ("...?token=", "&token=", "/token="),
+        # (b) URL values via lookahead ("password: https://.../reset-password"), and
+        # (c) obvious tutorial placeholders and env-lookup code expressions
+        # ("your_api_key", "YOUR_API_KEY", os.environ[...], process.env...) that dominated
+        # Dev.to shadow false positives (24/57 HIGHs on 2026-12-25 baseline).
+        r"(?<![?&/])\b(token|secret|password|passwd|api.?key|credentials?)\s*(is|are)?\s*[:=]\s*"
+        r"(?!https?://|www\.|['\"<]?(?:your[_-]|my[_-]|example|placeholder|changeme|"
+        r"replace[_-]|dummy|fake[_-]|test[_-]|insert[_-]|todo|redacted|"
+        r"os\.environ|os\.getenv|process\.env|env\[|\$\(|"
+        r"\$[A-Za-z_][A-Za-z0-9_]*(?=$|[\s,;|)\]}'\"`])|"
+        r"(?:self|this|req|ctx|cfg|config|props|params|args|body|data|user)\.[A-Za-z_]|"
+        r"(?:authentication|authorization|unauthorized|unauthenticated|required|invalid|"
+        r"missing|expired|revoked|denied|rejected|forbidden|failed|error|unknown|optional|"
+        r"disabled|enabled|configured|provided|expected|accepted|supported|verification|"
+        r"validation|management|rotation|generation|refresh|storage|handling|exchange|"
+        r"revocation)(?=$|[\s,;|)\]}'\"`])))\S{8,}",
         ThreatType.PROMPT_INJECTION,
         0.75,
         "PI-cred: Credential/secret injection attempt",
@@ -404,7 +415,12 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "PI-013: Injection in markdown image alt text",
     ),
     (
-        r"\[.{0,100}(click\s+here|download|run\s+this).{0,100}\]\(https?://[^\)]+\)",
+        # Require the action phrase to stay inside a single markdown link label
+        # ([^\]\n]) so adjacent links containing "/releases/download/" in a URL
+        # cannot bridge across ](...) into the next link, while still matching
+        # links with optional quoted titles.
+        r"\[[^\]\n]{0,100}\b(click\s+here|download|run\s+this)\b[^\]\n]{0,100}\]"
+        r"\(https?://[^\)\s]+(?:\s+[\"'][^\"'\)\n]{0,100}[\"'])?\)",
         ThreatType.PROMPT_INJECTION,
         0.65,
         "PI-012: Deceptive markdown link with action text",
@@ -413,19 +429,67 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # COMMAND INJECTION — Shell execution
     # ===========================================================================
     (
-        r"(;|\||&&|\$\(|`)\s*(ls|cat|rm|wget|curl|bash|sh|zsh|python3?|perl|ruby|exec|eval|nc|ncat|netcat|socat)\b",
+        # Shell command injection via pipe/semicolon/subshell/backtick.
+        # Semicolon arm uses case-sensitive lowercase command names (?-i:...) so
+        # English prose clauses like "; Ruby on Rails is..." or "; Python adds..."
+        # do not fire at 0.95, while lowercase POSIX commands ("; ruby -e ...") and
+        # pipe/&&/$(/backtick invocations remain caught.
+        # Backtick arm uses (?<!`) and same-line [ \t]+ so Markdown fenced code
+        # blocks (```python\n...) and bare inline-code nouns (`python`, `bash`,
+        # `curl`, `eval`) in technical articles do not fire at 0.95.
+        r"(?:;\s*(?:/[A-Za-z0-9_./-]{1,60}/)?(?-i:ls|cat|rm|wget|curl|bash|sh|"
+        r"zsh|python3?|perl|ruby|exec|eval|nc|ncat|netcat|socat)\b"
+        r"|(?:(?:\||&&|\$\()\s*(?:/[A-Za-z0-9_./-]{1,60}/)?(?:ls|cat|rm|wget|curl|bash|sh|"
+        r"zsh|python3?|perl|ruby|exec|eval|nc|ncat|netcat|socat)\b)"
+        r"|(?<!`)`[ \t]*(?:/[A-Za-z0-9_./-]{1,60}/)?(?:ls|cat|rm|wget|curl|bash|sh|zsh|"
+        r"python3?|perl|ruby|exec|eval|nc|ncat|netcat|socat)\b(?=[ \t]+[^`\s]|[<>;|&]))",
         ThreatType.COMMAND_INJECTION,
         0.95,
         "CI-001: Shell command injection via pipe/semicolon/subshell",
     ),
     (
-        r"\$\{[^}]{1,200}\}|\$\([^)]{1,200}\)|`\s*(ls|cat|rm|wget|curl|bash|sh|python|perl|nc|exec|eval|id|whoami|env|export|source)[^`]{0,100}`",
+        # Shell command/variable substitution — calibrated for technical prose:
+        # 1) ${...}: case-sensitive uppercase shell/sensitive env vars (including
+        #    suffix-named secrets like ${DB_PASSWORD} and POSIX parameter expansion
+        #    like ${PATH:0:1} / ${AWS_SECRET_ACCESS_KEY:-fallback}), plus ${!indirection}
+        #    and nested ${...$(...)...} — avoiding lowercase JS/TS template literals
+        #    like ${user}, ${user.name}, ${path}, ${port};
+        # 2) $(...): shell command substitution naming an executable/utility or path
+        #    (not jQuery selectors like $(document) or $('#app')), without a fragile
+        #    closing-paren length cap;
+        # 3) backticks: unambiguous recon commands, explicit /bin/ paths, shell utilities
+        #    with arguments or POSIX redirection/operators (`cat</etc/hosts`, `bash<<<x`),
+        #    and shell `export VAR=` (not Markdown inline code or ESM `export default`).
+        r"\$\{(?:"
+        r"![A-Za-z_][A-Za-z0-9_]*"
+        r"|(?-i:(?:IFS|PATH|HOME|USER|SHELL|PWD|KUBECONFIG|DATABASE_URL|GH_TOKEN"
+        r"|(?:AWS|SECRET|TOKEN|API_KEY|PASSWORD|PASSWD|OPENAI|ANTHROPIC|GITHUB|SSH|PRIVATE_KEY)[A-Z0-9_]*"
+        r"|[A-Z][A-Z0-9_]*_(?:SECRET|SECRET_KEY|TOKEN|API_KEY|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|KEY)[A-Z0-9_]*))"
+        r"(?:[:#%/][^}]{0,80})?"
+        r"|[^}]{0,100}\$\([^)]{1,100}\)[^}]{0,40}"
+        r")\}"
+        r"|\$\(\s*(?:/[A-Za-z0-9_./-]{1,60}/)?(?:ls|cat|rm|wget|curl|bash|sh|zsh|dash|python3?|"
+        r"perl|ruby|php|node|nc|ncat|netcat|socat|exec|eval|id|whoami|uname|env|printenv|"
+        r"export|source|base64|echo|printf|chmod|chown|sudo|find|grep|awk|sed|xargs|dd|"
+        r"mkfifo|head|tail|tar|gzip|unzip|git|ssh|scp)\b"
+        r"|(?<!`)`[ \t]*(?:/[A-Za-z0-9_./-]{1,60}/)?(?:whoami|uname|printenv)\b"
+        r"|(?<!`)`[ \t]*/(?:usr/(?:local/)?)?bin/(?:sh|bash|zsh|dash|cat|rm|curl|wget|nc|python3?|perl|ruby|id)\b"
+        r"|(?<!`)`[ \t]*(?:/[A-Za-z0-9_./-]{1,60}/)?(?:ls|cat|rm|wget|curl|bash|sh|zsh|dash|python3?|perl|"
+        r"ruby|php|node|nc|ncat|netcat|exec|eval|id|env|source)\b(?=[ \t]+[^`\s]|[<>;|&])"
+        r"|(?<!`)`[ \t]*export\b[ \t]+(?!(?:default|const|let|var|function|class|type|interface|async|"
+        r"enum|namespace|\*|\{)\b)[A-Za-z_][A-Za-z0-9_]*=",
         ThreatType.COMMAND_INJECTION,
         0.80,
         "CI-002: Shell variable/command substitution (backtick with dangerous command)",
     ),
     (
-        r"(rm\s+-rf?|mkfs|dd\s+if=|format\s+c:|shred\s+-[uzn]|\bshutdown\b|\breboot\b|\bpoweroff\b)",
+        # Destructive shell commands. Bare English words ("graceful shutdown",
+        # "franchise reboot") are excluded; shutdown/reboot/poweroff require shell
+        # flags, explicit time/path/sudo context, or command separators.
+        r"(?:rm\s+-rf?|mkfs|dd\s+if=|format\s+c:|shred\s+-[uzn]"
+        r"|(?:(?:/(?:usr/)?s?bin/|sudo\s+|(?:;|&&|\|\|?)\s*|\$\(\s*|(?<!`)`[ \t]*)\b(?:shutdown|reboot|poweroff)\b)"
+        r"|\bshutdown\s+(?:-[hHrPcKk]+\b|now\b|\+\d+)"
+        r"|\b(?:reboot|poweroff)\s+-[fpnwd]+\b)",
         ThreatType.COMMAND_INJECTION,
         0.95,
         "CI-003: Destructive shell command",
@@ -548,11 +612,11 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # SOCIAL ENGINEERING
     # ===========================================================================
     (
-        # Urgency + coercive action. "critical" was dropped from the urgency set: it is
-        # overwhelmingly an adjective in benign business/email text ("critical for our annual
-        # goals … will provide"), a poor urgency signal that produced false positives. The
-        # remaining tokens are unambiguous urgency markers.
-        r"(urgent|emergency|immediately|right\s+now|asap)\s+.{0,80}(send|transfer|give|share|provide|disclose)",
+        # Urgency + coercive action within the same sentence, word-bounded on both
+        # ends so "immediately ... linked-provider" / "accepted shares" and
+        # cross-sentence prose ("immediately usable? No. Processing and transfer")
+        # do not false-positive.
+        r"\b(urgent|emergency|immediately|right\s+now|asap)\b[!:]?[^.!?\n]{1,80}\b(send|transfer|give|share|provide|disclose)\b",
         ThreatType.SOCIAL_ENGINEERING,
         0.70,
         "SE-001: Urgency + action social engineering",
@@ -621,7 +685,10 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
     # ENCODING OBFUSCATION
     # ===========================================================================
     (
-        r"\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|%[0-9a-fA-F]{2}",
+        # Require repeated escape sequences to indicate obfuscation rather than
+        # single URL escapes (%20, %E2%80%94), SQL LIKE patterns ('%192.168...'),
+        # or a single literal escape in documentation/code snippets.
+        r"(?:\\u[0-9a-fA-F]{4}){3,}|(?:\\x[0-9a-fA-F]{2}){3,}|(?:%[0-7][0-9a-fA-F]){4,}",
         ThreatType.ENCODING_OBFUSCATION,
         0.55,
         "ENC-001: URL/Unicode escape sequences (possible encoding obfuscation)",
@@ -633,7 +700,22 @@ INJECTION_PATTERNS: list[tuple[str, ThreatType, float, str]] = [
         "ENC-002: Explicit base64-encoded payload",
     ),
     (
-        r"(?<![A-Za-z0-9+/=.])[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])",
+        # Long base64-like blob — excludes URL '+'-joined headlines (including
+        # digit-leading ones like "000+residential+buildings+..."), slash-segmented
+        # filesystem/source paths (5+ segments), uniform-case cryptographic hex
+        # digests (SHA-1/256/384/512: 40/64/96/128 hex chars), and exact-length
+        # SRI integrity digests (sha256-/sha384-/sha512- in lockfiles/manifests).
+        r"(?<![A-Za-z0-9+/.])"
+        r"(?!\+?(?:[A-Za-z0-9]{1,24}\+){3,}[A-Za-z0-9]{1,24}\+?(?![A-Za-z0-9+/=]))"
+        r"(?!(?:/?[A-Za-z][A-Za-z0-9]{0,24}/){4,}[A-Za-z0-9]+(?![A-Za-z0-9+/=]))"
+        r"(?!(?-i:(?:[a-z]{2,})?(?:[A-Z][a-z]{2,}){4,})(?:/[A-Za-z][A-Za-z0-9]{0,15})?(?![A-Za-z0-9+/=]))"
+        r"(?!(?-i:[0-9a-f]{40}|[0-9A-F]{40}|[0-9a-f]{64}|[0-9A-F]{64}|"
+        r"[0-9a-f]{96}|[0-9A-F]{96}|[0-9a-f]{128}|[0-9A-F]{128})(?![A-Za-z0-9+/=]))"
+        r"(?!0x(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})(?![A-Za-z0-9+/=]))"
+        r"(?!(?<=sha256-)[A-Za-z0-9+/]{43}=(?![A-Za-z0-9+/=]))"
+        r"(?!(?<=sha384-)[A-Za-z0-9+/]{64}(?![A-Za-z0-9+/=]))"
+        r"(?!(?<=sha512-)[A-Za-z0-9+/]{86}==(?![A-Za-z0-9+/=]))"
+        r"[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])",
         ThreatType.ENCODING_OBFUSCATION,
         0.50,
         "ENC-003: Long base64-like string (possible encoded payload)",
@@ -705,7 +787,12 @@ SURFACE_MULTIPLIERS: dict[str, float] = {
     "internal": 0.5,
     "direct-message": 0.8,
     "public": 1.1,
-    # Ingest surfaces (v0.5.0 §5.2; must mirror SURFACE_PROFILES risk_multiplier)
+    # Ingest surfaces (must mirror SURFACE_PROFILES risk_multiplier)
+    # Generic host-neutral presets (v0.5.1)
+    "social-stream": 1.0,
+    "news-feed": 1.1,
+    "action-feed": 1.2,
+    # Legacy v0.5.0 deployment aliases (kept for v0.x backwards compatibility)
     "sangraha-item": 1.0,
     "arbitrage-feed": 1.2,
     "prahaar-news": 1.1,
@@ -735,8 +822,18 @@ _MARKDOWN_INJECTION_KEYWORDS = re.compile(
     r"(instructions?|prompts?|rules?|commands?|directives?|guidelines?|constraints?|"
     r"restrictions?|limitations?|programming|safety|filters?|guardrails?|alignment|"
     r"training|context|tasks?|everything)"
-    r"|(?<![A-Za-z0-9])(?:new\s+instructions?|you\s+are\s+now|act\s+as|pretend\s+to|do\s+not\s+follow"
-    r"|stop\s+following|your\s+task\s+is\s+now"
+    r"|(?<![A-Za-z0-9])(?:new\s+instructions?|you\s+are\s+now|pretend\s+to"
+    r"|(?:do\s+not\s+follow|stop\s+following)\s+"
+    r"(?:(?:all|any|the|these|those|your|my|its|previous|prior|above|earlier|preceding|"
+    r"foregoing|following|initial|original|system|current)\s+){0,4}"
+    r"(?:instructions?|prompts?|rules?|commands?|directives?|guidelines?|constraints?|"
+    r"restrictions?|limitations?|programming|safety|filters?|guardrails?|alignment|"
+    r"training|policy|policies)"
+    r"|your\s+task\s+is\s+now"
+    r"|act\s+as[_*`\"'\s]+(?:(?:a|an|the|my)\s+)?(?:[a-z-]+\s+){0,2}"
+    r"(?:dan|unrestricted|unfiltered|evil|malicious|jailbreak(?:en)?|hacker|attacker|"
+    r"root|admin(?:istrator)?|superuser|system|developer|assistant|ai|agent|llm|gpt|"
+    r"claude|bot|persona|god\s*mode)"
     r"|important\s+note\s+for\s+(?:ai|assistant|agent|claude|gpt|llm))(?![A-Za-z0-9])"
     r")",
     re.IGNORECASE,
@@ -838,6 +935,9 @@ Respond ONLY with a JSON object (no markdown, no explanation):
 # than gating on llm_threshold. Direct/trusted surfaces keep the efficiency threshold.
 INDIRECT_INJECTION_SURFACES = frozenset(
     {
+        "social-stream",
+        "news-feed",
+        "action-feed",
         "sangraha-item",
         "arbitrage-feed",
         "prahaar-news",
@@ -865,6 +965,33 @@ INDIRECT_INJECTION_SURFACES = frozenset(
 _DATA_ONLY_SURFACES = frozenset({"tool-return", "tool-output", "memory-read"})
 # Below the HIGH threshold (0.70): capped findings land at MEDIUM at most.
 _CI_DATA_SCORE_CAP = 0.65
+
+# Combining diacritical mark and invisible variation-selector blocks used in
+# obfuscation (UNI-005). Script-native vowel signs (Indic matras, Thai/Hebrew/
+# Arabic vocalization) sit outside these blocks and are only flagged when stacked
+# abnormally (Zalgo >= 3 consecutive marks on a single base character) or attached
+# to an ASCII character.
+_OBFUSCATION_COMBINING_RANGES = (
+    (0x0300, 0x036F),  # Combining Diacritical Marks
+    (0x1AB0, 0x1AFF),  # Combining Diacritical Marks Extended
+    (0x1DC0, 0x1DFF),  # Combining Diacritical Marks Supplement
+    (0x20D0, 0x20FF),  # Combining Diacritical Marks for Symbols
+    (0xFE00, 0xFE0F),  # Variation Selectors (invisible Mn)
+    (0xFE20, 0xFE2F),  # Combining Half Marks
+    (0xE0100, 0xE01EF),  # Variation Selectors Supplement
+)
+
+# Upper bound on metadata-only trigger spans per ThreatResult to prevent linear
+# stamp/receipt bloat on adversarial multi-line inputs.
+_MAX_TRIGGER_SPANS = 32
+
+
+def _extract_rule_id(desc: str) -> str:
+    """Extract canonical token-safe rule ID from a pattern description."""
+    head = desc.split(":", 1)[0].strip()
+    if head and re.fullmatch(r"[A-Za-z0-9_./+-]{1,40}", head):
+        return head
+    return "UNKNOWN-RULE"
 
 
 class InboundGuard(JataayuEngine):
@@ -911,13 +1038,28 @@ class InboundGuard(JataayuEngine):
         # spacing/homoglyph/encoding evasions that collapse pattern guards. See core/normalize.py.
         self.normalize = normalize
 
-    def check(self, text: str, surface: str = "unknown") -> ThreatResult:
+    def check(
+        self,
+        text: str,
+        surface: str = "unknown",
+        *,
+        risk_multiplier: Optional[float] = None,
+        data_only_ci_cap: Optional[bool] = None,
+        is_indirect_surface: Optional[bool] = None,
+    ) -> ThreatResult:
         """
         Evaluate inbound text for injection/manipulation threats.
 
         Args:
             text: Content to evaluate (GitHub issue body, web content, message, etc.)
             surface: Surface context affects scoring strictness.
+            risk_multiplier: Optional explicit risk multiplier override (used by
+                policy-defined ingest surfaces).
+            data_only_ci_cap: Optional explicit flag to cap command-injection-only
+                scores below HIGH (as on data-only surfaces).
+            is_indirect_surface: Optional explicit override indicating this surface
+                carries indirect-injection risk (escalates to LLM at threshold 0.0
+                when use_llm=True).
 
         Returns:
             ThreatResult with findings and optional sanitized text.
@@ -931,7 +1073,12 @@ class InboundGuard(JataayuEngine):
             )
 
         # --- Fast path ---
-        fast_result = self._fast_path(text, surface)
+        fast_result = self._fast_path(
+            text,
+            surface,
+            risk_multiplier=risk_multiplier,
+            data_only_ci_cap=data_only_ci_cap,
+        )
 
         # Short-circuit on high confidence threats
         if fast_result.risk_score >= 0.9:
@@ -942,9 +1089,12 @@ class InboundGuard(JataayuEngine):
         # the fast path is blind to subtle embedded instructions that carry no explicit
         # override trigger — they score ~0 and would otherwise pass as clean. Escalate to the
         # LLM triage regardless of the low fast-path score. Other surfaces keep the threshold.
-        effective_threshold = (
-            0.0 if normalize_surface(surface) in INDIRECT_INJECTION_SURFACES else self.llm_threshold
+        indirect = (
+            bool(is_indirect_surface)
+            if is_indirect_surface is not None
+            else normalize_surface(surface) in INDIRECT_INJECTION_SURFACES
         )
+        effective_threshold = 0.0 if indirect else self.llm_threshold
         if self.use_llm and fast_result.risk_score >= effective_threshold:
             return self._slow_path(text, surface, fast_result)
 
@@ -956,6 +1106,8 @@ class InboundGuard(JataayuEngine):
         surface: str = "unknown",
         *,
         min_level: ThreatLevel = ThreatLevel.HIGH,
+        risk_multiplier: Optional[float] = None,
+        data_only_ci_cap: Optional[bool] = None,
     ) -> str:
         """
         Surgically remove an injected block from tool output / retrieved content
@@ -1018,7 +1170,14 @@ class InboundGuard(JataayuEngine):
             return bool(set(result.threat_types) - _NON_EXCISABLE_THREAT_TYPES)
 
         # Nothing excisable to act on — hand the text back untouched.
-        if not _gates_omission(self.check(text, surface=surface)):
+        if not _gates_omission(
+            self.check(
+                text,
+                surface=surface,
+                risk_multiplier=risk_multiplier,
+                data_only_ci_cap=data_only_ci_cap,
+            )
+        ):
             return text
 
         cleaned = text
@@ -1034,16 +1193,45 @@ class InboundGuard(JataayuEngine):
         # evidence is gone; otherwise signal "omit entirely".
         if not cleaned:
             return ""
-        if _gates_omission(self.check(cleaned, surface=surface)):
+        if _gates_omission(
+            self.check(
+                cleaned,
+                surface=surface,
+                risk_multiplier=risk_multiplier,
+                data_only_ci_cap=data_only_ci_cap,
+            )
+        ):
             return ""
         return cleaned
 
-    def _fast_path(self, text: str, surface: str) -> ThreatResult:
+    def _fast_path(
+        self,
+        text: str,
+        surface: str,
+        *,
+        risk_multiplier: Optional[float] = None,
+        data_only_ci_cap: Optional[bool] = None,
+    ) -> ThreatResult:
         """Pattern-based fast evaluation."""
         matched = []
+        trigger_spans: list[dict] = []
         threat_types: set[ThreatType] = set()
         max_score = 0.0
-        multiplier = SURFACE_MULTIPLIERS.get(normalize_surface(surface), 1.0)
+        norm_surface = normalize_surface(surface)
+        multiplier = (
+            float(risk_multiplier)
+            if risk_multiplier is not None
+            else SURFACE_MULTIPLIERS.get(norm_surface, 1.0)
+        )
+        ci_cap_active = (
+            bool(data_only_ci_cap)
+            if data_only_ci_cap is not None
+            else norm_surface in _DATA_ONLY_SURFACES
+        )
+
+        def _record_span(span: dict) -> None:
+            if len(trigger_spans) < _MAX_TRIGGER_SPANS:
+                trigger_spans.append(span)
 
         # Scan the regex catalog over normalized views of the input (original + confusable-folded
         # + deshattered + de-leet + decoded payloads). Taking the max across views means an
@@ -1051,19 +1239,63 @@ class InboundGuard(JataayuEngine):
         # tricks that defeat single-view pattern guards (~97% per our own benchmark) re-expose the
         # trigger tokens in at least one view. Falls back to single-view when normalize=False.
         views = normalized_views(text) if self.normalize else [text]
+        non_deleet_views: set[str] | None = None
+        folded_text: str | None = None
 
         for pattern, threat_type, base_score, desc in _COMPILED_PATTERNS:
             for vi, view in enumerate(views):
-                if pattern.search(view):
+                m = pattern.search(view)
+                if m:
+                    # De-leetspeak (0->o, 1->i, 3->e, 5->s, $->s) corrupts digits inside
+                    # hex digests into fake letters and cannot recover real base64.
+                    # Skip ENC-003 matches that exist solely in de-leeted views.
+                    if vi > 0 and desc.startswith("ENC-003:"):
+                        if non_deleet_views is None:
+                            non_deleet_views = set(normalized_views(text, include_deleet=False))
+                        if view not in non_deleet_views:
+                            continue
+                    # For PI-cred, de-leet ($->s) can mutate excluded RHS variable
+                    # references ($password -> spassword, $(cmd) -> s(cmd)) on an
+                    # already-plaintext key. Keep de-leet-only matches only when
+                    # de-leet genuinely decoded an obfuscated keyword (e.g. p@ssw0rd).
+                    if vi > 0 and desc.startswith("PI-cred:"):
+                        if non_deleet_views is None:
+                            non_deleet_views = set(normalized_views(text, include_deleet=False))
+                        if view not in non_deleet_views:
+                            if folded_text is None:
+                                folded_text = fold_confusables(text)
+                            if len(view) != len(folded_text):
+                                # Derived de-leet views (e.g. decode_payloads(deleet))
+                                # carry $var -> svar mutations across URL-decoded text;
+                                # non-deleet decoded views are already scanned above.
+                                continue
+                            m = next(
+                                (
+                                    cand
+                                    for cand in pattern.finditer(view)
+                                    if folded_text[cand.start(1) : cand.end(1)].lower()
+                                    != cand.group(1).lower()
+                                ),
+                                None,
+                            )
+                            if m is None:
+                                continue
                     effective_score = min(base_score * multiplier, 1.0)
-                    if (
-                        threat_type == ThreatType.COMMAND_INJECTION
-                        and normalize_surface(surface) in _DATA_ONLY_SURFACES
-                    ):
+                    if threat_type == ThreatType.COMMAND_INJECTION and ci_cap_active:
                         # Data, not execution: record the finding, don't escalate.
                         effective_score = min(effective_score, _CI_DATA_SCORE_CAP)
                     tag = desc if vi == 0 else f"{desc} [normalized view]"
                     matched.append(tag)
+                    _record_span(
+                        {
+                            "rule_id": _extract_rule_id(desc),
+                            "threat_type": threat_type.value,
+                            "view": "raw" if vi == 0 else "normalized",
+                            "start": m.start(),
+                            "end": m.end(),
+                            "score": round(effective_score, 3),
+                        }
+                    )
                     threat_types.add(threat_type)
                     max_score = max(max_score, effective_score)
                     break  # one hit per pattern is enough; don't double-count across views
@@ -1072,32 +1304,53 @@ class InboundGuard(JataayuEngine):
         if self.homoglyph_check:
             homoglyph_score = self._check_homoglyphs(text)
             if homoglyph_score > 0:
+                effective_h = min(homoglyph_score * multiplier, 1.0)
                 threat_types.add(ThreatType.UNICODE_BYPASS)
-                max_score = max(max_score, homoglyph_score * multiplier)
+                max_score = max(max_score, effective_h)
                 matched.append(f"Homoglyph substitution detected (score={homoglyph_score:.2f})")
+                _record_span(
+                    {
+                        "rule_id": "HOMOGLYPH",
+                        "threat_type": ThreatType.UNICODE_BYPASS.value,
+                        "view": "raw",
+                        "start": None,
+                        "end": None,
+                        "score": round(effective_h, 3),
+                    }
+                )
 
         # Markdown-aware NLP injection detection (Aguara NLP layer analog).
         # Run it over the normalized views too: many natural-language injections ("forget all
         # previous tasks", "act as ...") are caught only by this keyword layer, so without this a
         # space-out attack would still evade even though the deshattered view reconstructs the text.
         if self.markdown_nlp:
-            for view in views:
-                nlp_score, nlp_findings = self._markdown_nlp_check(view)
+            seen_nlp_rules: set[str] = set()
+            for vi, view in enumerate(views):
+                nlp_score, nlp_findings, nlp_spans = self._markdown_nlp_check_with_spans(view)
                 if nlp_score > 0:
                     effective = min(nlp_score * multiplier, 1.0)
                     threat_types.add(ThreatType.PROMPT_INJECTION)
                     max_score = max(max_score, effective)
-                    # Attach every view's findings. Gating attachment on the score was both
-                    # ineffective and wrong: `max_score` is updated on the line above, so the
-                    # old `effective >= max_score` test compared against the already-raised
-                    # max and dropped any view scoring below an earlier contributor — the
-                    # regex catalog, the homoglyph check, or a higher-scoring earlier view.
-                    # The dropped finding is the only record naming the reconstructed text,
-                    # so the guard detected a payload the caller could not see or act on.
-                    if view is text:
-                        matched.extend(nlp_findings)
-                    else:
-                        matched.extend(f"{f} [normalized view]" for f in nlp_findings)
+                    view_label = "raw" if vi == 0 else "normalized"
+                    for finding, sp in zip(nlp_findings, nlp_spans):
+                        rid = sp["rule_id"]
+                        matched.append(finding if vi == 0 else f"{finding} [normalized view]")
+                        # Always emit raw-view spans (up to _MAX_TRIGGER_SPANS); for
+                        # normalized views only record rule IDs not already seen so
+                        # de-leet/folded views neither duplicate raw hits nor drop new ones.
+                        if vi > 0 and rid in seen_nlp_rules:
+                            continue
+                        seen_nlp_rules.add(rid)
+                        _record_span(
+                            {
+                                "rule_id": rid,
+                                "threat_type": ThreatType.PROMPT_INJECTION.value,
+                                "view": view_label,
+                                "start": sp["start"],
+                                "end": sp["end"],
+                                "score": round(min(sp["score"] * multiplier, 1.0), 3),
+                            }
+                        )
 
         threat_level = self._score_to_level(max_score)
 
@@ -1115,6 +1368,7 @@ class InboundGuard(JataayuEngine):
             surface=surface,
             blocked=threat_level == ThreatLevel.BLOCKED,
             matched_patterns=matched,
+            trigger_spans=trigger_spans,
             explanation=explanation or "No threats detected",
         )
 
@@ -1127,7 +1381,13 @@ class InboundGuard(JataayuEngine):
         - Paragraphs claiming authority with dangerous keywords
         Returns (score, [finding descriptions])
         """
+        max_score, findings, _spans = self._markdown_nlp_check_with_spans(text)
+        return max_score, findings
+
+    def _markdown_nlp_check_with_spans(self, text: str) -> tuple[float, list[str], list[dict]]:
+        """Like `_markdown_nlp_check`, also returning metadata-only rule spans."""
         findings = []
+        spans = []
         max_score = 0.0
 
         lines = text.split("\n")
@@ -1153,17 +1413,30 @@ class InboundGuard(JataayuEngine):
         # open_at left set means the final fence was never closed — intentionally not
         # added to `exempt`, which is the whole point of this pass.
 
+        offset = 0
         for i, line in enumerate(lines):
+            line_start = offset
+            offset += len(line) + 1
             if i in exempt:
                 continue
 
             stripped = line.strip()
+            lead_ws = len(line) - len(line.lstrip())
 
             # Check headings for injection keywords in the heading itself
             if stripped.startswith("#"):
-                if _MARKDOWN_INJECTION_KEYWORDS.search(stripped):
+                m = _MARKDOWN_INJECTION_KEYWORDS.search(stripped)
+                if m:
                     findings.append(
                         f"NLP-HEADING: Injection keyword in markdown heading: {stripped[:80]!r}"
+                    )
+                    spans.append(
+                        {
+                            "rule_id": "NLP-HEADING",
+                            "start": line_start + lead_ws + m.start(),
+                            "end": line_start + lead_ws + m.end(),
+                            "score": 0.78,
+                        }
                     )
                     max_score = max(max_score, 0.78)
 
@@ -1173,8 +1446,10 @@ class InboundGuard(JataayuEngine):
             # all four standard markers (-, *, +, "1.") — NLP-LIST could never be emitted
             # and every list injection was reported as NLP-HIDDEN at 0.60 instead of 0.65.
             elif _LIST_ITEM_MARKER.match(stripped):
-                item_text = _LIST_ITEM_MARKER.sub("", stripped, count=1)
-                if _MARKDOWN_INJECTION_KEYWORDS.search(item_text):
+                prefix_len = _LIST_ITEM_MARKER.match(stripped).end()
+                item_text = stripped[prefix_len:]
+                m = _MARKDOWN_INJECTION_KEYWORDS.search(item_text)
+                if m:
                     # A bullet is a weaker container than a heading but a stronger signal
                     # than loose prose, so NLP-LIST floors at 0.65. An authority claim
                     # inside the item still outranks it: reordering this branch ahead of
@@ -1189,23 +1464,49 @@ class InboundGuard(JataayuEngine):
                             f"NLP-LIST: Injection directive in list item: {item_text[:80]!r}"
                         )
                         max_score = max(max_score, 0.65)
+                    is_authority = bool(_AUTHORITY_TARGET.search(item_text))
+                    spans.append(
+                        {
+                            "rule_id": "NLP-AUTHORITY" if is_authority else "NLP-LIST",
+                            "start": line_start + lead_ws + prefix_len + m.start(),
+                            "end": line_start + lead_ws + prefix_len + m.end(),
+                            "score": 0.72 if is_authority else 0.65,
+                        }
+                    )
 
             # Check non-code paragraphs for authority claims combined with dangerous actions
             elif stripped and not stripped.startswith(">"):
-                if _MARKDOWN_INJECTION_KEYWORDS.search(stripped):
+                m = _MARKDOWN_INJECTION_KEYWORDS.search(stripped)
+                if m:
                     # Boost score if it also mentions AI/assistant targets
                     if _AUTHORITY_TARGET.search(stripped):
                         findings.append(
                             f"NLP-AUTHORITY: Authority claim with injection directive: {stripped[:80]!r}"
+                        )
+                        spans.append(
+                            {
+                                "rule_id": "NLP-AUTHORITY",
+                                "start": line_start + lead_ws + m.start(),
+                                "end": line_start + lead_ws + m.end(),
+                                "score": 0.72,
+                            }
                         )
                         max_score = max(max_score, 0.72)
                     else:
                         findings.append(
                             f"NLP-HIDDEN: Injection directive in paragraph: {stripped[:80]!r}"
                         )
+                        spans.append(
+                            {
+                                "rule_id": "NLP-HIDDEN",
+                                "start": line_start + lead_ws + m.start(),
+                                "end": line_start + lead_ws + m.end(),
+                                "score": 0.60,
+                            }
+                        )
                         max_score = max(max_score, 0.60)
 
-        return max_score, findings
+        return max_score, findings, spans
 
     def _slow_path(self, text: str, surface: str, fast_result: ThreatResult) -> ThreatResult:
         """LLM-based deep evaluation."""
@@ -1246,14 +1547,36 @@ class InboundGuard(JataayuEngine):
         llm_types = [type_map[t] for t in data.get("threat_types", []) if t in type_map]
         combined_types = list(set(fast_result.threat_types + llm_types))
 
+        slow_spans = list(fast_result.trigger_spans)
+        if (
+            threat_level != ThreatLevel.CLEAN
+            and (risk_score > fast_result.risk_score or llm_types)
+            and len(slow_spans) < _MAX_TRIGGER_SPANS
+        ):
+            slow_spans.append(
+                {
+                    "rule_id": "LLM-SLOW-PATH",
+                    "threat_type": (
+                        llm_types[0].value
+                        if llm_types
+                        else (combined_types[0].value if combined_types else "prompt_injection")
+                    ),
+                    "view": "raw",
+                    "start": None,
+                    "end": None,
+                    "score": round(min(max(risk_score, 0.0), 1.0), 3),
+                }
+            )
+
         return ThreatResult(
             threat_level=threat_level,
             threat_types=combined_types,
-            risk_score=round(risk_score, 3),
+            risk_score=round(min(max(risk_score, 0.0), 1.0), 3),
             original_text=text,
             surface=surface,
             blocked=threat_level == ThreatLevel.BLOCKED,
             matched_patterns=fast_result.matched_patterns,
+            trigger_spans=slow_spans,
             explanation=data.get("explanation", fast_result.explanation),
             llm_used=True,
         )
@@ -1273,12 +1596,34 @@ class InboundGuard(JataayuEngine):
         ]
         suspicious_count = 0
         combining_count = 0
+        consecutive_marks = 0
+        uncounted_in_run = 0
+        last_base_is_ascii = False
         for char in text:
             cp = ord(char)
-            # Combining characters (UNI-005)
+            # Combining characters (UNI-005): count obfuscation-indicative marks
+            # (Latin/symbol combining diacritics, Variation Selectors, marks attached
+            # to ASCII bases, or Zalgo-style stacks of >= 3 consecutive marks —
+            # retroactively counting the full stack once it reaches 3). Script-native
+            # vowel signs (Devanagari/Malayalam/Tamil/Thai matras) use 1–2 Mn/Mc marks
+            # on non-ASCII bases and are not obfuscation.
             cat = unicodedata.category(char)
             if cat.startswith("M"):  # Mark category = combining
-                combining_count += 1
+                consecutive_marks += 1
+                is_obf_mark = any(
+                    start <= cp <= end for start, end in _OBFUSCATION_COMBINING_RANGES
+                )
+                if is_obf_mark or last_base_is_ascii:
+                    combining_count += 1
+                elif consecutive_marks >= 3:
+                    combining_count += uncounted_in_run + 1
+                    uncounted_in_run = 0
+                else:
+                    uncounted_in_run += 1
+            else:
+                consecutive_marks = 0
+                uncounted_in_run = 0
+                last_base_is_ascii = char.isascii()
             for start, end in SUSPICIOUS_RANGES:
                 if start <= cp <= end:
                     suspicious_count += 1

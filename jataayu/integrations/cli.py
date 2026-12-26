@@ -172,6 +172,7 @@ def cmd_ingest(args) -> int:
     Exit 0 when every item is steering-eligible, 2 when any is quarantined.
     """
     from jataayu.ingest import (
+        _require_ingest_surface,
         append_ingest_receipt,
         default_fleet_ledger_path,
         jataayu_is_steering_eligible,
@@ -180,11 +181,31 @@ def cmd_ingest(args) -> int:
     )
 
     ledger_target = args.ledger or (default_fleet_ledger_path() if args.fleet_ledger else None)
+    loaded_policy = None
+    if getattr(args, "policy", None):
+        from jataayu.config.policy import load_policy
+
+        try:
+            loaded_policy = load_policy(args.policy)
+        except (FileNotFoundError, NotADirectoryError, ValueError, TypeError) as exc:
+            print(f"Error: invalid --policy: {exc}", file=sys.stderr)
+            return 1
+
+    try:
+        _require_ingest_surface(args.surface, policy=loaded_policy)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
     def emit(stamp, item_id, source):
         if ledger_target:
             append_ingest_receipt(
-                ledger_target, stamp, project=args.project, item_id=item_id, source=source
+                ledger_target,
+                stamp,
+                project=args.project,
+                item_id=item_id,
+                source=source,
+                policy=loaded_policy,
             )
         return stamp
 
@@ -194,6 +215,9 @@ def cmd_ingest(args) -> int:
             return 1
         if args.output and ledger_target and _paths_alias(args.output, ledger_target):
             print("Error: --output must not alias the ledger file.", file=sys.stderr)
+            return 1
+        if args.output and getattr(args, "policy", None) and _paths_alias(args.output, args.policy):
+            print("Error: --output must not alias --policy.", file=sys.stderr)
             return 1
         if ledger_target and _paths_alias(args.input, ledger_target):
             print("Error: --input must not alias the ledger file.", file=sys.stderr)
@@ -223,6 +247,7 @@ def cmd_ingest(args) -> int:
                                 surface=args.surface,
                                 screening_error="ValueError",
                                 source=source,
+                                policy=loaded_policy,
                             ),
                             item_id,
                             source,
@@ -236,11 +261,14 @@ def cmd_ingest(args) -> int:
                                 item_id=item_id,
                                 source=source,
                                 emit_receipt=False,
+                                policy=loaded_policy,
                             ),
                             item_id,
                             source,
                         )
-                    any_quarantined = any_quarantined or not jataayu_is_steering_eligible(stamp)
+                    any_quarantined = any_quarantined or not jataayu_is_steering_eligible(
+                        stamp, policy=loaded_policy
+                    )
                     out.write(json.dumps({"item_id": item_id, **stamp}) + "\n")
         finally:
             if args.output:
@@ -259,12 +287,13 @@ def cmd_ingest(args) -> int:
             item_id=args.item_id,
             source=args.source,
             emit_receipt=False,
+            policy=loaded_policy,
         ),
         args.item_id,
         args.source,
     )
     print(json.dumps({"item_id": args.item_id, **stamp}))
-    return 0 if jataayu_is_steering_eligible(stamp) else 2
+    return 0 if jataayu_is_steering_eligible(stamp, policy=loaded_policy) else 2
 
 
 def cmd_sanitize(args) -> int:
@@ -342,6 +371,131 @@ VERDICT_COLORS = {
     "REVIEW": YELLOW,
     "MALICIOUS": RED,
 }
+
+
+def cmd_vet(args) -> int:
+    """Deterministic artifact-skill vetting gate with stamps, policy, registry & receipts."""
+    from jataayu.artifacts import (
+        append_artifact_receipt,
+        jataayu_is_artifact_loadable,
+        jataayu_screen_skill,
+        load_artifact_registry,
+    )
+    from jataayu.config.policy import load_policy
+    from jataayu.guards.composition import check_skillset
+    from jataayu.ingest import default_fleet_ledger_path
+
+    if args.agent and not args.policy:
+        print("Error: --agent requires --policy.", file=sys.stderr)
+        return 1
+
+    loaded_policy = None
+    if args.policy:
+        try:
+            loaded_policy = load_policy(args.policy)
+            if args.agent:
+                loaded_policy.get_agent_policy(args.agent)
+        except (FileNotFoundError, NotADirectoryError, ValueError, TypeError) as exc:
+            print(f"Error: invalid --policy: {exc}", file=sys.stderr)
+            return 1
+        except Exception as exc:
+            print(f"Error: invalid --policy/--agent: {exc}", file=sys.stderr)
+            return 1
+
+    loaded_registry = None
+    if args.registry:
+        try:
+            loaded_registry = load_artifact_registry(args.registry)
+        except (FileNotFoundError, ValueError, TypeError) as exc:
+            print(f"Error: invalid --registry: {exc}", file=sys.stderr)
+            return 1
+
+    ledger_target = args.ledger or (default_fleet_ledger_path() if args.fleet_ledger else None)
+    if ledger_target:
+        if args.policy and _paths_alias(ledger_target, args.policy):
+            print("Error: --ledger must not alias --policy.", file=sys.stderr)
+            return 1
+        if args.registry and _paths_alias(ledger_target, args.registry):
+            print("Error: --ledger must not alias --registry.", file=sys.stderr)
+            return 1
+        for p in args.paths:
+            if _paths_alias(ledger_target, p):
+                print(f"Error: --ledger must not alias target path {p!r}.", file=sys.stderr)
+                return 1
+    stamps = []
+    any_blocked = False
+
+    for path in args.paths:
+        try:
+            stamp = jataayu_screen_skill(
+                path,
+                source=args.source,
+                publisher=args.publisher,
+                policy=loaded_policy,
+                agent=args.agent,
+                registry=loaded_registry,
+                use_llm=args.llm,
+                quarantine_review=args.quarantine_review,
+                on_error="raise",
+                emit_receipt=False,
+            )
+        except FileNotFoundError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        except Exception as exc:
+            print(f"Error vetting {path}: {exc}", file=sys.stderr)
+            return 1
+
+        if ledger_target:
+            append_artifact_receipt(ledger_target, stamp)
+        stamps.append(stamp)
+        if not jataayu_is_artifact_loadable(
+            stamp, surface="artifact-skill", registry=loaded_registry
+        ):
+            any_blocked = True
+
+    comp_dict = None
+    if len(args.paths) > 1:
+        comp = check_skillset(
+            args.paths, policy=loaded_policy, agent=args.agent, use_llm=args.llm
+        )
+        comp_dict = comp.to_dict()
+        if (
+            comp.verdict == "MALICIOUS"
+            or comp.policy_violations
+            or comp.risky_combinations
+            or (args.quarantine_review and comp.verdict != "SAFE")
+        ):
+            any_blocked = True
+
+    if args.json:
+        payload = (
+            stamps[0]
+            if len(stamps) == 1
+            else {"artifacts": stamps, "composition": comp_dict}
+        )
+        print(json.dumps(payload, indent=2))
+        return 2 if any_blocked else 0
+
+    for stamp in stamps:
+        verdict = stamp["jataayu_verdict"] or "ERROR"
+        color = RED if stamp["jataayu_quarantined"] else (YELLOW if verdict == "MEDIUM" else GREEN)
+        print(
+            f"\n{BOLD(stamp['artifact_id'])}  {color(f'[{verdict}]')}  "
+            f"quarantined={stamp['jataayu_quarantined']}  continuity={stamp['artifact_continuity']}"
+        )
+        print(f"  hash={DIM(str(stamp['artifact_hash']))}")
+        if stamp["jataayu_categories"]:
+            print(f"  categories={DIM(', '.join(stamp['jataayu_categories']))}")
+    if comp_dict is not None:
+        comp_verdict = comp_dict["verdict"]
+        c_color = VERDICT_COLORS.get(comp_verdict, CYAN)
+        print(
+            f"\n{BOLD('Compositional analysis')}  {c_color(f'[{comp_verdict}]')}  "
+            f"{DIM(comp_dict['explanation'])}"
+        )
+
+    return 2 if any_blocked else 0
 
 
 def cmd_vet_skill(args) -> int:
@@ -428,6 +582,286 @@ def cmd_vet_skillset(args) -> int:
     return 0 if risk.verdict == "SAFE" else 2
 
 
+def _resolve_cli_ledger(args, protected_paths: list[Optional[str]] = ()) -> Optional["Path"]:
+    from pathlib import Path
+    from jataayu.ingest import default_fleet_ledger_path
+
+    ledger_path = (
+        Path(args.ledger).expanduser()
+        if getattr(args, "ledger", None)
+        else (default_fleet_ledger_path() if getattr(args, "fleet_ledger", False) else None)
+    )
+    if ledger_path is not None:
+        for raw_p in protected_paths:
+            if raw_p and _paths_alias(ledger_path, Path(raw_p).expanduser()):
+                raise ValueError(f"--ledger cannot alias input/config path {raw_p!r}")
+    return ledger_path
+
+
+def _validate_cli_config_paths(policy_path: Optional[str], registry_path: Optional[str]) -> None:
+    """Validate explicit --policy and --registry flags upfront so CLI exits 1 on config error."""
+    if policy_path:
+        from jataayu.config.policy import load_policy
+
+        load_policy(policy_path)
+    if registry_path:
+        from jataayu.artifacts import load_artifact_registry
+
+        load_artifact_registry(registry_path)
+
+
+def cmd_artifact(args) -> int:
+    """Supply-chain artifact screening (`check-package`, `check-file`, `check-lockfile`)."""
+    from jataayu.artifacts import (
+        jataayu_screen_download,
+        jataayu_screen_lockfile,
+        jataayu_screen_package,
+    )
+
+    try:
+        ledger_path = _resolve_cli_ledger(
+            args,
+            [
+                getattr(args, "policy", None),
+                getattr(args, "registry", None),
+                getattr(args, "path", None),
+                getattr(args, "lockfile", None),
+            ],
+        )
+        _validate_cli_config_paths(
+            getattr(args, "policy", None), getattr(args, "registry", None)
+        )
+    except Exception as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    action = args.artifact_action
+    if action == "check-package":
+        stamp = jataayu_screen_package(
+            args.name,
+            args.version,
+            sha256=args.sha256,
+            artifact_path=args.path,
+            ecosystem=args.ecosystem,
+            published_at=args.published_at,
+            publisher=args.publisher,
+            attestation_type=args.attestation_type,
+            key_id=args.key_id,
+            source=args.source,
+            is_sdist=args.sdist,
+            has_build_hooks=args.has_build_hooks,
+            cooldown_hours=args.cooldown_hours,
+            allow_fresh_reason=args.allow_fresh_reason,
+            require_pinned=True if args.require_pinned else None,
+            require_signed=args.require_signed,
+            registry_path=args.registry,
+            policy_file=args.policy,
+            emit_receipt=False,
+            ledger_path=ledger_path,
+        )
+        if args.json:
+            print(json.dumps(stamp, indent=2))
+        else:
+            verdict = stamp["jataayu_verdict"] or "ERROR"
+            print(
+                f"{stamp['artifact_id']} [{verdict}] quarantined={stamp['jataayu_quarantined']} "
+                f"continuity={stamp['artifact_continuity']} categories={stamp['jataayu_categories']}"
+            )
+        return 2 if stamp["jataayu_quarantined"] else 0
+
+    if action == "check-file":
+        stamp = jataayu_screen_download(
+            args.path,
+            url=args.url,
+            expected_sha256=args.sha256,
+            artifact_id=args.artifact_id,
+            publisher=args.publisher,
+            key_id=args.key_id,
+            signature_verified=True
+            if args.signature_verified
+            else (False if args.signature_invalid else None),
+            require_signature=True if args.require_signature else None,
+            verifier_type=args.verifier_type,
+            registry_path=args.registry,
+            policy_file=args.policy,
+            emit_receipt=False,
+            ledger_path=ledger_path,
+        )
+        if args.json:
+            print(json.dumps(stamp, indent=2))
+        else:
+            verdict = stamp["jataayu_verdict"] or "ERROR"
+            print(
+                f"{stamp['artifact_id']} [{verdict}] quarantined={stamp['jataayu_quarantined']} "
+                f"continuity={stamp['artifact_continuity']} categories={stamp['jataayu_categories']}"
+            )
+        return 2 if stamp["jataayu_quarantined"] else 0
+
+    if action == "check-lockfile":
+        try:
+            report = jataayu_screen_lockfile(
+                args.lockfile,
+                registry_path=args.registry,
+                policy_file=args.policy,
+                require_pinned=True if args.require_pinned else None,
+                emit_receipt=False,
+                ledger_path=ledger_path,
+            )
+        except Exception as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(
+                f"lockfile={report['lockfile']} total={report['total']} "
+                f"loadable={report['loadable']} quarantined={report['quarantined']}"
+            )
+        return 2 if report["quarantined"] > 0 else 0
+
+    print(f"Unknown artifact subcommand: {action}", file=sys.stderr)
+    return 1
+
+
+def cmd_keys(args) -> int:
+    """Signing-key continuity verification & explicit operator pinning (`verify`, `pin`)."""
+    from jataayu.artifacts import jataayu_pin_key, jataayu_verify_key_continuity
+
+    try:
+        ledger_path = _resolve_cli_ledger(args, [getattr(args, "registry", None)])
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    if args.keys_action == "verify":
+        try:
+            _validate_cli_config_paths(None, args.registry)
+        except Exception as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 1
+        stamp = jataayu_verify_key_continuity(
+            args.source,
+            args.key_id,
+            registry_path=args.registry,
+            expected_verifier_type=args.verifier_type,
+            emit_receipt=False,
+            ledger_path=ledger_path,
+        )
+        if args.json:
+            print(json.dumps(stamp, indent=2))
+        else:
+            verdict = stamp["jataayu_verdict"] or "ERROR"
+            print(
+                f"key:{args.source} [{verdict}] key_continuity={stamp['artifact_key_continuity']} "
+                f"quarantined={stamp['jataayu_quarantined']}"
+            )
+        return 2 if stamp["jataayu_quarantined"] else 0
+
+    if args.keys_action == "pin":
+        try:
+            reg = jataayu_pin_key(
+                args.registry,
+                args.source,
+                args.key_id,
+                pinned_by=args.pinned_by,
+                verifier_type=args.verifier_type,
+                replace=args.replace,
+                emit_receipt=False,
+                ledger_path=ledger_path,
+            )
+        except Exception as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 1
+        out = {
+            "source": args.source,
+            "pinned_keys": list(reg.get_key_pin(args.source).pinned_keys),
+            "registry_fingerprint": reg.fingerprint(),
+        }
+        if args.json:
+            print(json.dumps(out, indent=2))
+        else:
+            print(
+                f"Pinned {args.source} ({len(out['pinned_keys'])} key(s)) "
+                f"registry={out['registry_fingerprint']}"
+            )
+        return 0
+
+    return 1
+
+
+def cmd_sandbox(args) -> int:
+    """Compile and execute a command inside a declarative sandbox profile (`sandbox run`)."""
+    import subprocess
+    from jataayu.execution import SandboxUnavailableError, jataayu_run_sandboxed
+
+    try:
+        ledger_path = _resolve_cli_ledger(
+            args, [args.policy, args.workspace, args.output_dir]
+        )
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    cmd_argv = list(args.cmd)
+    if cmd_argv and cmd_argv[0] == "--":
+        cmd_argv = cmd_argv[1:]
+    if not cmd_argv:
+        print("Error: missing command after '--'", file=sys.stderr)
+        return 1
+
+    try:
+        result = jataayu_run_sandboxed(
+            args.profile,
+            cmd_argv,
+            policy_file=args.policy,
+            workspace_dir=args.workspace,
+            output_dir=args.output_dir,
+            taint_reason=args.taint_reason,
+            dry_run=args.dry_run,
+            emit_receipt=False,
+            ledger_path=ledger_path,
+        )
+    except (SandboxUnavailableError, ValueError, FileNotFoundError, subprocess.TimeoutExpired) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 2 if isinstance(e, (SandboxUnavailableError, subprocess.TimeoutExpired)) else 1
+
+    if args.json or args.dry_run:
+        print(json.dumps(result, indent=2))
+    if result.get("timed_out"):
+        return 2
+    return 0 if result["dry_run"] else int(result["exit_code"] or 0)
+
+
+def cmd_cred(args) -> int:
+    """Evaluate credential-release authorization policy (`cred check`)."""
+    from jataayu.execution import jataayu_authorize_credential
+
+    try:
+        ledger_path = _resolve_cli_ledger(args, [args.policy])
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    dec = jataayu_authorize_credential(
+        requester_id=args.requester,
+        credential_class=args.cred_class,
+        task_id=args.task,
+        taint_state=args.taint,
+        sandbox_active=args.sandbox_active,
+        policy_file=args.policy,
+        emit_receipt=False,
+        ledger_path=ledger_path,
+    )
+    if args.json:
+        print(json.dumps(dec.to_dict(), indent=2))
+    else:
+        print(
+            f"{dec.decision} requester={dec.requester_id} class={dec.credential_class} "
+            f"taint={dec.taint_state} reason={dec.reason}"
+        )
+    return 0 if dec.allowed else 2
+
+
 def _get_text(args) -> Optional[str]:
     """Get text from args.text or stdin."""
     if hasattr(args, "text") and args.text:
@@ -471,7 +905,11 @@ def main() -> None:
         "--surface",
         "-s",
         required=True,
-        help="Ingest surface: sangraha-item | arbitrage-feed | prahaar-news",
+        help="Ingest surface: social-stream | news-feed | action-feed (or custom surface from --policy)",
+    )
+    ing_p.add_argument(
+        "--policy",
+        help="Path to a Jataayu policy YAML defining custom ingest_surfaces",
     )
     ing_p.add_argument("--project", help="Project name for the receipt (default: from surface)")
     ing_p.add_argument("--item-id", help="Stable item ID for the receipt (single mode)")
@@ -503,6 +941,34 @@ def main() -> None:
     )
     san_p.set_defaults(func=cmd_sanitize)
 
+    # --- vet (v0.6.0 deterministic artifact-skill gate) ---
+    avet_p = subparsers.add_parser(
+        "vet",
+        help="Deterministic artifact-skill & MCP server gate (stamps, policy, registry, receipts)",
+    )
+    avet_p.add_argument("paths", nargs="+", help="Path(s) to skill or MCP server directories/files")
+    avet_p.add_argument("--policy", help="Path to jataayu-policy.yml for capability isolation")
+    avet_p.add_argument("--agent", help="Agent name to resolve in --policy")
+    avet_p.add_argument("--registry", help="Path to external pin/key registry YAML/JSON")
+    avet_p.add_argument("--source", help="Source identifier recorded in provenance & receipt")
+    avet_p.add_argument("--publisher", help="Publisher identifier checked against registry pins")
+    avet_p.add_argument(
+        "--llm", action="store_true", help="Enable optional LLM judge (deterministic-only by default)"
+    )
+    avet_p.add_argument(
+        "--quarantine-review",
+        action="store_true",
+        help="Quarantine MEDIUM/REVIEW verdicts as well as HIGH/MALICIOUS",
+    )
+    avet_p.add_argument("--ledger", help="Append metadata-only artifact_receipts to this JSONL file")
+    avet_p.add_argument(
+        "--fleet-ledger",
+        action="store_true",
+        help="Append receipts to default ledger (JATAAYU_LEDGER_PATH or ~/.jataayu/fleet-receipts.jsonl)",
+    )
+    avet_p.add_argument("--json", action="store_true", help="Output stamp(s) as JSON")
+    avet_p.set_defaults(func=cmd_vet)
+
     # --- vet-skill ---
     vet_p = subparsers.add_parser(
         "vet-skill", help="Vet a skill (dir or file) for install-time risk"
@@ -526,6 +992,126 @@ def main() -> None:
     )
     vss_p.add_argument("--json", action="store_true", help="Output as JSON")
     vss_p.set_defaults(func=cmd_vet_skillset)
+
+    # --- artifact (v0.6.0 Phase 2: artifact-package, artifact-download) ---
+    art_p = subparsers.add_parser(
+        "artifact",
+        help="Screen packages, lockfiles, and downloaded files/scripts (v0.6.0)",
+    )
+    art_sub = art_p.add_subparsers(dest="artifact_action", required=True)
+
+    ap_pkg = art_sub.add_parser("check-package", help="Screen a package dependency")
+    ap_pkg.add_argument("name", help="Package name")
+    ap_pkg.add_argument("version", help="Package version")
+    ap_pkg.add_argument("--sha256", help="Expected SHA-256 digest (sha256:<hex> or <hex>)")
+    ap_pkg.add_argument("--path", help="Local wheel/sdist/tarball path to hash and inspect")
+    ap_pkg.add_argument("--ecosystem", default="pypi", help="Ecosystem (pypi|npm|conda|cargo|go)")
+    ap_pkg.add_argument("--published-at", help="ISO-8601 UTC release timestamp")
+    ap_pkg.add_argument("--publisher", help="Publisher / attestation identity")
+    ap_pkg.add_argument("--attestation-type", help="Attestation type (pep740|sigstore|npm-provenance)")
+    ap_pkg.add_argument("--key-id", help="Signing key ID or OIDC identity")
+    ap_pkg.add_argument("--source", help="Source identifier for registry lookup")
+    ap_pkg.add_argument("--sdist", action="store_true", help="Mark as source distribution")
+    ap_pkg.add_argument("--has-build-hooks", action="store_true", help="Mark as having install/build hooks")
+    ap_pkg.add_argument("--cooldown-hours", type=float, help="Override cooldown window in hours")
+    ap_pkg.add_argument("--allow-fresh-reason", help="Explicit operator reason to override cooldown")
+    ap_pkg.add_argument("--require-pinned", action="store_true", help="Quarantine unpinned packages")
+    ap_pkg.add_argument("--require-signed", action="store_true", help="Require pinned signing key")
+    ap_pkg.add_argument("--registry", help="External pin/key registry YAML/JSON path")
+    ap_pkg.add_argument("--policy", help="Path to jataayu-policy.yml")
+    ap_pkg.add_argument("--ledger", help="Append metadata-only receipts to JSONL ledger")
+    ap_pkg.add_argument("--fleet-ledger", action="store_true")
+    ap_pkg.add_argument("--json", action="store_true")
+    ap_pkg.set_defaults(func=cmd_artifact)
+
+    ap_file = art_sub.add_parser("check-file", help="Screen a downloaded binary or install script")
+    ap_file.add_argument("path", help="Downloaded file path")
+    ap_file.add_argument("--url", required=True, help="Origin URL")
+    ap_file.add_argument("--sha256", help="Expected SHA-256 digest")
+    ap_file.add_argument("--artifact-id", help="Override canonical artifact_id")
+    ap_file.add_argument("--publisher", help="Publisher identity")
+    ap_file.add_argument("--key-id", help="Signing key ID")
+    ap_file.add_argument("--verifier-type", help="Signature verifier type (sigstore|cosign|gpg|minisign)")
+    ap_file.add_argument("--signature-verified", action="store_true", help="Mark cryptographic signature verified")
+    ap_file.add_argument("--signature-invalid", action="store_true", help="Mark cryptographic signature failed")
+    ap_file.add_argument("--require-signature", action="store_true", help="Require verified signature")
+    ap_file.add_argument("--registry", help="External pin/key registry path")
+    ap_file.add_argument("--policy", help="Path to jataayu-policy.yml")
+    ap_file.add_argument("--ledger", help="Append metadata-only receipts to JSONL ledger")
+    ap_file.add_argument("--fleet-ledger", action="store_true")
+    ap_file.add_argument("--json", action="store_true")
+    ap_file.set_defaults(func=cmd_artifact)
+
+    ap_lock = art_sub.add_parser(
+        "check-lockfile", help="Screen all entries in requirements.txt / package-lock.json / uv.lock"
+    )
+    ap_lock.add_argument("lockfile", help="Lockfile path")
+    ap_lock.add_argument("--require-pinned", action="store_true")
+    ap_lock.add_argument("--registry", help="External pin/key registry path")
+    ap_lock.add_argument("--policy", help="Path to jataayu-policy.yml")
+    ap_lock.add_argument("--ledger", help="Append metadata-only receipts to JSONL ledger")
+    ap_lock.add_argument("--fleet-ledger", action="store_true")
+    ap_lock.add_argument("--json", action="store_true")
+    ap_lock.set_defaults(func=cmd_artifact)
+
+    # --- keys (v0.6.0 Phase 2: artifact-key) ---
+    keys_p = subparsers.add_parser("keys", help="Verify or pin signing keys in external key registry")
+    keys_sub = keys_p.add_subparsers(dest="keys_action", required=True)
+
+    kv_p = keys_sub.add_parser("verify", help="Verify signing key continuity")
+    kv_p.add_argument("--source", required=True, help="Artifact source name")
+    kv_p.add_argument("--key-id", help="Observed signing key ID or OIDC identity")
+    kv_p.add_argument("--registry", required=True, help="External pin/key registry path")
+    kv_p.add_argument("--verifier-type", help="Expected verifier type")
+    kv_p.add_argument("--ledger", help="Append metadata-only receipts to JSONL ledger")
+    kv_p.add_argument("--fleet-ledger", action="store_true")
+    kv_p.add_argument("--json", action="store_true")
+    kv_p.set_defaults(func=cmd_keys)
+
+    kp_p = keys_sub.add_parser("pin", help="Explicitly pin or re-pin a signing key")
+    kp_p.add_argument("--source", required=True, help="Artifact source name")
+    kp_p.add_argument("--key-id", required=True, help="Signing key ID to pin")
+    kp_p.add_argument("--registry", required=True, help="External pin/key registry path")
+    kp_p.add_argument("--pinned-by", required=True, help="Authorizing operator identifier")
+    kp_p.add_argument("--verifier-type", default="sigstore", help="Verifier type")
+    kp_p.add_argument("--replace", action="store_true", help="Replace existing pinned keys instead of appending")
+    kp_p.add_argument("--ledger", help="Append metadata-only receipts to JSONL ledger")
+    kp_p.add_argument("--fleet-ledger", action="store_true")
+    kp_p.add_argument("--json", action="store_true")
+    kp_p.set_defaults(func=cmd_keys)
+
+    # --- sandbox (v0.6.0 Phase 3: exec-taint) ---
+    sbx_p = subparsers.add_parser("sandbox", help="Run tainted code inside a declarative sandbox profile")
+    sbx_sub = sbx_p.add_subparsers(dest="sandbox_action", required=True)
+
+    sbx_run = sbx_sub.add_parser("run", help="Compile and execute command in a sandbox profile")
+    sbx_run.add_argument("--profile", required=True, help="Sandbox profile name in --policy")
+    sbx_run.add_argument("--policy", required=True, help="Path to jataayu-policy.yml")
+    sbx_run.add_argument("--workspace", help="Read-only workspace directory")
+    sbx_run.add_argument("--output-dir", help="Writable output directory (stamped tainted on exit)")
+    sbx_run.add_argument("--taint-reason", default="tainted_execution", help="Reason recorded in receipt")
+    sbx_run.add_argument("--dry-run", action="store_true", help="Compile argv and emit receipt without executing")
+    sbx_run.add_argument("--ledger", help="Append metadata-only execution_taint receipt to JSONL ledger")
+    sbx_run.add_argument("--fleet-ledger", action="store_true")
+    sbx_run.add_argument("--json", action="store_true")
+    sbx_run.add_argument("cmd", nargs=argparse.REMAINDER, help="Command to execute (prefix with --)")
+    sbx_run.set_defaults(func=cmd_sandbox)
+
+    # --- cred (v0.6.0 Phase 3: credential-access) ---
+    cred_p = subparsers.add_parser("cred", help="Evaluate credential-release policy")
+    cred_sub = cred_p.add_subparsers(dest="cred_action", required=True)
+
+    cred_chk = cred_sub.add_parser("check", help="Check whether a credential release is authorized")
+    cred_chk.add_argument("--requester", required=True, help="Requester agent/job identity")
+    cred_chk.add_argument("--class", dest="cred_class", required=True, help="Credential class name")
+    cred_chk.add_argument("--task", required=True, help="Task/run identifier")
+    cred_chk.add_argument("--policy", required=True, help="Path to jataayu-policy.yml")
+    cred_chk.add_argument("--taint", default="clean", help="Execution taint state (clean|tainted)")
+    cred_chk.add_argument("--sandbox-active", action="store_true", help="Mark caller as inside a sandbox")
+    cred_chk.add_argument("--ledger", help="Append metadata-only credential_release receipt to JSONL ledger")
+    cred_chk.add_argument("--fleet-ledger", action="store_true")
+    cred_chk.add_argument("--json", action="store_true")
+    cred_chk.set_defaults(func=cmd_cred)
 
     # --- demo ---
     demo_p = subparsers.add_parser("demo", help="Run built-in demo test cases")

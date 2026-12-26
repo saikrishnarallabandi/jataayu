@@ -167,7 +167,7 @@ def test_list_branch_precedes_paragraph_branch_in_source() -> None:
     """
     import inspect
 
-    source = inspect.getsource(InboundGuard._markdown_nlp_check)
+    source = inspect.getsource(InboundGuard._markdown_nlp_check_with_spans)
 
     list_at = source.index("NLP-LIST")
     hidden_at = source.index("NLP-HIDDEN")
