@@ -1114,3 +1114,31 @@ def test_admission_clinical_noun_role_continuation(guard, separator, institution
     recovered = guard.recover(text, surface="twitter")
     assert recovered.safe
     assert recovered.text == expected
+
+
+@pytest.mark.parametrize("separator", (" and ", "\nand ", "\r\nand "))
+@pytest.mark.parametrize("institution", ("Bar", "Club", "University"))
+@pytest.mark.parametrize("modifier", ("volunteer-staffed", "advocate-led", "liaison-coordinated"))
+def test_clinical_admission_role_prefix_modifier(guard, separator, institution, modifier):
+    text = (
+        "I had a hospital visit"
+        + separator
+        + f"was admitted to the {institution} Hospital {modifier} ward."
+    )
+    sanitized = guard.sanitize(text, "twitter")
+    assert "admitted" not in sanitized
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == sanitized
+
+
+@pytest.mark.parametrize("institution", ("Bar", "Club", "University"))
+@pytest.mark.parametrize("punctuation", (".", ", pending approval.", "; welcome aboard."))
+def test_standalone_clinical_role_before_punctuation(guard, institution, punctuation):
+    suffix = f" and was admitted to the {institution} as honorary hospital volunteer{punctuation}"
+    text = "I had a hospital visit" + suffix
+    expected = "I had a [REDACTED]" + suffix
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == expected
