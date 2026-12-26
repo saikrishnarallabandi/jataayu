@@ -70,8 +70,7 @@ def summarize(lines):
 
         if kind == "artifact_receipt":
             a_dims = {
-                k: label(row.get(k))
-                for k in ("surface", "jataayu_version", "policy_version")
+                k: label(row.get(k)) for k in ("surface", "jataayu_version", "policy_version")
             }
             a_key = tuple(a_dims.values())
             if a_key not in artifact_groups:
@@ -138,10 +137,7 @@ def summarize(lines):
             continue
 
         if kind == "key_event":
-            k_dims = {
-                k: label(row.get(k))
-                for k in ("source", "jataayu_version", "policy_version")
-            }
+            k_dims = {k: label(row.get(k)) for k in ("source", "jataayu_version", "policy_version")}
             k_key = tuple(k_dims.values())
             if k_key not in key_event_groups:
                 key_event_groups[k_key] = {

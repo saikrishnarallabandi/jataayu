@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 from typing import Optional
 
 
@@ -456,9 +457,7 @@ def cmd_vet(args) -> int:
 
     comp_dict = None
     if len(args.paths) > 1:
-        comp = check_skillset(
-            args.paths, policy=loaded_policy, agent=args.agent, use_llm=args.llm
-        )
+        comp = check_skillset(args.paths, policy=loaded_policy, agent=args.agent, use_llm=args.llm)
         comp_dict = comp.to_dict()
         if (
             comp.verdict == "MALICIOUS"
@@ -469,11 +468,7 @@ def cmd_vet(args) -> int:
             any_blocked = True
 
     if args.json:
-        payload = (
-            stamps[0]
-            if len(stamps) == 1
-            else {"artifacts": stamps, "composition": comp_dict}
-        )
+        payload = stamps[0] if len(stamps) == 1 else {"artifacts": stamps, "composition": comp_dict}
         print(json.dumps(payload, indent=2))
         return 2 if any_blocked else 0
 
@@ -628,9 +623,7 @@ def cmd_artifact(args) -> int:
                 getattr(args, "lockfile", None),
             ],
         )
-        _validate_cli_config_paths(
-            getattr(args, "policy", None), getattr(args, "registry", None)
-        )
+        _validate_cli_config_paths(getattr(args, "policy", None), getattr(args, "registry", None))
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
@@ -795,9 +788,7 @@ def cmd_sandbox(args) -> int:
     from jataayu.execution import SandboxUnavailableError, jataayu_run_sandboxed
 
     try:
-        ledger_path = _resolve_cli_ledger(
-            args, [args.policy, args.workspace, args.output_dir]
-        )
+        ledger_path = _resolve_cli_ledger(args, [args.policy, args.workspace, args.output_dir])
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
@@ -953,14 +944,18 @@ def main() -> None:
     avet_p.add_argument("--source", help="Source identifier recorded in provenance & receipt")
     avet_p.add_argument("--publisher", help="Publisher identifier checked against registry pins")
     avet_p.add_argument(
-        "--llm", action="store_true", help="Enable optional LLM judge (deterministic-only by default)"
+        "--llm",
+        action="store_true",
+        help="Enable optional LLM judge (deterministic-only by default)",
     )
     avet_p.add_argument(
         "--quarantine-review",
         action="store_true",
         help="Quarantine MEDIUM/REVIEW verdicts as well as HIGH/MALICIOUS",
     )
-    avet_p.add_argument("--ledger", help="Append metadata-only artifact_receipts to this JSONL file")
+    avet_p.add_argument(
+        "--ledger", help="Append metadata-only artifact_receipts to this JSONL file"
+    )
     avet_p.add_argument(
         "--fleet-ledger",
         action="store_true",
@@ -1008,14 +1003,22 @@ def main() -> None:
     ap_pkg.add_argument("--ecosystem", default="pypi", help="Ecosystem (pypi|npm|conda|cargo|go)")
     ap_pkg.add_argument("--published-at", help="ISO-8601 UTC release timestamp")
     ap_pkg.add_argument("--publisher", help="Publisher / attestation identity")
-    ap_pkg.add_argument("--attestation-type", help="Attestation type (pep740|sigstore|npm-provenance)")
+    ap_pkg.add_argument(
+        "--attestation-type", help="Attestation type (pep740|sigstore|npm-provenance)"
+    )
     ap_pkg.add_argument("--key-id", help="Signing key ID or OIDC identity")
     ap_pkg.add_argument("--source", help="Source identifier for registry lookup")
     ap_pkg.add_argument("--sdist", action="store_true", help="Mark as source distribution")
-    ap_pkg.add_argument("--has-build-hooks", action="store_true", help="Mark as having install/build hooks")
+    ap_pkg.add_argument(
+        "--has-build-hooks", action="store_true", help="Mark as having install/build hooks"
+    )
     ap_pkg.add_argument("--cooldown-hours", type=float, help="Override cooldown window in hours")
-    ap_pkg.add_argument("--allow-fresh-reason", help="Explicit operator reason to override cooldown")
-    ap_pkg.add_argument("--require-pinned", action="store_true", help="Quarantine unpinned packages")
+    ap_pkg.add_argument(
+        "--allow-fresh-reason", help="Explicit operator reason to override cooldown"
+    )
+    ap_pkg.add_argument(
+        "--require-pinned", action="store_true", help="Quarantine unpinned packages"
+    )
     ap_pkg.add_argument("--require-signed", action="store_true", help="Require pinned signing key")
     ap_pkg.add_argument("--registry", help="External pin/key registry YAML/JSON path")
     ap_pkg.add_argument("--policy", help="Path to jataayu-policy.yml")
@@ -1031,10 +1034,18 @@ def main() -> None:
     ap_file.add_argument("--artifact-id", help="Override canonical artifact_id")
     ap_file.add_argument("--publisher", help="Publisher identity")
     ap_file.add_argument("--key-id", help="Signing key ID")
-    ap_file.add_argument("--verifier-type", help="Signature verifier type (sigstore|cosign|gpg|minisign)")
-    ap_file.add_argument("--signature-verified", action="store_true", help="Mark cryptographic signature verified")
-    ap_file.add_argument("--signature-invalid", action="store_true", help="Mark cryptographic signature failed")
-    ap_file.add_argument("--require-signature", action="store_true", help="Require verified signature")
+    ap_file.add_argument(
+        "--verifier-type", help="Signature verifier type (sigstore|cosign|gpg|minisign)"
+    )
+    ap_file.add_argument(
+        "--signature-verified", action="store_true", help="Mark cryptographic signature verified"
+    )
+    ap_file.add_argument(
+        "--signature-invalid", action="store_true", help="Mark cryptographic signature failed"
+    )
+    ap_file.add_argument(
+        "--require-signature", action="store_true", help="Require verified signature"
+    )
     ap_file.add_argument("--registry", help="External pin/key registry path")
     ap_file.add_argument("--policy", help="Path to jataayu-policy.yml")
     ap_file.add_argument("--ledger", help="Append metadata-only receipts to JSONL ledger")
@@ -1043,7 +1054,8 @@ def main() -> None:
     ap_file.set_defaults(func=cmd_artifact)
 
     ap_lock = art_sub.add_parser(
-        "check-lockfile", help="Screen all entries in requirements.txt / package-lock.json / uv.lock"
+        "check-lockfile",
+        help="Screen all entries in requirements.txt / package-lock.json / uv.lock",
     )
     ap_lock.add_argument("lockfile", help="Lockfile path")
     ap_lock.add_argument("--require-pinned", action="store_true")
@@ -1055,7 +1067,9 @@ def main() -> None:
     ap_lock.set_defaults(func=cmd_artifact)
 
     # --- keys (v0.6.0 Phase 2: artifact-key) ---
-    keys_p = subparsers.add_parser("keys", help="Verify or pin signing keys in external key registry")
+    keys_p = subparsers.add_parser(
+        "keys", help="Verify or pin signing keys in external key registry"
+    )
     keys_sub = keys_p.add_subparsers(dest="keys_action", required=True)
 
     kv_p = keys_sub.add_parser("verify", help="Verify signing key continuity")
@@ -1074,14 +1088,18 @@ def main() -> None:
     kp_p.add_argument("--registry", required=True, help="External pin/key registry path")
     kp_p.add_argument("--pinned-by", required=True, help="Authorizing operator identifier")
     kp_p.add_argument("--verifier-type", default="sigstore", help="Verifier type")
-    kp_p.add_argument("--replace", action="store_true", help="Replace existing pinned keys instead of appending")
+    kp_p.add_argument(
+        "--replace", action="store_true", help="Replace existing pinned keys instead of appending"
+    )
     kp_p.add_argument("--ledger", help="Append metadata-only receipts to JSONL ledger")
     kp_p.add_argument("--fleet-ledger", action="store_true")
     kp_p.add_argument("--json", action="store_true")
     kp_p.set_defaults(func=cmd_keys)
 
     # --- sandbox (v0.6.0 Phase 3: exec-taint) ---
-    sbx_p = subparsers.add_parser("sandbox", help="Run tainted code inside a declarative sandbox profile")
+    sbx_p = subparsers.add_parser(
+        "sandbox", help="Run tainted code inside a declarative sandbox profile"
+    )
     sbx_sub = sbx_p.add_subparsers(dest="sandbox_action", required=True)
 
     sbx_run = sbx_sub.add_parser("run", help="Compile and execute command in a sandbox profile")
@@ -1089,12 +1107,20 @@ def main() -> None:
     sbx_run.add_argument("--policy", required=True, help="Path to jataayu-policy.yml")
     sbx_run.add_argument("--workspace", help="Read-only workspace directory")
     sbx_run.add_argument("--output-dir", help="Writable output directory (stamped tainted on exit)")
-    sbx_run.add_argument("--taint-reason", default="tainted_execution", help="Reason recorded in receipt")
-    sbx_run.add_argument("--dry-run", action="store_true", help="Compile argv and emit receipt without executing")
-    sbx_run.add_argument("--ledger", help="Append metadata-only execution_taint receipt to JSONL ledger")
+    sbx_run.add_argument(
+        "--taint-reason", default="tainted_execution", help="Reason recorded in receipt"
+    )
+    sbx_run.add_argument(
+        "--dry-run", action="store_true", help="Compile argv and emit receipt without executing"
+    )
+    sbx_run.add_argument(
+        "--ledger", help="Append metadata-only execution_taint receipt to JSONL ledger"
+    )
     sbx_run.add_argument("--fleet-ledger", action="store_true")
     sbx_run.add_argument("--json", action="store_true")
-    sbx_run.add_argument("cmd", nargs=argparse.REMAINDER, help="Command to execute (prefix with --)")
+    sbx_run.add_argument(
+        "cmd", nargs=argparse.REMAINDER, help="Command to execute (prefix with --)"
+    )
     sbx_run.set_defaults(func=cmd_sandbox)
 
     # --- cred (v0.6.0 Phase 3: credential-access) ---
@@ -1107,8 +1133,12 @@ def main() -> None:
     cred_chk.add_argument("--task", required=True, help="Task/run identifier")
     cred_chk.add_argument("--policy", required=True, help="Path to jataayu-policy.yml")
     cred_chk.add_argument("--taint", default="clean", help="Execution taint state (clean|tainted)")
-    cred_chk.add_argument("--sandbox-active", action="store_true", help="Mark caller as inside a sandbox")
-    cred_chk.add_argument("--ledger", help="Append metadata-only credential_release receipt to JSONL ledger")
+    cred_chk.add_argument(
+        "--sandbox-active", action="store_true", help="Mark caller as inside a sandbox"
+    )
+    cred_chk.add_argument(
+        "--ledger", help="Append metadata-only credential_release receipt to JSONL ledger"
+    )
     cred_chk.add_argument("--fleet-ledger", action="store_true")
     cred_chk.add_argument("--json", action="store_true")
     cred_chk.set_defaults(func=cmd_cred)
