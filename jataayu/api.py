@@ -634,6 +634,7 @@ def jataayu_recover_outbound(
     llm_token: Optional[str] = None,
     use_llm: bool = True,
     max_attempts: int = 2,
+    input_format: str = "markdown",
 ) -> dict:
     """
     Make outbound content SENDABLE — the send-site counterpart to `jataayu_check_outbound`.
@@ -647,6 +648,7 @@ def jataayu_recover_outbound(
     Args:
         content: The draft the agent wants to send.
         surface: Target surface (drives strictness).
+        input_format: "markdown" (default) or "plain" for topic line wrapping.
         protected_names: Names that must never appear in outbound content.
                          MERGES with the policy file's `protected_names`, exactly as in
                          `jataayu_check_outbound`.
@@ -688,7 +690,9 @@ def jataayu_recover_outbound(
         llm_url=llm_url,
         llm_token=llm_token,
     )
-    outcome = OutboundGuard(config).recover(content, surface=surface, max_attempts=max_attempts)
+    outcome = OutboundGuard(config).recover(
+        content, surface=surface, max_attempts=max_attempts, input_format=input_format
+    )
     return {
         "action": outcome.action,
         "text": outcome.text,
