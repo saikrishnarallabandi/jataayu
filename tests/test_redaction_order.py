@@ -1495,7 +1495,7 @@ def test_first_person_reflexive_illness_preserves_family_update(separator, predi
 
 @pytest.mark.parametrize("separator", [" in the U.S. ", " recently\n", " recently\r\n"])
 @pytest.mark.parametrize("predicate", ["Was ill", "Had been ill", "Was very ill"])
-@pytest.mark.parametrize("boundary", ["\n\n", "\r\n\r\n", "\n \n"])
+@pytest.mark.parametrize("boundary", ["\n\n", "\r\n\r\n", "\n \n", "  \n", "  \r\n"])
 def test_family_illness_before_reflexive_paragraph_stays_private(separator, predicate, boundary):
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
     text = f"My sister{separator}{predicate}{boundary}Myself, I stayed home."
