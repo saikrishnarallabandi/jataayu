@@ -909,6 +909,21 @@ _FAMILY_MEDICAL_WINDOW = (
     + r"){0,50}"
 )
 
+# Explicit speaker reflexives may follow short timing adjuncts. Never bridge
+# a sentence, paragraph, or Markdown hard break to find the speaker reference.
+_REFLEXIVE_SPACE = r"(?:[^\S\r\n]|(?<!  )(?<!\\)\r?\n(?![^\S\r\n]*\r?\n))+"
+_FAMILY_SPEAKER_SUFFIX = (
+    r"(?!"
+    + _REFLEXIVE_SPACE
+    + r"(?:(?:again|for"
+    + _REFLEXIVE_SPACE
+    + r"(?:a|one|two|three|[0-9]+)"
+    + _REFLEXIVE_SPACE
+    + r"(?:day|week|month|year)s?)"
+    + _REFLEXIVE_SPACE
+    + r")?myself\b)"
+)
+
 # Format: (pattern, ThreatType, base_risk_score, description, categories)
 _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
     # Home address
@@ -1486,7 +1501,9 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         r"|"
         + _FAMILY_ILLNESS_WINDOW
         + r"\b(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
-        r"|getting|became|becomes)\s+ill\b(?![-‐‑]|(?:[^\S\r\n]|(?<!  )\r?\n(?![^\S\r\n]*\r?\n))+myself\b|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
+        r"|getting|became|becomes)\s+ill\b"
+        + _FAMILY_SPEAKER_SUFFIX
+        + r"(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
         # Modified fallbacks must start directly after a validated soft boundary,
         # not at an arbitrary later predicate about patients or another subject.
         r"|"
@@ -1495,11 +1512,19 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         + _FAMILY_ILLNESS_CONTINUATION
         + r"[ \t]*(?:is|was|are|were|been|feeling|felt|fell|got|became)[ \t]+"
         r"(?:(?:feeling|[a-z]+ly|very|quite|still|so)[ \t]+){1,2}"
-        r"ill\b(?![-‐‑]|(?:[^\S\r\n]|(?<!  )\r?\n(?![^\S\r\n]*\r?\n))+myself\b|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
-        r"|" + _FAMILY_ILLNESS_WINDOW + r"\bill\b(?=\s+(?:with|for|since|again)\b)"
+        r"ill\b"
+        + _FAMILY_SPEAKER_SUFFIX
+        + r"(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
+        r"|"
+        + _FAMILY_ILLNESS_WINDOW
+        + r"\bill\b"
+        + _FAMILY_SPEAKER_SUFFIX
+        + r"(?=\s+(?:with|for|since|again)\b)"
         r"|" + _FAMILY_MEDICAL_WINDOW + r"\b(?:health|healthcare|sick|sickness|illness"
         r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"
-        r"|diagnosed|diagnosis|diagnoses|passed|died|dying|death|deaths)\b)"
+        r"|diagnosed|diagnosis|diagnoses|passed|died|dying|death|deaths)\b"
+        + _FAMILY_SPEAKER_SUFFIX
+        + r")"
         + _COORDINATED_HOSPITALIZATION,
         ThreatType.PRIVACY_VIOLATION,
         0.82,

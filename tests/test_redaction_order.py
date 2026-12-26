@@ -1504,3 +1504,31 @@ def test_family_illness_before_reflexive_paragraph_stays_private(separator, pred
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text == expected
+
+
+@pytest.mark.parametrize(
+    "predicate", ["Was ill again", "Was ill for a week", "was sick", "was hospitalized"]
+)
+@pytest.mark.parametrize("separator", [" to the U.S. ", " recently\n", " recently\r\n"])
+def test_extended_speaker_reflexive_preserves_family_update(predicate, separator):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister moved{separator}{predicate} myself, so I missed her call."
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text
+
+
+@pytest.mark.parametrize(
+    "predicate", ["Was ill again", "Was ill for a week", "was sick", "was hospitalized"]
+)
+@pytest.mark.parametrize("boundary", [".", "  \n", "  \r\n", "\\\n", "\n\n"])
+def test_extended_family_predicate_stays_private_before_speaker(predicate, boundary):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister in the U.S. {predicate}{boundary}Myself, I stayed home."
+    sanitized = guard.sanitize(text, "twitter")
+    assert "[REDACTED]" in sanitized
+    assert "My sister" not in sanitized
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert "My sister" not in recovered.text
