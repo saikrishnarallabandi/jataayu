@@ -1142,3 +1142,16 @@ def test_standalone_clinical_role_before_punctuation(guard, institution, punctua
     recovered = guard.recover(text, surface="twitter")
     assert recovered.safe
     assert recovered.text == expected
+
+
+@pytest.mark.parametrize("separator", (" and ", "\nand ", "\r\nand "))
+@pytest.mark.parametrize("institution", ("Bar", "Club", "University"))
+@pytest.mark.parametrize("role", ("volunteer-coordinator", "liaison-officer", "advocate-organizer"))
+def test_clinical_noun_compound_role_preserved(guard, separator, institution, role):
+    suffix = separator + f"was admitted to the {institution} as honorary hospital {role}."
+    text = "I had a hospital visit" + suffix
+    expected = "I had a [REDACTED]" + suffix
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == expected

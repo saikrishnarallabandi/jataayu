@@ -827,11 +827,12 @@ _ADMISSION_AUXILIARY = r"(?:is|was|has[ \t]+been|had[ \t]+been)[ \t]+"
 # A plural possessive may end in one apostrophe after s, immediately before whitespace.
 # A determiner after "as" introduces a role; bare As can be a facility-name token.
 # A clinical noun followed by a whole role noun is not a clinical destination.
-# Hyphenated role-prefix modifiers still describe clinical wards.
+# Compound role nouns remain roles; participial modifiers still describe clinical wards.
 _CLINICAL_DESTINATION_SUFFIX = (
     r"(?:[ \t]+(?!as[ \t]+(?:a|an|the|my|your|his|her|its|our|their)\b)(?!(?:and|or|but|on|for|with|from|at|to|under|near|beside|behind|opposite|inside|outside)(?![\w’'-]))\w+(?:[’'-]\w+)*(?:(?<=s)[’'](?=[ \t]))?){0,5}"
     r"[ \t]+(?:hospital|clinic|medical[ \t]+(?:center|centre|ward))\b"
-    r"(?![ \t]+(?:liaison|volunteer|representative|advocate|ambassador)(?![\w’'-]))"
+    r"(?![ \t]+(?:liaison|volunteer|representative|advocate|ambassador)"
+    r"(?:-(?:coordinator|officer|organizer))?(?![\w’'-]))"
 )
 _UNIVERSITY_CLINICAL_DESTINATION = r"(?:[ \t]+at\b)?" + _CLINICAL_DESTINATION_SUFFIX
 # Bar/Club can begin a facility name, but "at" introduces a venue, not its name.
