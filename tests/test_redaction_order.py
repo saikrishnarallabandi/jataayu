@@ -936,3 +936,16 @@ def test_university_at_named_destination(guard, separator, destination, clinical
         assert "admitted" not in sanitized
     else:
         assert sanitized == "I had a [REDACTED]" + suffix
+
+
+@pytest.mark.parametrize("separator", (" and ", "\nand ", "\r\nand "))
+@pytest.mark.parametrize("institution", ("club", "bar"))
+@pytest.mark.parametrize("facility", ("hospital", "clinic", "medical center"))
+def test_nonclinical_admission_at_medical_venue(guard, separator, institution, facility):
+    suffix = separator + f"was admitted to the {institution} at Northbridge {facility}."
+    text = "I had a hospital visit" + suffix
+    expected = "I had a [REDACTED]" + suffix
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == expected

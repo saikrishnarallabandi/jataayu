@@ -830,7 +830,8 @@ _UNIVERSITY_CLINICAL_DESTINATION = (
 _ADMISSION_PREDICATE = (
     _ADMISSION_AUXILIARY
     + r"(?:subsequently[ \t]+)?admitted\b"
-    + r"(?![ \t]+to[ \t]+(?:the[ \t]+)?(?:bar|club|university)\b"
+    + r"(?![ \t]+to[ \t]+(?:the[ \t]+)?(?:bar|club)\b)"
+    + r"(?![ \t]+to[ \t]+(?:the[ \t]+)?university\b"
     + r"(?!"
     + _UNIVERSITY_CLINICAL_DESTINATION
     + r"))"
