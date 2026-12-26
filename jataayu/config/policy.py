@@ -112,7 +112,16 @@ from jataayu.core.normalize import normalize_surface, normalize_tool_name
 _logger = logging.getLogger("jataayu")
 _SAFE_POLICY_TOKEN = re.compile(r"[a-zA-Z0-9_.:/+-]{1,100}\Z")
 _RECOGNIZED_TOP_LEVEL_KEYS = frozenset(
-    {"version", "defaults", "agents", "ingest_surfaces", "global_surface_overrides"}
+    {
+        "version",
+        "defaults",
+        "agents",
+        "ingest_surfaces",
+        "global_surface_overrides",
+        "sandbox_profiles",
+        "credential_policy",
+        "artifact_policy",
+    }
 )
 
 # ---------------------------------------------------------------------------
@@ -231,7 +240,363 @@ _SECTION_NOUNS = {
     "agents": "agent names",
     "defaults": "settings",
     "ingest_surfaces": "ingest surface definitions",
+    "sandbox_profiles": "sandbox profile definitions",
+    "credential_policy": "credential policy settings",
+    "artifact_policy": "artifact policy settings",
 }
+
+VALID_SANDBOX_RUNNERS = ("bwrap", "docker", "podman", "systemd-run")
+VALID_SANDBOX_NETWORKS = ("none", "allowlist")
+VALID_CREDENTIAL_MODES = ("scoped_only", "direct_allowed", "deny")
+
+_RECOGNIZED_SANDBOX_PROFILE_KEYS = frozenset(
+    {
+        "runner",
+        "network",
+        "egress_allowlist",
+        "env_passthrough",
+        "writable_output_dir",
+        "stamp_outputs_tainted",
+        "readonly_binds",
+        "forbid_paths",
+        "image",
+        "workdir",
+    }
+)
+_RECOGNIZED_CREDENTIAL_POLICY_KEYS = frozenset({"classes", "default_backend"})
+_RECOGNIZED_CREDENTIAL_CLASS_KEYS = frozenset(
+    {"mode", "allowed_requesters", "max_ttl_seconds", "backend", "description"}
+)
+_RECOGNIZED_ARTIFACT_POLICY_KEYS = frozenset(
+    {
+        "cooldown_hours",
+        "allow_sdist",
+        "require_signed_downloads",
+        "require_pinned_packages",
+    }
+)
+
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
+_SENSITIVE_ENV_RE = re.compile(
+    r"(?:TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|PRIVATE|"
+    r"AWS_|OPENAI_|ANTHROPIC_|GITHUB_|GH_|NPM_|PYPI_|DOCKER_AUTH|KUBECONFIG|SSH_)",
+    re.IGNORECASE,
+)
+_HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?\Z")
+
+
+@dataclass(frozen=True)
+class SandboxProfile:
+    """Declarative credential-free sandbox profile (PRD v0.6.0 §5.4)."""
+
+    name: str
+    runner: str = "bwrap"
+    network: str = "none"
+    egress_allowlist: tuple[str, ...] = ()
+    env_passthrough: tuple[str, ...] = ("PATH", "LANG", "LC_ALL")
+    writable_output_dir: Optional[str] = None
+    stamp_outputs_tainted: bool = True
+    readonly_binds: tuple[str, ...] = ("/usr", "/lib", "/lib64", "/bin")
+    forbid_paths: tuple[str, ...] = ("~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh")
+    image: Optional[str] = None
+    workdir: str = "/work"
+
+    def to_dict(self) -> dict[str, Any]:
+        d: dict[str, Any] = {
+            "name": self.name,
+            "runner": self.runner,
+            "network": self.network,
+            "egress_allowlist": list(self.egress_allowlist),
+            "env_passthrough": list(self.env_passthrough),
+            "stamp_outputs_tainted": self.stamp_outputs_tainted,
+            "readonly_binds": list(self.readonly_binds),
+            "forbid_paths": list(self.forbid_paths),
+            "workdir": self.workdir,
+        }
+        if self.writable_output_dir is not None:
+            d["writable_output_dir"] = self.writable_output_dir
+        if self.image is not None:
+            d["image"] = self.image
+        return d
+
+
+@dataclass(frozen=True)
+class CredentialClassRule:
+    """Authorization rule for one named credential class (PRD v0.6.0 §3.6)."""
+
+    name: str
+    mode: str = "scoped_only"
+    allowed_requesters: tuple[str, ...] = ()
+    max_ttl_seconds: int = 900
+    backend: Optional[str] = None
+    description: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        d: dict[str, Any] = {
+            "name": self.name,
+            "mode": self.mode,
+            "allowed_requesters": list(self.allowed_requesters),
+            "max_ttl_seconds": self.max_ttl_seconds,
+        }
+        if self.backend is not None:
+            d["backend"] = self.backend
+        if self.description:
+            d["description"] = self.description
+        return d
+
+
+@dataclass
+class CredentialPolicy:
+    """Credential-access policy mapping credential classes to authorization rules."""
+
+    classes: dict[str, CredentialClassRule] = field(default_factory=dict)
+    default_backend: Optional[str] = None
+
+    def get_class(self, credential_class: str) -> Optional[CredentialClassRule]:
+        return self.classes.get(credential_class)
+
+    def to_dict(self) -> dict[str, Any]:
+        d: dict[str, Any] = {
+            "classes": {k: v.to_dict() for k, v in sorted(self.classes.items())},
+        }
+        if self.default_backend is not None:
+            d["default_backend"] = self.default_backend
+        return d
+
+
+@dataclass(frozen=True)
+class ArtifactPolicy:
+    """Global artifact screening defaults (PRD v0.6.0 §3.2–§3.3)."""
+
+    cooldown_hours: float = 72.0
+    allow_sdist: bool = False
+    require_signed_downloads: bool = False
+    require_pinned_packages: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "cooldown_hours": self.cooldown_hours,
+            "allow_sdist": self.allow_sdist,
+            "require_signed_downloads": self.require_signed_downloads,
+            "require_pinned_packages": self.require_pinned_packages,
+        }
+
+
+def _parse_sandbox_profile(name: Any, cfg: Any, where: str) -> SandboxProfile:
+    if not isinstance(name, str) or not name.strip() or not _SAFE_POLICY_TOKEN.fullmatch(name.strip()):
+        raise ValueError(f"{where}: sandbox profile name must be token-safe, got {name!r}")
+    if not isinstance(cfg, dict):
+        raise ValueError(f"{where}: expected a mapping, got {type(cfg).__name__}")
+    for key in cfg:
+        if key == "name":
+            if cfg["name"] != name:
+                raise ValueError(f"{where}: name {cfg['name']!r} contradicts key {name!r}")
+            continue
+        if key not in _RECOGNIZED_SANDBOX_PROFILE_KEYS:
+            near = difflib.get_close_matches(str(key), sorted(_RECOGNIZED_SANDBOX_PROFILE_KEYS), n=1)
+            hint = f" Did you mean {near[0]!r}?" if near else ""
+            raise ValueError(
+                f"{where}: unrecognized sandbox profile key {key!r}.{hint} "
+                f"Accepted keys: {', '.join(sorted(_RECOGNIZED_SANDBOX_PROFILE_KEYS))}."
+            )
+    runner = cfg.get("runner", "bwrap")
+    if not isinstance(runner, str) or runner not in VALID_SANDBOX_RUNNERS:
+        raise ValueError(
+            f"{where}: runner must be one of {list(VALID_SANDBOX_RUNNERS)}, got {runner!r}"
+        )
+    network = cfg.get("network", "none")
+    if not isinstance(network, str) or network not in VALID_SANDBOX_NETWORKS:
+        raise ValueError(
+            f"{where}: network must be one of {list(VALID_SANDBOX_NETWORKS)}, got {network!r}"
+        )
+    raw_egress = _string_list(cfg.get("egress_allowlist"), where, "egress_allowlist")
+    for host in raw_egress:
+        if not _HOSTNAME_RE.fullmatch(host.strip()):
+            raise ValueError(f"{where}: egress_allowlist entry {host!r} is not a valid hostname")
+    if network == "allowlist" and not raw_egress:
+        raise ValueError(
+            f"{where}: network='allowlist' requires a non-empty egress_allowlist"
+        )
+    if network == "none" and raw_egress:
+        raise ValueError(
+            f"{where}: network='none' contradicts non-empty egress_allowlist"
+        )
+
+    if "env_passthrough" in cfg:
+        env_pass = _string_list(cfg.get("env_passthrough"), where, "env_passthrough")
+    else:
+        env_pass = ["PATH", "LANG", "LC_ALL"]
+    for var in env_pass:
+        if not _ENV_NAME_RE.fullmatch(var):
+            raise ValueError(f"{where}: env_passthrough entry {var!r} is not a valid env var name")
+        if _SENSITIVE_ENV_RE.search(var):
+            raise ValueError(
+                f"{where}: env_passthrough cannot forward credential-like env var {var!r} "
+                f"into a sandbox profile (PRD §3.5)"
+            )
+
+    writable_output_dir = cfg.get("writable_output_dir")
+    if writable_output_dir is not None:
+        if not isinstance(writable_output_dir, str) or not writable_output_dir.strip():
+            raise ValueError(f"{where}: writable_output_dir must be a non-empty string")
+        writable_output_dir = writable_output_dir.strip()
+
+    stamp_outputs_tainted = (
+        require_bool(cfg["stamp_outputs_tainted"], where, "stamp_outputs_tainted")
+        if "stamp_outputs_tainted" in cfg
+        else True
+    )
+    if "readonly_binds" in cfg:
+        readonly_binds = _string_list(cfg.get("readonly_binds"), where, "readonly_binds")
+    else:
+        readonly_binds = ["/usr", "/lib", "/lib64", "/bin"]
+    if "forbid_paths" in cfg:
+        forbid_paths = _string_list(cfg.get("forbid_paths"), where, "forbid_paths")
+    else:
+        forbid_paths = ["~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh"]
+
+    image = cfg.get("image")
+    if image is not None:
+        if not isinstance(image, str) or not image.strip() or any(c.isspace() for c in image.strip()):
+            raise ValueError(f"{where}: image must be a non-empty whitespace-free container ref")
+        image = image.strip()
+    if runner in ("docker", "podman") and not image:
+        raise ValueError(f"{where}: runner={runner!r} requires a non-empty `image`")
+
+    workdir = cfg.get("workdir", "/work")
+    if not isinstance(workdir, str) or not workdir.startswith("/"):
+        raise ValueError(f"{where}: workdir must be an absolute path starting with '/', got {workdir!r}")
+
+    return SandboxProfile(
+        name=name.strip(),
+        runner=runner,
+        network=network,
+        egress_allowlist=tuple(h.strip() for h in raw_egress),
+        env_passthrough=tuple(env_pass),
+        writable_output_dir=writable_output_dir,
+        stamp_outputs_tainted=stamp_outputs_tainted,
+        readonly_binds=tuple(readonly_binds),
+        forbid_paths=tuple(forbid_paths),
+        image=image,
+        workdir=workdir,
+    )
+
+
+def _parse_credential_policy(raw: Any, where: str) -> CredentialPolicy:
+    if raw is None or raw == {}:
+        return CredentialPolicy()
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where}: expected a mapping, got {type(raw).__name__}")
+    for key in raw:
+        if key not in _RECOGNIZED_CREDENTIAL_POLICY_KEYS:
+            near = difflib.get_close_matches(str(key), sorted(_RECOGNIZED_CREDENTIAL_POLICY_KEYS), n=1)
+            hint = f" Did you mean {near[0]!r}?" if near else ""
+            raise ValueError(
+                f"{where}: unrecognized credential_policy key {key!r}.{hint} "
+                f"Accepted keys: {', '.join(sorted(_RECOGNIZED_CREDENTIAL_POLICY_KEYS))}."
+            )
+    default_backend = raw.get("default_backend")
+    if default_backend is not None:
+        if not isinstance(default_backend, str) or not _SAFE_POLICY_TOKEN.fullmatch(default_backend.strip()):
+            raise ValueError(
+                f"{where}: default_backend must be a token-safe string, got {default_backend!r}"
+            )
+        default_backend = default_backend.strip()
+
+    raw_classes = raw.get("classes") or {}
+    if not isinstance(raw_classes, dict):
+        raise ValueError(f"{where}.classes: expected a mapping, got {type(raw_classes).__name__}")
+    classes: dict[str, CredentialClassRule] = {}
+    for cls_name, cfg in raw_classes.items():
+        cwhere = f"{where}.classes.{cls_name}"
+        if (
+            not isinstance(cls_name, str)
+            or not cls_name.strip()
+            or not _SAFE_POLICY_TOKEN.fullmatch(cls_name.strip())
+        ):
+            raise ValueError(f"{cwhere}: credential class name must be token-safe, got {cls_name!r}")
+        if not isinstance(cfg, dict):
+            raise ValueError(f"{cwhere}: expected a mapping, got {type(cfg).__name__}")
+        for k in cfg:
+            if k == "name":
+                if cfg["name"] != cls_name:
+                    raise ValueError(f"{cwhere}: name {cfg['name']!r} contradicts key {cls_name!r}")
+                continue
+            if k not in _RECOGNIZED_CREDENTIAL_CLASS_KEYS:
+                near = difflib.get_close_matches(str(k), sorted(_RECOGNIZED_CREDENTIAL_CLASS_KEYS), n=1)
+                hint = f" Did you mean {near[0]!r}?" if near else ""
+                raise ValueError(
+                    f"{cwhere}: unrecognized key {k!r}.{hint} "
+                    f"Accepted keys: {', '.join(sorted(_RECOGNIZED_CREDENTIAL_CLASS_KEYS))}."
+                )
+        mode = cfg.get("mode", "scoped_only")
+        if not isinstance(mode, str) or mode not in VALID_CREDENTIAL_MODES:
+            raise ValueError(
+                f"{cwhere}: mode must be one of {list(VALID_CREDENTIAL_MODES)}, got {mode!r}"
+            )
+        allowed = _string_list(cfg.get("allowed_requesters"), cwhere, "allowed_requesters")
+        for req in allowed:
+            if not _SAFE_POLICY_TOKEN.fullmatch(req):
+                raise ValueError(f"{cwhere}: allowed_requesters entry {req!r} must be token-safe")
+        ttl = cfg.get("max_ttl_seconds", 900)
+        if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl <= 0 or ttl > 86400:
+            raise ValueError(
+                f"{cwhere}: max_ttl_seconds must be an int in [1, 86400], got {ttl!r}"
+            )
+        backend = cfg.get("backend", default_backend)
+        if backend is not None:
+            if not isinstance(backend, str) or not _SAFE_POLICY_TOKEN.fullmatch(backend.strip()):
+                raise ValueError(f"{cwhere}: backend must be token-safe, got {backend!r}")
+            backend = backend.strip()
+        desc = cfg.get("description", "")
+        if not isinstance(desc, str):
+            raise ValueError(f"{cwhere}: description must be a string")
+        classes[cls_name.strip()] = CredentialClassRule(
+            name=cls_name.strip(),
+            mode=mode,
+            allowed_requesters=tuple(allowed),
+            max_ttl_seconds=ttl,
+            backend=backend,
+            description=desc,
+        )
+    return CredentialPolicy(classes=classes, default_backend=default_backend)
+
+
+def _parse_artifact_policy(raw: Any, where: str) -> ArtifactPolicy:
+    if raw is None or raw == {}:
+        return ArtifactPolicy()
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where}: expected a mapping, got {type(raw).__name__}")
+    for key in raw:
+        if key not in _RECOGNIZED_ARTIFACT_POLICY_KEYS:
+            near = difflib.get_close_matches(str(key), sorted(_RECOGNIZED_ARTIFACT_POLICY_KEYS), n=1)
+            hint = f" Did you mean {near[0]!r}?" if near else ""
+            raise ValueError(
+                f"{where}: unrecognized artifact_policy key {key!r}.{hint} "
+                f"Accepted keys: {', '.join(sorted(_RECOGNIZED_ARTIFACT_POLICY_KEYS))}."
+            )
+    cd = raw.get("cooldown_hours", 72.0)
+    if isinstance(cd, bool) or not isinstance(cd, (int, float)) or cd < 0 or cd > 8760:
+        raise ValueError(f"{where}: cooldown_hours must be a number in [0, 8760], got {cd!r}")
+    allow_sdist = (
+        require_bool(raw["allow_sdist"], where, "allow_sdist") if "allow_sdist" in raw else False
+    )
+    req_sig = (
+        require_bool(raw["require_signed_downloads"], where, "require_signed_downloads")
+        if "require_signed_downloads" in raw
+        else False
+    )
+    req_pin = (
+        require_bool(raw["require_pinned_packages"], where, "require_pinned_packages")
+        if "require_pinned_packages" in raw
+        else False
+    )
+    return ArtifactPolicy(
+        cooldown_hours=float(cd),
+        allow_sdist=allow_sdist,
+        require_signed_downloads=req_sig,
+        require_pinned_packages=req_pin,
+    )
 
 VALID_INGEST_THRESHOLDS = ("LOW", "MEDIUM", "HIGH")
 VALID_MEDIUM_ACTIONS = ("quarantine", "sanitize_and_pass", "pass_with_stamp")
@@ -974,6 +1339,9 @@ class Policy:
     agents: dict[str, AgentPolicy] = field(default_factory=dict)
     global_surface_overrides: dict[str, dict] = field(default_factory=dict)
     ingest_surfaces: dict[str, IngestSurfacePolicy] = field(default_factory=dict)
+    sandbox_profiles: dict[str, SandboxProfile] = field(default_factory=dict)
+    credential_policy: CredentialPolicy = field(default_factory=CredentialPolicy)
+    artifact_policy: ArtifactPolicy = field(default_factory=ArtifactPolicy)
     defaults: dict[str, Any] = field(default_factory=dict)
     source_path: Optional[str] = None
 
@@ -1067,6 +1435,10 @@ class Policy:
         """Return list of agent names defined in this policy."""
         return list(self.agents.keys())
 
+    def get_sandbox_profile(self, name: str) -> Optional[SandboxProfile]:
+        """Return policy-defined SandboxProfile by name, if declared."""
+        return self.sandbox_profiles.get(name)
+
     def to_dict(self) -> dict:
         d = {
             "version": self.version,
@@ -1076,6 +1448,12 @@ class Policy:
         }
         if self.ingest_surfaces:
             d["ingest_surfaces"] = {k: v.to_dict() for k, v in self.ingest_surfaces.items()}
+        if self.sandbox_profiles:
+            d["sandbox_profiles"] = {k: v.to_dict() for k, v in self.sandbox_profiles.items()}
+        if self.credential_policy.classes or self.credential_policy.default_backend:
+            d["credential_policy"] = self.credential_policy.to_dict()
+        if self.artifact_policy != ArtifactPolicy():
+            d["artifact_policy"] = self.artifact_policy.to_dict()
         return d
 
 
@@ -1141,9 +1519,16 @@ class PolicyLoader:
         if not directory.is_dir():
             raise NotADirectoryError(f"Not a directory: {directory}")
 
-        merged: dict[str, Any] = {"version": 1, "agents": {}, "ingest_surfaces": {}}
+        merged: dict[str, Any] = {
+            "version": 1,
+            "agents": {},
+            "ingest_surfaces": {},
+            "sandbox_profiles": {},
+            "credential_policy": {"classes": {}},
+        }
         merged_ingest_norm: dict[str, str] = {}
         defaults_source = ""
+        artifact_policy_source = ""
         for yaml_file in sorted(directory.glob("*.y*ml")):
             raw = PolicyLoader._load_yaml(str(yaml_file))
             if not isinstance(raw, dict):
@@ -1196,6 +1581,51 @@ class PolicyLoader:
                     merged["ingest_surfaces"].pop(prev_key, None)
                 merged_ingest_norm[norm_key] = parsed_surf.name
                 merged["ingest_surfaces"][parsed_surf.name] = parsed_surf.to_dict()
+            if "sandbox_profiles" in raw:
+                for pname, pcfg in _mapping_section(
+                    raw, "sandbox_profiles", str(yaml_file)
+                ).items():
+                    parsed_p = _parse_sandbox_profile(
+                        pname, pcfg, f"{yaml_file}: sandbox_profiles.{pname}"
+                    )
+                    if parsed_p.name in merged["sandbox_profiles"]:
+                        _logger.warning(
+                            "Policy directory %s: sandbox_profile %r is defined in multiple files — "
+                            "%s replaces the earlier definition completely.",
+                            directory,
+                            parsed_p.name,
+                            yaml_file.name,
+                        )
+                    merged["sandbox_profiles"][parsed_p.name] = parsed_p.to_dict()
+            if "credential_policy" in raw:
+                cp = _parse_credential_policy(
+                    raw["credential_policy"], f"{yaml_file}: credential_policy"
+                )
+                if cp.default_backend is not None:
+                    merged["credential_policy"]["default_backend"] = cp.default_backend
+                for cname, crule in cp.classes.items():
+                    if cname in merged["credential_policy"]["classes"]:
+                        _logger.warning(
+                            "Policy directory %s: credential_policy.classes.%s is defined in "
+                            "multiple files — %s replaces the earlier definition completely.",
+                            directory,
+                            cname,
+                            yaml_file.name,
+                        )
+                    merged["credential_policy"]["classes"][cname] = crule.to_dict()
+            if "artifact_policy" in raw:
+                ap = _parse_artifact_policy(raw["artifact_policy"], f"{yaml_file}: artifact_policy")
+                if "artifact_policy" in merged:
+                    _logger.warning(
+                        "Policy directory %s: %s defines artifact_policy: that is IGNORED — "
+                        "%s was loaded first and wins.",
+                        directory,
+                        yaml_file.name,
+                        artifact_policy_source,
+                    )
+                else:
+                    merged["artifact_policy"] = ap.to_dict()
+                    artifact_policy_source = yaml_file.name
             # First file's defaults win, but every block is validated where it was
             # written: from_dict() only ever sees the winner, so a dead or malformed
             # key in a later block would be dropped before any check ran.
@@ -1262,10 +1692,23 @@ class PolicyLoader:
             seen_norm_surfaces[norm_key] = parsed.name
             ingest_surfaces[parsed.name] = parsed
 
+        sandbox_profiles: dict[str, SandboxProfile] = {}
+        for pname, pcfg in _mapping_section(raw, "sandbox_profiles").items():
+            parsed_p = _parse_sandbox_profile(pname, pcfg, f"sandbox_profiles.{pname}")
+            sandbox_profiles[parsed_p.name] = parsed_p
+
+        credential_policy = _parse_credential_policy(
+            raw.get("credential_policy"), "credential_policy"
+        )
+        artifact_policy = _parse_artifact_policy(raw.get("artifact_policy"), "artifact_policy")
+
         return Policy(
             version=version,
             agents=agents,
             ingest_surfaces=ingest_surfaces,
+            sandbox_profiles=sandbox_profiles,
+            credential_policy=credential_policy,
+            artifact_policy=artifact_policy,
             defaults=defaults,
             source_path=source_path,
         )

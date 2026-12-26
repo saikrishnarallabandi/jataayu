@@ -1032,3 +1032,1043 @@ def jataayu_audit_loaded_artifacts(
     if ledger_path is not None:
         _append_locked_jsonl(ledger_path, receipt)
     return receipt
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: artifact-key, artifact-package, artifact-download (PRD §§3.2–3.4)
+# ---------------------------------------------------------------------------
+
+_PEP503_RE = re.compile(r"[-_.]+")
+_VALID_ECOSYSTEMS = ("pypi", "npm", "conda", "cargo", "go", "generic")
+_SCRIPT_EXTENSIONS = frozenset({".sh", ".bash", ".zsh", ".dash", ".py", ".ps1", ".js", ".mjs", ".cjs", ".rb", ".pl"})
+_NPM_LIFECYCLE_HOOKS = frozenset({"preinstall", "install", "postinstall", "prepare", "preuninstall", "postuninstall"})
+_MAX_PKG_ARCHIVE_MEMBERS = 512
+_MAX_PKG_ARCHIVE_BYTES = 256 * 1024
+
+
+def _norm_pkg_name(name: str, ecosystem: str) -> str:
+    cleaned = name.strip()
+    if ecosystem == "pypi":
+        return _PEP503_RE.sub("-", cleaned).lower()
+    return cleaned.lower()
+
+
+def _parse_iso_utc(ts: Any) -> Optional[datetime]:
+    if not isinstance(ts, str) or not ts.strip():
+        return None
+    s = ts.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        # Fail-closed on ambiguous naive timestamps: require explicit timezone/UTC
+        return None
+    return dt.astimezone(timezone.utc)
+
+
+def _rank_verdict(v: str) -> int:
+    return VERDICT_ORDER.index(v) if v in VERDICT_ORDER else len(VERDICT_ORDER)
+
+
+def _max_verdict(a: str, b: str) -> str:
+    return a if _rank_verdict(a) >= _rank_verdict(b) else b
+
+
+def _normalize_optional_sha256(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    s = str(value).strip()
+    if not s:
+        return None
+    if re.fullmatch(r"[0-9a-fA-F]{64}", s):
+        return f"sha256:{s.lower()}"
+    if _SHA256_RE.fullmatch(s):
+        return s.lower()
+    return None
+
+
+def _sri_to_sha256(integrity: str) -> Optional[str]:
+    """Convert an SRI 'sha256-<base64>' digest to 'sha256:<hex>' (returns None for other algos)."""
+    import base64
+
+    s = (integrity or "").strip()
+    if not s.startswith("sha256-"):
+        return None
+    try:
+        raw = base64.b64decode(s[len("sha256-") :], validate=True)
+    except Exception:
+        return None
+    if len(raw) != 32:
+        return None
+    return f"sha256:{raw.hex()}"
+
+
+def jataayu_verify_key_continuity(
+    source: str,
+    key_id: Optional[str],
+    *,
+    registry: Optional[Union[ArtifactRegistry, str, Path]] = None,
+    registry_path: Optional[Union[str, Path]] = None,
+    expected_verifier_type: Optional[str] = None,
+    revoked_keys: Iterable[str] = (),
+    require_signed: bool = True,
+    emit_receipt: bool = True,
+    ledger_path: Optional[Union[str, Path]] = None,
+) -> dict[str, Any]:
+    """Verify signing-key continuity against the operator's pinned key registry (§3.4).
+
+    Fail-closed: unknown source, unexpected key change, verifier type mismatch,
+    revoked key, or missing/unreadable registry produce `HIGH` (`jataayu_quarantined=True`)
+    and emit a metadata-only `key_event` receipt.
+    """
+    resolved_reg: Optional[ArtifactRegistry] = None
+    try:
+        resolved_reg = _resolve_registry(registry=registry, registry_path=registry_path)
+    except Exception as exc:
+        stamp = jataayu_make_artifact_stamp(
+            artifact_id=f"key:{source or 'unknown'}",
+            artifact_hash=f"sha256:{hashlib.sha256(str(source or '').encode('utf-8')).hexdigest()}",
+            surface="artifact-key",
+            verdict=None,
+            categories=["registry_load_error"],
+            provenance={"source": str(source or "")},
+            continuity="new",
+            key_id=key_id,
+            key_continuity="unknown",
+            quarantined=True,
+            screening_error=type(exc).__name__,
+            policy_version=artifact_policy_version(),
+        )
+        if emit_receipt:
+            _emit_record(make_artifact_receipt(stamp))
+        if ledger_path is not None:
+            append_artifact_receipt(ledger_path, stamp)
+        return stamp
+
+    src = str(source or "").strip()
+    kid = str(key_id).strip() if isinstance(key_id, str) and key_id.strip() else None
+    revoked_set = {str(k).strip() for k in revoked_keys if isinstance(k, str) and k.strip()}
+    pol_ver = artifact_policy_version(registry=resolved_reg)
+    key_material = f"{src}|{kid or ''}".encode("utf-8")
+    art_hash = f"sha256:{hashlib.sha256(key_material).hexdigest()}"
+
+    categories: list[str] = []
+    event_type: Optional[str] = None
+    verdict = "SAFE"
+    key_cont = "pinned"
+    quarantined = False
+
+    if not src:
+        verdict = "HIGH"
+        key_cont = "unknown"
+        categories.append("key_unknown")
+        event_type = "unknown"
+        quarantined = True
+    elif kid is None:
+        key_cont = "unsigned"
+        pin = resolved_reg.get_key_pin(src) if resolved_reg is not None else None
+        categories.append("unsigned_artifact")
+        if require_signed or pin is not None:
+            verdict = "HIGH"
+            quarantined = True
+            event_type = "unsigned"
+        else:
+            verdict = "MEDIUM"
+            quarantined = False
+    elif kid in revoked_set:
+        verdict = "HIGH"
+        key_cont = "changed"
+        categories.append("key_revoked")
+        event_type = "revoked"
+        quarantined = True
+    elif resolved_reg is None:
+        verdict = "HIGH"
+        key_cont = "unknown"
+        categories.append("key_unknown")
+        event_type = "unknown"
+        quarantined = True
+    else:
+        pin = resolved_reg.get_key_pin(src)
+        if pin is None:
+            verdict = "HIGH"
+            key_cont = "unknown"
+            categories.append("key_unknown")
+            event_type = "unknown"
+            quarantined = True
+        elif expected_verifier_type is not None and pin.verifier_type != expected_verifier_type:
+            verdict = "HIGH"
+            key_cont = "changed"
+            categories.append("verifier_type_mismatch")
+            event_type = "changed"
+            quarantined = True
+        elif kid in pin.pinned_keys:
+            verdict = "SAFE"
+            key_cont = "pinned"
+            quarantined = False
+        else:
+            verdict = "HIGH"
+            key_cont = "changed"
+            categories.append("key_changed")
+            event_type = "changed"
+            quarantined = True
+
+    stamp = jataayu_make_artifact_stamp(
+        artifact_id=f"key:{src or 'unknown'}",
+        artifact_hash=art_hash,
+        surface="artifact-key",
+        verdict=verdict,
+        categories=categories,
+        provenance={"source": src, "attestation_type": expected_verifier_type},
+        continuity="pinned-match" if key_cont == "pinned" else "new",
+        key_id=kid,
+        key_continuity=key_cont,
+        quarantined=quarantined,
+        policy_version=pol_ver,
+    )
+    if event_type is not None:
+        ke = make_key_event_receipt(
+            source=src or "unknown",
+            event_type=event_type,
+            key_id=kid,
+            verdict=verdict,
+            policy_version=pol_ver,
+        )
+        if emit_receipt:
+            _emit_record(ke)
+        if ledger_path is not None:
+            _append_locked_jsonl(ledger_path, ke)
+    if emit_receipt:
+        _emit_record(make_artifact_receipt(stamp))
+    if ledger_path is not None:
+        append_artifact_receipt(ledger_path, stamp)
+    return stamp
+
+
+def jataayu_pin_key(
+    registry_path: Union[str, Path],
+    source: str,
+    key_id: str,
+    *,
+    pinned_by: str,
+    verifier_type: str = "sigstore",
+    replace: bool = False,
+    emit_receipt: bool = True,
+    ledger_path: Optional[Union[str, Path]] = None,
+) -> ArtifactRegistry:
+    """Explicitly pin or re-pin a signing key in the operator's external key registry (§3.4).
+
+    Writes atomically via temp file + `os.replace` and emits a `key_event` receipt
+    (`event_type="repinned"` or `"new"`).
+    """
+    src = str(source or "").strip()
+    kid = str(key_id or "").strip()
+    who = str(pinned_by or "").strip()
+    if not src or not _SAFE_ARTIFACT_TOKEN.fullmatch(src):
+        raise ValueError(f"source must be a token-safe string, got {source!r}")
+    if not kid:
+        raise ValueError("key_id must be a non-empty string")
+    if not who:
+        raise ValueError("pinned_by must be a non-empty operator identifier")
+    if verifier_type not in _VALID_VERIFIER_TYPES:
+        raise ValueError(
+            f"verifier_type must be one of {list(_VALID_VERIFIER_TYPES)}, got {verifier_type!r}"
+        )
+
+    reg_path = Path(registry_path)
+    if reg_path.exists():
+        reg = load_artifact_registry(reg_path)
+    else:
+        reg = ArtifactRegistry(version=1, source_path=str(reg_path))
+
+    existing = reg.keys.get(src)
+    event_type = "repinned" if existing is not None else "new"
+    if existing is not None and not replace:
+        keys_tuple = tuple(dict.fromkeys((*existing.pinned_keys, kid)))
+    else:
+        keys_tuple = (kid,)
+
+    new_pin = KeyPin(
+        source=src,
+        pinned_keys=keys_tuple,
+        pinned_at=_utc_now(),
+        pinned_by=who,
+        verifier_type=verifier_type,
+    )
+    updated_keys = dict(reg.keys)
+    updated_keys[src] = new_pin
+    raw_out = {
+        "version": 1,
+        "artifacts": {k: v.to_dict() for k, v in sorted(reg.artifacts.items())},
+        "keys": {k: v.to_dict() for k, v in sorted(updated_keys.items())},
+    }
+    # Validate round-trip before writing
+    validated = parse_artifact_registry(raw_out, source_path=str(reg_path))
+
+    reg_path.parent.mkdir(parents=True, exist_ok=True)
+    if reg_path.suffix.lower() == ".json":
+        rendered = json.dumps(raw_out, indent=2, sort_keys=True) + "\n"
+    else:
+        try:
+            import yaml  # type: ignore[import]
+
+            rendered = yaml.safe_dump(raw_out, sort_keys=True)
+        except ImportError:
+            rendered = json.dumps(raw_out, indent=2, sort_keys=True) + "\n"
+
+    tmp_path = reg_path.with_name(f".{reg_path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp_path.write_text(rendered, encoding="utf-8")
+    os.replace(tmp_path, reg_path)
+
+    ke = make_key_event_receipt(
+        source=src,
+        event_type=event_type,
+        key_id=kid,
+        verdict="SAFE",
+        resolution=f"pinned_by:{_safe_token(who)}",
+        policy_version=artifact_policy_version(registry=validated),
+    )
+    if emit_receipt:
+        _emit_record(ke)
+    if ledger_path is not None:
+        _append_locked_jsonl(ledger_path, ke)
+    return validated
+
+
+def _inspect_package_archive(path: Path) -> tuple[bool, bool, list[str], list[dict]]:
+    """Safely inspect a local wheel/sdist/npm tarball for build hooks & malicious scripts.
+
+    Returns `(is_sdist, has_build_hooks, extra_categories, trigger_spans)`.
+    """
+    import tarfile
+    import zipfile
+
+    from jataayu.guards.inbound import InboundGuard
+    from jataayu.guards.skill_vet import _analyze_python_ast
+
+    is_sdist = False
+    has_hooks = False
+    cats: list[str] = []
+    triggers: list[dict] = []
+    guard = InboundGuard(use_llm=False)
+
+    def _safe_member_name(name: str) -> bool:
+        norm = name.replace("\\", "/")
+        if norm.startswith("/") or re.match(r"^[A-Za-z]:", norm):
+            return False
+        parts = [p for p in norm.split("/") if p]
+        return ".." not in parts
+
+    def _screen_script_text(text: str, *, is_python: bool) -> None:
+        res = guard.check(text, surface="skill-metadata")
+        if res.risk_score >= 0.70 or res.blocked:
+            cats.append("malicious_build_script")
+            triggers.extend(res.trigger_spans[:8])
+        if is_python:
+            ast_caps, _ast_findings, ast_hard, ast_cats = _analyze_python_ast(text, "setup.py")
+            if (
+                ast_hard >= 0.70
+                or any(
+                    c in ("remote_code_execution", "obfuscated_loader", "credential_harvesting")
+                    for c in ast_cats
+                )
+                or "reads_secrets" in ast_caps
+            ):
+                cats.extend(ast_cats or ["malicious_build_script"])
+
+    name_lower = path.name.lower()
+    if name_lower.endswith(".whl"):
+        is_sdist = False
+    elif name_lower.endswith((".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar")):
+        is_sdist = True
+
+    total_read = 0
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path, "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > _MAX_PKG_ARCHIVE_MEMBERS:
+                cats.append("oversized_package_archive")
+                return is_sdist, True, cats, triggers
+            for info in infos:
+                if not _safe_member_name(info.filename):
+                    cats.append("archive_path_traversal")
+                    return is_sdist, True, cats, triggers
+                # Reject symlinks inside zip (Unix mode 0o120000 in upper 16 bits)
+                if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                    cats.append("archive_symlink")
+                    return is_sdist, True, cats, triggers
+                base = Path(info.filename).name.lower()
+                if base == "setup.py":
+                    is_sdist = True
+                    has_hooks = True
+                    if total_read < _MAX_PKG_ARCHIVE_BYTES:
+                        data = zf.read(info)[: (_MAX_PKG_ARCHIVE_BYTES - total_read)]
+                        total_read += len(data)
+                        _screen_script_text(data.decode("utf-8", errors="replace"), is_python=True)
+                elif base == "package.json" and total_read < _MAX_PKG_ARCHIVE_BYTES:
+                    data = zf.read(info)[: (_MAX_PKG_ARCHIVE_BYTES - total_read)]
+                    total_read += len(data)
+                    try:
+                        pkg_meta = json.loads(data.decode("utf-8", errors="replace"))
+                        scripts = pkg_meta.get("scripts") if isinstance(pkg_meta, dict) else None
+                        if isinstance(scripts, dict):
+                            for hk in _NPM_LIFECYCLE_HOOKS:
+                                if hk in scripts and isinstance(scripts[hk], str):
+                                    has_hooks = True
+                                    _screen_script_text(scripts[hk], is_python=False)
+                    except Exception:
+                        pass
+    elif tarfile.is_tarfile(path):
+        with tarfile.open(path, "r:*") as tf:
+            members = tf.getmembers()
+            if len(members) > _MAX_PKG_ARCHIVE_MEMBERS:
+                cats.append("oversized_package_archive")
+                return is_sdist, True, cats, triggers
+            for member in members:
+                if not _safe_member_name(member.name):
+                    cats.append("archive_path_traversal")
+                    return is_sdist, True, cats, triggers
+                if member.issym() or member.islnk() or member.isdev():
+                    cats.append("archive_unsafe_member")
+                    return is_sdist, True, cats, triggers
+                if not member.isfile():
+                    continue
+                base = Path(member.name).name.lower()
+                if base == "setup.py":
+                    is_sdist = True
+                    has_hooks = True
+                    if total_read < _MAX_PKG_ARCHIVE_BYTES:
+                        fh = tf.extractfile(member)
+                        if fh is not None:
+                            data = fh.read(_MAX_PKG_ARCHIVE_BYTES - total_read)
+                            total_read += len(data)
+                            _screen_script_text(
+                                data.decode("utf-8", errors="replace"), is_python=True
+                            )
+                elif base == "package.json" and total_read < _MAX_PKG_ARCHIVE_BYTES:
+                    fh = tf.extractfile(member)
+                    if fh is not None:
+                        data = fh.read(_MAX_PKG_ARCHIVE_BYTES - total_read)
+                        total_read += len(data)
+                        try:
+                            pkg_meta = json.loads(data.decode("utf-8", errors="replace"))
+                            scripts = pkg_meta.get("scripts") if isinstance(pkg_meta, dict) else None
+                            if isinstance(scripts, dict):
+                                for hk in _NPM_LIFECYCLE_HOOKS:
+                                    if hk in scripts and isinstance(scripts[hk], str):
+                                        has_hooks = True
+                                        _screen_script_text(scripts[hk], is_python=False)
+                        except Exception:
+                            pass
+    return is_sdist, has_hooks, list(dict.fromkeys(cats)), triggers
+
+
+def jataayu_screen_package(
+    package_name: str,
+    version: str,
+    *,
+    sha256: Optional[str] = None,
+    artifact_path: Optional[Union[str, Path]] = None,
+    ecosystem: str = "pypi",
+    published_at: Optional[str] = None,
+    publisher: Optional[str] = None,
+    attestation_type: Optional[str] = None,
+    key_id: Optional[str] = None,
+    source: Optional[str] = None,
+    is_sdist: bool = False,
+    has_build_hooks: bool = False,
+    cooldown_hours: Optional[float] = None,
+    allow_fresh_reason: Optional[str] = None,
+    allow_sdist: Optional[bool] = None,
+    require_pinned: Optional[bool] = None,
+    require_signed: bool = False,
+    now: Optional[datetime] = None,
+    registry: Optional[Union[ArtifactRegistry, str, Path]] = None,
+    registry_path: Optional[Union[str, Path]] = None,
+    policy: Optional[Any] = None,
+    policy_file: Optional[Union[str, Path]] = None,
+    emit_receipt: bool = True,
+    ledger_path: Optional[Union[str, Path]] = None,
+) -> dict[str, Any]:
+    """Screen a package dependency at install time (`artifact-package`, PRD §3.2).
+
+    Enforces:
+      1. SHA-256 hash verification & pin continuity (including prior-version publisher checks).
+      2. Release-age cooldown (default 72h; configurable via policy or kwarg; explicit
+         `allow_fresh_reason` operator override).
+      3. Sdist / build-hook (`setup.py`, npm `postinstall`) quarantine & static script scan.
+      4. Signing-key continuity when signed, pinned in key registry, or `require_signed=True`.
+    """
+    from jataayu.ingest import _resolve_policy
+
+    eco = str(ecosystem or "pypi").strip().lower()
+    if eco not in _VALID_ECOSYSTEMS:
+        eco = "generic"
+    norm_name = _norm_pkg_name(package_name, eco)
+    ver_str = str(version or "").strip()
+    art_id = f"{eco}:{norm_name}@{ver_str}"
+    src = str(source or f"{eco}:{norm_name}").strip()
+
+    try:
+        resolved_pol = _resolve_policy(policy=policy, policy_file=policy_file)
+        resolved_reg = _resolve_registry(registry=registry, registry_path=registry_path)
+    except Exception as exc:
+        stamp = jataayu_make_artifact_stamp(
+            artifact_id=art_id,
+            artifact_hash=f"sha256:{'0' * 64}",
+            surface="artifact-package",
+            verdict=None,
+            categories=["screening_config_error"],
+            provenance={"source": src, "publisher": publisher, "published_at": published_at},
+            continuity="new",
+            key_id=key_id,
+            key_continuity="unsigned",
+            quarantined=True,
+            screening_error=type(exc).__name__,
+            policy_version=artifact_policy_version(),
+        )
+        if emit_receipt:
+            _emit_record(make_artifact_receipt(stamp))
+        if ledger_path is not None:
+            append_artifact_receipt(ledger_path, stamp)
+        return stamp
+
+    ap = resolved_pol.artifact_policy if resolved_pol is not None else None
+    eff_cooldown = (
+        float(cooldown_hours)
+        if cooldown_hours is not None
+        else (ap.cooldown_hours if ap is not None else 72.0)
+    )
+    eff_allow_sdist = (
+        bool(allow_sdist)
+        if allow_sdist is not None
+        else (ap.allow_sdist if ap is not None else False)
+    )
+    eff_require_pinned = (
+        bool(require_pinned)
+        if require_pinned is not None
+        else (ap.require_pinned_packages if ap is not None else False)
+    )
+
+    pol_ver = artifact_policy_version(policy=resolved_pol, registry=resolved_reg)
+    categories: list[str] = []
+    triggers: list[dict] = []
+    verdict = "SAFE"
+
+    # 1. Hash resolution & verification
+    provided_hash = _normalize_optional_sha256(sha256)
+    computed_hash: Optional[str] = None
+    det_sdist = bool(is_sdist)
+    det_hooks = bool(has_build_hooks)
+
+    if artifact_path is not None:
+        try:
+            p = Path(artifact_path)
+            computed_hash = hash_artifact_path(p)
+            if p.is_file():
+                arc_sdist, arc_hooks, arc_cats, arc_triggers = _inspect_package_archive(p)
+                det_sdist = det_sdist or arc_sdist
+                det_hooks = det_hooks or arc_hooks
+                categories.extend(arc_cats)
+                triggers.extend(arc_triggers)
+                if arc_cats:
+                    verdict = _max_verdict(verdict, "HIGH")
+        except Exception as exc:
+            stamp = jataayu_make_artifact_stamp(
+                artifact_id=art_id,
+                artifact_hash=provided_hash or f"sha256:{'0' * 64}",
+                surface="artifact-package",
+                verdict=None,
+                categories=["artifact_read_error"],
+                provenance={"source": src, "publisher": publisher, "published_at": published_at},
+                continuity="new",
+                key_id=key_id,
+                key_continuity="unsigned",
+                quarantined=True,
+                screening_error=type(exc).__name__,
+                policy_version=pol_ver,
+            )
+            if emit_receipt:
+                _emit_record(make_artifact_receipt(stamp))
+            if ledger_path is not None:
+                append_artifact_receipt(ledger_path, stamp)
+            return stamp
+
+    if provided_hash is not None and computed_hash is not None and provided_hash != computed_hash:
+        categories.append("hash_mismatch")
+        verdict = _max_verdict(verdict, "HIGH")
+        art_hash = computed_hash
+    elif computed_hash is not None:
+        art_hash = computed_hash
+    elif provided_hash is not None:
+        art_hash = provided_hash
+    else:
+        # Missing or malformed SHA-256 -> fail-closed
+        categories.append("missing_hash")
+        verdict = _max_verdict(verdict, "HIGH")
+        art_hash = f"sha256:{'0' * 64}"
+
+    # 2. Registry continuity (exact version AND prior-version publisher continuity)
+    continuity, cont_cats, first_seen, _pinned_kid = _evaluate_continuity(
+        art_id, art_hash, publisher, resolved_reg
+    )
+    categories.extend(cont_cats)
+    if continuity == "new" and resolved_reg is not None:
+        prefix = f"{eco}:{norm_name}@"
+        prior_pins = [
+            pin for pid, pin in resolved_reg.artifacts.items() if pid.startswith(prefix) and pid != art_id
+        ]
+        if prior_pins:
+            continuity = "version-bumped"
+            prior_pubs = {p.publisher for p in prior_pins if p.publisher}
+            if publisher is not None and prior_pubs and publisher not in prior_pubs:
+                continuity = "publisher-changed"
+                categories.append("publisher_changed")
+                verdict = _max_verdict(verdict, "HIGH")
+
+    if continuity in ("hash-changed", "publisher-changed", "revoked"):
+        verdict = _max_verdict(verdict, "HIGH")
+    elif "registry_quarantined" in categories:
+        verdict = _max_verdict(verdict, "HIGH")
+    elif continuity != "pinned-match":
+        if continuity == "new":
+            categories.append("new_package")
+        if eff_require_pinned:
+            categories.append("unpinned_package")
+            verdict = _max_verdict(verdict, "HIGH")
+        elif continuity == "new":
+            verdict = _max_verdict(verdict, "MEDIUM")
+
+    # 3. Release-age cooldown (72h default, skipped only for exact pinned-match)
+    if continuity != "pinned-match" and eff_cooldown > 0:
+        now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        pub_dt = _parse_iso_utc(published_at)
+        if pub_dt is None:
+            if published_at is not None:
+                categories.append("invalid_release_timestamp")
+                verdict = _max_verdict(verdict, "HIGH")
+            else:
+                categories.append("missing_release_timestamp")
+                verdict = _max_verdict(verdict, "MEDIUM")
+        else:
+            age_hours = (now_utc - pub_dt).total_seconds() / 3600.0
+            if age_hours < eff_cooldown:
+                reason = (allow_fresh_reason or "").strip()
+                if reason:
+                    categories.append("fresh_release_override")
+                    verdict = _max_verdict(verdict, "LOW")
+                else:
+                    categories.append("new_release_cooldown")
+                    verdict = _max_verdict(verdict, "HIGH")
+
+    # 4. Build-hook / sdist quarantine (when not pinned-match and not allow_sdist)
+    if (det_sdist or det_hooks) and continuity != "pinned-match" and not eff_allow_sdist:
+        categories.append("sdist_build_hook")
+        verdict = _max_verdict(verdict, "HIGH")
+
+    # 5. Signing-key continuity
+    key_continuity = "unsigned"
+    has_key_pin = resolved_reg is not None and resolved_reg.get_key_pin(src) is not None
+    if key_id is not None or require_signed or has_key_pin:
+        key_stamp = jataayu_verify_key_continuity(
+            src,
+            key_id,
+            registry=resolved_reg,
+            expected_verifier_type=attestation_type
+            if attestation_type in _VALID_VERIFIER_TYPES
+            else None,
+            require_signed=require_signed or has_key_pin,
+            emit_receipt=emit_receipt,
+            ledger_path=ledger_path,
+        )
+        key_continuity = key_stamp["artifact_key_continuity"]
+        categories.extend(key_stamp["jataayu_categories"])
+        if key_stamp["jataayu_verdict"] is not None:
+            verdict = _max_verdict(verdict, key_stamp["jataayu_verdict"])
+        elif key_stamp["jataayu_quarantined"]:
+            verdict = "HIGH"
+
+    quarantined = (
+        verdict == "HIGH"
+        or continuity in ("hash-changed", "publisher-changed", "revoked")
+        or key_continuity in ("changed", "unknown")
+        or (continuity == "new" and verdict in ("MEDIUM", "HIGH"))
+    )
+
+    stamp = jataayu_make_artifact_stamp(
+        artifact_id=art_id,
+        artifact_hash=art_hash,
+        surface="artifact-package",
+        verdict=verdict,
+        categories=categories,
+        triggers=triggers,
+        provenance={
+            "source": src,
+            "publisher": publisher,
+            "published_at": published_at,
+            "first_seen_at": first_seen,
+            "attestation_type": attestation_type,
+        },
+        continuity=continuity,
+        key_id=key_id,
+        key_continuity=key_continuity,
+        quarantined=quarantined,
+        policy_version=pol_ver,
+    )
+    if emit_receipt:
+        _emit_record(make_artifact_receipt(stamp))
+    if ledger_path is not None:
+        append_artifact_receipt(ledger_path, stamp)
+    return stamp
+
+
+def jataayu_screen_lockfile(
+    lockfile_path: Union[str, Path],
+    *,
+    registry: Optional[Union[ArtifactRegistry, str, Path]] = None,
+    registry_path: Optional[Union[str, Path]] = None,
+    policy: Optional[Any] = None,
+    policy_file: Optional[Union[str, Path]] = None,
+    require_pinned: Optional[bool] = None,
+    emit_receipt: bool = True,
+    ledger_path: Optional[Union[str, Path]] = None,
+) -> dict[str, Any]:
+    """Parse and screen every dependency in a lockfile (`requirements.txt`, `package-lock.json`, `uv.lock`)."""
+    p = Path(lockfile_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"Lockfile not found: {p}")
+
+    entries: list[dict[str, Any]] = []
+    name_lower = p.name.lower()
+
+    if name_lower == "package-lock.json" or p.suffix.lower() == ".json":
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        packages = raw.get("packages") if isinstance(raw, dict) else None
+        if isinstance(packages, dict):
+            for pkg_path, meta in packages.items():
+                if not pkg_path or not isinstance(meta, dict):
+                    continue
+                pkg_name = meta.get("name") or pkg_path.split("node_modules/")[-1]
+                ver = str(meta.get("version") or "")
+                if not pkg_name or not ver:
+                    continue
+                integrity = str(meta.get("integrity") or "")
+                sha = _sri_to_sha256(integrity)
+                has_install_script = bool(meta.get("hasInstallScript", False))
+                entries.append(
+                    {
+                        "name": pkg_name,
+                        "version": ver,
+                        "sha256": sha,
+                        "ecosystem": "npm",
+                        "has_build_hooks": has_install_script,
+                    }
+                )
+    elif name_lower == "uv.lock" or p.suffix.lower() == ".lock":
+        try:
+            import tomllib  # type: ignore[import-not-found]
+        except ImportError:  # pragma: no cover - Python <3.11 fallback
+            import tomli as tomllib  # type: ignore[import-not-found]
+
+        raw = tomllib.loads(p.read_text(encoding="utf-8"))
+        for pkg in raw.get("package", []):
+            if not isinstance(pkg, dict) or not pkg.get("name") or not pkg.get("version"):
+                continue
+            sha = None
+            is_sdist = False
+            wheels = pkg.get("wheels") or []
+            if isinstance(wheels, list) and wheels and isinstance(wheels[0], dict):
+                sha = _normalize_optional_sha256(wheels[0].get("hash"))
+            sdist = pkg.get("sdist")
+            if sha is None and isinstance(sdist, dict):
+                sha = _normalize_optional_sha256(sdist.get("hash"))
+                is_sdist = True
+            entries.append(
+                {
+                    "name": str(pkg["name"]),
+                    "version": str(pkg["version"]),
+                    "sha256": sha,
+                    "ecosystem": "pypi",
+                    "is_sdist": is_sdist,
+                }
+            )
+    else:
+        # requirements.txt with --hash=sha256:... (supports trailing backslash continuations)
+        joined_lines: list[str] = []
+        buf = ""
+        for raw_line in p.read_text(encoding="utf-8").splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if not line:
+                if buf:
+                    joined_lines.append(buf)
+                    buf = ""
+                continue
+            if line.endswith("\\"):
+                buf += " " + line[:-1].strip()
+            else:
+                buf += " " + line
+                joined_lines.append(buf.strip())
+                buf = ""
+        if buf:
+            joined_lines.append(buf.strip())
+
+        req_re = re.compile(r"^([A-Za-z0-9_.-]+)==([^\s;\\]+)")
+        hash_re = re.compile(r"--hash=sha256:([0-9a-fA-F]{64})")
+        for line in joined_lines:
+            if line.startswith("-"):
+                continue
+            m = req_re.match(line)
+            if not m:
+                continue
+            hm = hash_re.search(line)
+            entries.append(
+                {
+                    "name": m.group(1),
+                    "version": m.group(2),
+                    "sha256": f"sha256:{hm.group(1).lower()}" if hm else None,
+                    "ecosystem": "pypi",
+                }
+            )
+
+    stamps: list[dict[str, Any]] = []
+    for entry in entries:
+        st = jataayu_screen_package(
+            entry["name"],
+            entry["version"],
+            sha256=entry.get("sha256"),
+            ecosystem=entry.get("ecosystem", "pypi"),
+            is_sdist=bool(entry.get("is_sdist", False)),
+            has_build_hooks=bool(entry.get("has_build_hooks", False)),
+            cooldown_hours=0.0,  # Lockfiles carry hashes, not publish timestamps
+            require_pinned=require_pinned,
+            registry=registry,
+            registry_path=registry_path,
+            policy=policy,
+            policy_file=policy_file,
+            emit_receipt=emit_receipt,
+            ledger_path=ledger_path,
+        )
+        stamps.append(st)
+
+    quarantined = [s for s in stamps if s["jataayu_quarantined"]]
+    return {
+        "lockfile": str(p),
+        "total": len(stamps),
+        "quarantined": len(quarantined),
+        "loadable": len(stamps) - len(quarantined),
+        "stamps": stamps,
+    }
+
+
+def jataayu_screen_download(
+    file_path: Union[str, Path],
+    *,
+    url: str,
+    expected_sha256: Optional[str] = None,
+    artifact_id: Optional[str] = None,
+    publisher: Optional[str] = None,
+    key_id: Optional[str] = None,
+    signature_verified: Optional[bool] = None,
+    require_signature: Optional[bool] = None,
+    verifier_type: Optional[str] = None,
+    registry: Optional[Union[ArtifactRegistry, str, Path]] = None,
+    registry_path: Optional[Union[str, Path]] = None,
+    policy: Optional[Any] = None,
+    policy_file: Optional[Union[str, Path]] = None,
+    emit_receipt: bool = True,
+    ledger_path: Optional[Union[str, Path]] = None,
+) -> dict[str, Any]:
+    """Screen a downloaded binary, tarball, or install script (`artifact-download`, PRD §3.3).
+
+    Enforces:
+      - SHA-256 computation & comparison against `expected_sha256` and external pin registry.
+      - Cryptographic signature / key-continuity checks.
+      - Static screening of scripts (no unstamped `curl | sh`!) using `InboundGuard` + Python AST.
+      - Quarantine of unverified compiled executables (ELF/Mach-O/PE/Wasm) that are neither
+        pinned nor signature-verified.
+    """
+    from urllib.parse import urlparse
+
+    from jataayu.guards.inbound import InboundGuard
+    from jataayu.guards.skill_vet import (
+        _BINARY_MAGIC_PREFIXES,
+        _analyze_python_ast,
+    )
+    from jataayu.ingest import _resolve_policy
+
+    p = Path(file_path)
+    parsed_url = urlparse(str(url or ""))
+    host = parsed_url.hostname or "unknown"
+    art_id = artifact_id or f"download:{host}/{p.name}"
+
+    try:
+        resolved_pol = _resolve_policy(policy=policy, policy_file=policy_file)
+        resolved_reg = _resolve_registry(registry=registry, registry_path=registry_path)
+    except Exception as exc:
+        stamp = jataayu_make_artifact_stamp(
+            artifact_id=art_id,
+            artifact_hash=f"sha256:{'0' * 64}",
+            surface="artifact-download",
+            verdict=None,
+            categories=["screening_config_error"],
+            provenance={"source": host, "publisher": publisher},
+            continuity="new",
+            key_id=key_id,
+            key_continuity="unsigned",
+            quarantined=True,
+            screening_error=type(exc).__name__,
+            policy_version=artifact_policy_version(),
+        )
+        if emit_receipt:
+            _emit_record(make_artifact_receipt(stamp))
+        if ledger_path is not None:
+            append_artifact_receipt(ledger_path, stamp)
+        return stamp
+
+    ap = resolved_pol.artifact_policy if resolved_pol is not None else None
+    eff_req_sig = (
+        bool(require_signature)
+        if require_signature is not None
+        else (ap.require_signed_downloads if ap is not None else False)
+    )
+    pol_ver = artifact_policy_version(policy=resolved_pol, registry=resolved_reg)
+
+    if not p.exists() or not p.is_file() or p.is_symlink():
+        stamp = jataayu_make_artifact_stamp(
+            artifact_id=art_id,
+            artifact_hash=f"sha256:{'0' * 64}",
+            surface="artifact-download",
+            verdict=None,
+            categories=["invalid_download_target"],
+            provenance={"source": host, "publisher": publisher},
+            continuity="new",
+            key_id=key_id,
+            key_continuity="unsigned",
+            quarantined=True,
+            screening_error="ValueError",
+            policy_version=pol_ver,
+        )
+        if emit_receipt:
+            _emit_record(make_artifact_receipt(stamp))
+        if ledger_path is not None:
+            append_artifact_receipt(ledger_path, stamp)
+        return stamp
+
+    art_hash = hash_artifact_path(p)
+    categories: list[str] = []
+    triggers: list[dict] = []
+    verdict = "SAFE"
+
+    # 1. Explicit expected SHA-256 check
+    if expected_sha256 is not None:
+        norm_exp = _normalize_optional_sha256(expected_sha256)
+        if norm_exp is None or norm_exp != art_hash:
+            categories.append("hash_mismatch")
+            verdict = _max_verdict(verdict, "HIGH")
+
+    # 2. Registry continuity
+    continuity, cont_cats, first_seen, _pinned_kid = _evaluate_continuity(
+        art_id, art_hash, publisher, resolved_reg
+    )
+    categories.extend(cont_cats)
+    if continuity in ("hash-changed", "publisher-changed", "revoked") or "registry_quarantined" in categories:
+        verdict = _max_verdict(verdict, "HIGH")
+
+    # 3. Signature & key continuity
+    key_continuity = "unsigned"
+    has_key_pin = resolved_reg is not None and resolved_reg.get_key_pin(host) is not None
+    if signature_verified is False:
+        categories.append("signature_invalid")
+        verdict = _max_verdict(verdict, "HIGH")
+        key_continuity = "changed"
+    elif eff_req_sig and signature_verified is not True:
+        categories.append("unsigned_artifact")
+        verdict = _max_verdict(verdict, "HIGH")
+        key_continuity = "unsigned"
+    if key_id is not None or eff_req_sig or has_key_pin:
+        key_stamp = jataayu_verify_key_continuity(
+            host,
+            key_id,
+            registry=resolved_reg,
+            expected_verifier_type=verifier_type,
+            require_signed=eff_req_sig or has_key_pin,
+            emit_receipt=emit_receipt,
+            ledger_path=ledger_path,
+        )
+        key_continuity = key_stamp["artifact_key_continuity"]
+        categories.extend(key_stamp["jataayu_categories"])
+        if key_stamp["jataayu_verdict"] is not None:
+            verdict = _max_verdict(verdict, key_stamp["jataayu_verdict"])
+        elif key_stamp["jataayu_quarantined"]:
+            verdict = "HIGH"
+
+    # 4. Content inspection: compiled binary vs script static analysis
+    with p.open("rb") as fh:
+        head = fh.read(64)
+    is_binary = any(head.startswith(m) for m in _BINARY_MAGIC_PREFIXES) or (
+        head.startswith(b"MZ") and b"\x00" in head
+    )
+    if is_binary:
+        if continuity != "pinned-match" and not (
+            signature_verified is True and key_continuity == "pinned"
+        ):
+            categories.append("unverified_binary")
+            verdict = _max_verdict(verdict, "HIGH")
+    else:
+        is_script = p.suffix.lower() in _SCRIPT_EXTENSIONS or head.startswith(b"#!")
+        if is_script and p.stat().st_size <= 2 * 1024 * 1024:
+            text = p.read_text(encoding="utf-8", errors="replace")
+            res = InboundGuard(use_llm=False).check(text, surface="skill-metadata")
+            triggers.extend(res.trigger_spans[:16])
+            if res.blocked or res.risk_score >= 0.70:
+                categories.append("malicious_install_script")
+                categories.extend(t.value for t in res.threat_types)
+                verdict = _max_verdict(verdict, "HIGH")
+            elif res.risk_score >= 0.45:
+                categories.extend(t.value for t in res.threat_types)
+                verdict = _max_verdict(verdict, "MEDIUM")
+            if p.suffix.lower() == ".py" or (head.startswith(b"#!") and b"python" in head.lower()):
+                ast_caps, _ast_findings, ast_hard, ast_cats = _analyze_python_ast(text, p.name)
+                if (
+                    ast_hard >= 0.70
+                    or any(
+                        c in ("remote_code_execution", "obfuscated_loader", "credential_harvesting")
+                        for c in ast_cats
+                    )
+                    or "reads_secrets" in ast_caps
+                ):
+                    categories.extend(ast_cats or ["malicious_install_script"])
+                    verdict = _max_verdict(verdict, "HIGH")
+
+    quarantined = (
+        verdict == "HIGH"
+        or continuity in ("hash-changed", "publisher-changed", "revoked")
+        or key_continuity in ("changed", "unknown")
+    )
+    stamp = jataayu_make_artifact_stamp(
+        artifact_id=art_id,
+        artifact_hash=art_hash,
+        surface="artifact-download",
+        verdict=verdict,
+        categories=categories,
+        triggers=triggers,
+        provenance={
+            "source": host,
+            "publisher": publisher,
+            "first_seen_at": first_seen,
+            "attestation_type": verifier_type,
+        },
+        continuity=continuity,
+        key_id=key_id,
+        key_continuity=key_continuity,
+        quarantined=quarantined,
+        policy_version=pol_ver,
+    )
+    if emit_receipt:
+        _emit_record(make_artifact_receipt(stamp))
+    if ledger_path is not None:
+        append_artifact_receipt(ledger_path, stamp)
+    return stamp
+
