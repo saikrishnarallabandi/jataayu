@@ -585,16 +585,27 @@ def _resolve_cli_ledger(args, protected_paths: list[Optional[str]] = ()) -> Opti
     from jataayu.ingest import default_fleet_ledger_path
 
     ledger_path = (
-        Path(args.ledger)
+        Path(args.ledger).expanduser()
         if getattr(args, "ledger", None)
         else (default_fleet_ledger_path() if getattr(args, "fleet_ledger", False) else None)
     )
     if ledger_path is not None:
-        lp_resolved = ledger_path.resolve()
         for raw_p in protected_paths:
-            if raw_p and Path(raw_p).resolve() == lp_resolved:
+            if raw_p and _paths_alias(ledger_path, Path(raw_p).expanduser()):
                 raise ValueError(f"--ledger cannot alias input/config path {raw_p!r}")
     return ledger_path
+
+
+def _validate_cli_config_paths(policy_path: Optional[str], registry_path: Optional[str]) -> None:
+    """Validate explicit --policy and --registry flags upfront so CLI exits 1 on config error."""
+    if policy_path:
+        from jataayu.config.policy import load_policy
+
+        load_policy(policy_path)
+    if registry_path:
+        from jataayu.artifacts import load_artifact_registry
+
+        load_artifact_registry(registry_path)
 
 
 def cmd_artifact(args) -> int:
@@ -615,7 +626,10 @@ def cmd_artifact(args) -> int:
                 getattr(args, "lockfile", None),
             ],
         )
-    except ValueError as e:
+        _validate_cli_config_paths(
+            getattr(args, "policy", None), getattr(args, "registry", None)
+        )
+    except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
 
@@ -718,6 +732,11 @@ def cmd_keys(args) -> int:
         return 1
 
     if args.keys_action == "verify":
+        try:
+            _validate_cli_config_paths(None, args.registry)
+        except Exception as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 1
         stamp = jataayu_verify_key_continuity(
             args.source,
             args.key_id,
@@ -770,10 +789,13 @@ def cmd_keys(args) -> int:
 
 def cmd_sandbox(args) -> int:
     """Compile and execute a command inside a declarative sandbox profile (`sandbox run`)."""
+    import subprocess
     from jataayu.execution import SandboxUnavailableError, jataayu_run_sandboxed
 
     try:
-        ledger_path = _resolve_cli_ledger(args, [args.policy])
+        ledger_path = _resolve_cli_ledger(
+            args, [args.policy, args.workspace, args.output_dir]
+        )
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
@@ -797,12 +819,14 @@ def cmd_sandbox(args) -> int:
             emit_receipt=False,
             ledger_path=ledger_path,
         )
-    except (SandboxUnavailableError, ValueError, FileNotFoundError) as e:
+    except (SandboxUnavailableError, ValueError, FileNotFoundError, subprocess.TimeoutExpired) as e:
         print(f"Error: {e}", file=sys.stderr)
-        return 2 if isinstance(e, SandboxUnavailableError) else 1
+        return 2 if isinstance(e, (SandboxUnavailableError, subprocess.TimeoutExpired)) else 1
 
     if args.json or args.dry_run:
         print(json.dumps(result, indent=2))
+    if result.get("timed_out"):
+        return 2
     return 0 if result["dry_run"] else int(result["exit_code"] or 0)
 
 

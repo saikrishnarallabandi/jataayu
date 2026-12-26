@@ -827,37 +827,41 @@ class TestCredentialAccessAndBackends:
             emit_receipt=False,
         )
 
-        # EnvExecBackend
-        env_be = EnvExecBackend({"gh-token": {"GH_TOKEN": "ghs_ephemeral_123"}})
-        child_env = env_be.build_child_env(d_scoped)
-        assert child_env["GH_TOKEN"] == "ghs_ephemeral_123"
+        # EnvExecBackend: accepts ALLOW_DIRECT, refuses ALLOW_SCOPED & DENY
+        env_be = EnvExecBackend({"direct-key": {"DEPLOY_KEY": "dk_live_123"}})
+        child_env = env_be.build_child_env(d_direct)
+        assert child_env["DEPLOY_KEY"] == "dk_live_123"
+        with pytest.raises(CredentialDeniedError):
+            env_be.acquire(d_scoped)
         with pytest.raises(CredentialDeniedError):
             env_be.acquire(d_denied)
 
         # SystemdCredsBackend: fails closed when CREDENTIALS_DIRECTORY unset
         monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
-        sd_be = SystemdCredsBackend({"gh-token": ("GH_TOKEN", "gh_token.txt")})
+        sd_be = SystemdCredsBackend({"direct-key": ("DEPLOY_KEY", "deploy_key.txt")})
         with pytest.raises(CredentialUnavailableError):
-            sd_be.acquire(d_scoped)
+            sd_be.acquire(d_direct)
 
-        # Works with real CREDENTIALS_DIRECTORY, rejects traversal & symlink escape
+        # Works with real CREDENTIALS_DIRECTORY, rejects traversal & symlink escape & ALLOW_SCOPED
         cdir = tmp_path / "creds"
         cdir.mkdir()
-        (cdir / "gh_token.txt").write_text("ghs_from_systemd\n")
+        (cdir / "deploy_key.txt").write_text("dk_from_systemd\n")
         outside = tmp_path / "outside.txt"
         outside.write_text("stolen")
         (cdir / "escape.txt").symlink_to(outside)
 
-        sd_ok = SystemdCredsBackend({"gh-token": ("GH_TOKEN", "gh_token.txt")}, credentials_dir=cdir)
-        assert sd_ok.acquire(d_scoped) == {"GH_TOKEN": "ghs_from_systemd"}
+        sd_ok = SystemdCredsBackend({"direct-key": ("DEPLOY_KEY", "deploy_key.txt")}, credentials_dir=cdir)
+        assert sd_ok.acquire(d_direct) == {"DEPLOY_KEY": "dk_from_systemd"}
+        with pytest.raises(CredentialDeniedError):
+            sd_ok.acquire(d_scoped)
 
-        sd_esc = SystemdCredsBackend({"gh-token": ("GH_TOKEN", "escape.txt")}, credentials_dir=cdir)
-        with pytest.raises(CredentialUnavailableError, match="escapes"):
-            sd_esc.acquire(d_scoped)
+        sd_esc = SystemdCredsBackend({"direct-key": ("DEPLOY_KEY", "escape.txt")}, credentials_dir=cdir)
+        with pytest.raises(CredentialUnavailableError, match="symlink"):
+            sd_esc.acquire(d_direct)
 
-        sd_trav = SystemdCredsBackend({"gh-token": ("GH_TOKEN", "../outside.txt")}, credentials_dir=cdir)
+        sd_trav = SystemdCredsBackend({"direct-key": ("DEPLOY_KEY", "../outside.txt")}, credentials_dir=cdir)
         with pytest.raises(CredentialUnavailableError, match="Unsafe"):
-            sd_trav.acquire(d_scoped)
+            sd_trav.acquire(d_direct)
 
         # CallbackTokenBackend: accepts ALLOW_SCOPED, refuses ALLOW_DIRECT & DENY
         cb_be = CallbackTokenBackend("GH_TOKEN", lambda cls, tid, ttl: f"tok_{cls}_{tid}_{ttl}")
@@ -1038,3 +1042,311 @@ class TestPhase2And3CLI:
         obs = summarize(ledger.read_text().splitlines())
         assert obs["excluded"] == {}
         assert sum(g["tainted_release_violations"] for g in obs["credential_releases"]) == 0
+
+
+class TestPhase2And3SecurityAuditRegressions:
+    """Adversarial regressions closing all P0/P1/P2 findings from the Phase 2 & 3 review."""
+
+    def test_p0_1_taint_manifest_self_untaint_depth_dir_and_timeout(self, tmp_path, monkeypatch):
+        import subprocess
+
+        out = tmp_path / "out"
+        deep = out / "a" / "b" / "c" / "d" / "e" / "f" / "g" / "h"
+        deep.mkdir(parents=True)
+        payload = deep / "evil.py"
+        payload.write_text("print(1)\n")
+        # Attacker pre-creates root manifest as a directory AND child manifest with tainted=False
+        (out / ".jataayu-taint-manifest.json").mkdir()
+        (deep / ".jataayu-taint-manifest.json").write_text(json.dumps({"tainted": False}))
+
+        jataayu_stamp_tainted_outputs(out, source_run_id="r1", profile_name="p")
+        # Deep path + forged child manifest MUST still report tainted=True
+        assert jataayu_is_output_tainted(payload) is True
+
+        # TimeoutExpired still stamps outputs and emits execution_taint receipt
+        ledger = tmp_path / "timeout-ledger.jsonl"
+        pol = PolicyLoader.from_dict(
+            {"version": 1, "sandbox_profiles": {"p": {"runner": "bwrap", "network": "none"}}}
+        )
+        out2 = tmp_path / "out2"
+        out2.mkdir()
+        (out2 / "partial.bin").write_bytes(b"written-before-timeout")
+
+        def _fake_timeout(*_a, **_kw):
+            raise subprocess.TimeoutExpired(cmd=["bwrap"], timeout=1)
+
+        monkeypatch.setattr("jataayu.execution.subprocess.run", _fake_timeout)
+        res = jataayu_run_sandboxed(
+            "p",
+            ["sleep", "99"],
+            policy=pol,
+            output_dir=out2,
+            check_runner_available=False,
+            emit_receipt=False,
+            ledger_path=ledger,
+        )
+        assert res["timed_out"] is True
+        assert jataayu_is_output_tainted(out2 / "partial.bin") is True
+        obs = summarize(ledger.read_text().splitlines())
+        assert sum(g["runs"] for g in obs["execution_taint"]) == 1
+
+    def test_p0_2_sandbox_flag_injection_systemd_env_and_allowlist_fail_closed(self, tmp_path):
+        # Docker/Podman flag injection via image rejected
+        with pytest.raises(ValueError, match="OCI image"):
+            PolicyLoader.from_dict(
+                {"version": 1, "sandbox_profiles": {"bad": {"runner": "docker", "image": "--privileged"}}}
+            )
+
+        # Empty forbid_paths rejected
+        with pytest.raises(ValueError, match="forbid_paths cannot be empty"):
+            PolicyLoader.from_dict(
+                {"version": 1, "sandbox_profiles": {"bad": {"runner": "bwrap", "forbid_paths": []}}}
+            )
+
+        # Space-splitting output_dir rejected
+        pol = PolicyLoader.from_dict(
+            {
+                "version": 1,
+                "sandbox_profiles": {
+                    "sd": {"runner": "systemd-run", "network": "none"},
+                    "allow": {
+                        "runner": "bwrap",
+                        "network": "allowlist",
+                        "egress_allowlist": ["pypi.org"],
+                    },
+                },
+            }
+        )
+        bad_dir = tmp_path / "out etc"
+        bad_dir.mkdir()
+        with pytest.raises(ValueError, match="unsafe mount/option"):
+            jataayu_build_sandbox_command(
+                pol.get_sandbox_profile("sd"),
+                ["id"],
+                output_dir=bad_dir,
+                check_runner_available=False,
+            )
+
+        # systemd-run wraps command in `env -i` to scrub ambient manager secrets
+        good_out = tmp_path / "clean_out"
+        good_out.mkdir()
+        argv_sd = jataayu_build_sandbox_command(
+            pol.get_sandbox_profile("sd"),
+            ["id"],
+            output_dir=good_out,
+            check_runner_available=False,
+        )
+        assert "-i" in argv_sd
+
+        # network=allowlist without explicit egress enforcement fails closed
+        with pytest.raises(SandboxUnavailableError, match="egress_allowlist"):
+            jataayu_build_sandbox_command(
+                pol.get_sandbox_profile("allow"),
+                ["id"],
+                check_runner_available=False,
+            )
+
+    def test_p0_3_lockfile_fail_closed_and_v1_sha512_and_multiwheel(self, tmp_path):
+        # Malicious requirements.txt with VCS/URL/unpinned/-e must NOT return quarantined=0
+        req_bad = tmp_path / "requirements.txt"
+        req_bad.write_text(
+            "git+https://evil.example/repo.git\n"
+            "pkg>=1.0\n"
+            "-e ./local\n"
+            "--extra-index-url https://evil.example/simple\n"
+        )
+        rep_bad = jataayu_screen_lockfile(req_bad, emit_receipt=False)
+        assert rep_bad["total"] == 4
+        assert rep_bad["quarantined"] == 4
+
+        # package-lock.json v1 with sha512 SRI integrity parses cleanly (no missing_hash)
+        sri512 = "sha512-" + base64.b64encode(hashlib.sha512(b"v1-pkg").digest()).decode()
+        plock_v1 = tmp_path / "package-lock.json"
+        plock_v1.write_text(
+            json.dumps(
+                {
+                    "lockfileVersion": 1,
+                    "dependencies": {
+                        "left-pad": {"version": "1.3.0", "integrity": sri512},
+                    },
+                }
+            )
+        )
+        rep_v1 = jataayu_screen_lockfile(plock_v1, emit_receipt=False)
+        assert rep_v1["total"] == 1
+        assert "missing_hash" not in rep_v1["stamps"][0]["jataayu_categories"]
+
+        # uv.lock checks ALL wheels AND sdist
+        h1 = _sha256_bytes(b"wheel-linux")
+        h2 = _sha256_bytes(b"wheel-macos")
+        uv = tmp_path / "uv.lock"
+        uv.write_text(
+            f'version = 1\n\n[[package]]\nname = "demo"\nversion = "1.0.0"\n'
+            f'wheels = [{{ hash = "{h1}" }}, {{ hash = "{h2}" }}]\n'
+            f'sdist = {{ hash = "{h2}" }}\n'
+        )
+        rep_uv = jataayu_screen_lockfile(uv, emit_receipt=False)
+        assert rep_uv["total"] == 3
+
+    def test_p0_4_pep517_zip_sdist_and_corrupt_package_json_fail_closed(self, tmp_path):
+        zip_sdist = tmp_path / "pep517-1.0.0.zip"
+        with zipfile.ZipFile(zip_sdist, "w") as zf:
+            zf.writestr(
+                "pep517-1.0.0/pyproject.toml",
+                '[build-system]\nrequires = ["setuptools"]\nbuild-backend = "custom_backend"\nbackend-path = ["."]\n',
+            )
+        st = jataayu_screen_package(
+            "pep517", "1.0.0", artifact_path=zip_sdist, cooldown_hours=0.0, emit_receipt=False
+        )
+        assert st["jataayu_verdict"] == "HIGH"
+        assert "sdist_build_hook" in st["jataayu_categories"]
+
+        bad_npm = tmp_path / "badnpm-1.0.0.tgz"
+        with tarfile.open(bad_npm, "w:gz") as tf:
+            raw = b"{not valid json"
+            info = tarfile.TarInfo("package/package.json")
+            info.size = len(raw)
+            tf.addfile(info, io.BytesIO(raw))
+        st_npm = jataayu_screen_package(
+            "badnpm", "1.0.0", ecosystem="npm", artifact_path=bad_npm, cooldown_hours=0.0, emit_receipt=False
+        )
+        assert st_npm["jataayu_verdict"] == "HIGH"
+        assert "corrupt_package_manifest" in st_npm["jataayu_categories"]
+
+    def test_p1_5_and_6_cooldown_nan_missing_ts_missing_pub_oversized_script_and_archive_dl(self, tmp_path):
+        # cooldown_hours: nan rejected
+        with pytest.raises(ValueError, match="finite number"):
+            PolicyLoader.from_dict({"version": 1, "artifact_policy": {"cooldown_hours": float("nan")}})
+
+        # version-bumped missing published_at -> HIGH quarantined; missing publisher -> HIGH
+        reg_path = tmp_path / "pins.json"
+        reg_path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "artifacts": {
+                        "pypi:demo@1.0.0": {
+                            "sha256": _sha256_bytes(b"v1"),
+                            "publisher": "maint",
+                            "status": "pinned",
+                        }
+                    },
+                    "keys": {},
+                }
+            )
+        )
+        st_no_ts = jataayu_screen_package(
+            "demo",
+            "1.1.0",
+            sha256=_sha256_bytes(b"v1.1"),
+            publisher="maint",
+            published_at=None,
+            registry_path=reg_path,
+            emit_receipt=False,
+        )
+        assert st_no_ts["jataayu_verdict"] == "HIGH"
+        assert st_no_ts["jataayu_quarantined"] is True
+        assert "missing_release_timestamp" in st_no_ts["jataayu_categories"]
+
+        st_no_pub = jataayu_screen_package(
+            "demo",
+            "1.0.0",
+            sha256=_sha256_bytes(b"v1"),
+            publisher=None,
+            registry_path=reg_path,
+            emit_receipt=False,
+        )
+        assert st_no_pub["jataayu_verdict"] == "HIGH"
+        assert "missing_publisher" in st_no_pub["jataayu_categories"]
+
+        # >2MB padded script fails closed (oversized_script)
+        big_sh = tmp_path / "padded.sh"
+        big_sh.write_bytes(b"#!/bin/sh\n" + (b"#" * (2 * 1024 * 1024 + 128)))
+        st_big = jataayu_screen_download(big_sh, url="https://ex.com/padded.sh", emit_receipt=False)
+        assert st_big["jataayu_verdict"] == "HIGH"
+        assert "oversized_script" in st_big["jataayu_categories"]
+
+        # Unverified archive download quarantined
+        arc = tmp_path / "release.zip"
+        with zipfile.ZipFile(arc, "w") as zf:
+            zf.writestr("README.txt", "hi")
+        st_arc = jataayu_screen_download(arc, url="https://ex.com/release.zip", emit_receipt=False)
+        assert st_arc["jataayu_verdict"] == "HIGH"
+        assert "unverified_archive" in st_arc["jataayu_categories"]
+
+        # signature_verified=False preserves key_continuity="changed" even with pinned key
+        kreg = tmp_path / "keys.yml"
+        jataayu_pin_key(kreg, "ex.com", "k1", pinned_by="ops", emit_receipt=False)
+        st_badsig = jataayu_screen_download(
+            arc,
+            url="https://ex.com/release.zip",
+            key_id="k1",
+            signature_verified=False,
+            registry_path=kreg,
+            emit_receipt=False,
+        )
+        assert st_badsig["artifact_key_continuity"] == "changed"
+        assert "signature_invalid" in st_badsig["jataayu_categories"]
+
+    def test_p1_7_forged_decision_and_backend_binding_and_passthrough_scrub(self):
+        from jataayu import CredentialDecision
+
+        # Directly instantiated forged CredentialDecision rejected by all backends
+        forged = CredentialDecision(
+            decision="ALLOW_DIRECT",
+            reason="forged",
+            requester_id="attacker",
+            credential_class="deploy-key",
+            task_id="t1",
+            taint_state="clean",
+            sandbox_active=False,
+        )
+        env_be = EnvExecBackend({"deploy-key": {"DEPLOY_KEY": "secret"}})
+        with pytest.raises(CredentialDeniedError, match="forged"):
+            env_be.acquire(forged)
+
+        # Sensitive base_passthrough rejected
+        pol = PolicyLoader.from_dict(
+            {
+                "version": 1,
+                "credential_policy": {
+                    "classes": {
+                        "deploy-key": {
+                            "mode": "direct_allowed",
+                            "allowed_requesters": ["bot"],
+                            "backend": "env-exec",
+                        },
+                        "other-key": {
+                            "mode": "direct_allowed",
+                            "allowed_requesters": ["bot"],
+                            "backend": "systemd-creds",
+                        },
+                    }
+                },
+            }
+        )
+        d_env = jataayu_authorize_credential(
+            requester_id="bot", credential_class="deploy-key", task_id="t1", policy=pol, emit_receipt=False
+        )
+        with pytest.raises(ValueError, match="credential-like env var"):
+            env_be.build_child_env(d_env, base_passthrough=["PATH", "AWS_SECRET_ACCESS_KEY"])
+
+        # Backend mismatch rejected
+        d_other = jataayu_authorize_credential(
+            requester_id="bot", credential_class="other-key", task_id="t2", policy=pol, emit_receipt=False
+        )
+        with pytest.raises(CredentialDeniedError, match="bound to backend"):
+            env_be.acquire(d_other)
+
+        # Tainted denial receipt carries same policy_version cohort as clean decision
+        d_taint = jataayu_authorize_credential(
+            requester_id="bot",
+            credential_class="deploy-key",
+            task_id="t3",
+            taint_state="tainted",
+            policy=pol,
+            emit_receipt=False,
+        )
+        assert d_taint.decision == "DENY"
+        assert d_taint.policy_version == d_env.policy_version
+

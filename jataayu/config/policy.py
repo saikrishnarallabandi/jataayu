@@ -283,6 +283,8 @@ _SENSITIVE_ENV_RE = re.compile(
     re.IGNORECASE,
 )
 _HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?\Z")
+_OCI_IMAGE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/@:-]{0,255}\Z")
+_UNSAFE_MOUNT_CHARS_RE = re.compile(r"[\x00-\x1f\x7f\s,:]")
 
 
 @dataclass(frozen=True)
@@ -437,8 +439,15 @@ def _parse_sandbox_profile(name: Any, cfg: Any, where: str) -> SandboxProfile:
 
     writable_output_dir = cfg.get("writable_output_dir")
     if writable_output_dir is not None:
-        if not isinstance(writable_output_dir, str) or not writable_output_dir.strip():
-            raise ValueError(f"{where}: writable_output_dir must be a non-empty string")
+        if (
+            not isinstance(writable_output_dir, str)
+            or not writable_output_dir.strip()
+            or writable_output_dir.strip().startswith("-")
+            or _UNSAFE_MOUNT_CHARS_RE.search(writable_output_dir.strip())
+        ):
+            raise ValueError(
+                f"{where}: writable_output_dir must be a safe path without whitespace, ':', ',', or leading '-'"
+            )
         writable_output_dir = writable_output_dir.strip()
 
     stamp_outputs_tainted = (
@@ -450,22 +459,54 @@ def _parse_sandbox_profile(name: Any, cfg: Any, where: str) -> SandboxProfile:
         readonly_binds = _string_list(cfg.get("readonly_binds"), where, "readonly_binds")
     else:
         readonly_binds = ["/usr", "/lib", "/lib64", "/bin"]
+    for ro in readonly_binds:
+        if (
+            not ro
+            or ro.startswith("-")
+            or not (ro.startswith("/") or ro.startswith("~/"))
+            or _UNSAFE_MOUNT_CHARS_RE.search(ro)
+        ):
+            raise ValueError(
+                f"{where}: readonly_binds entry {ro!r} must be an absolute path without whitespace, ':', ',', or leading '-'"
+            )
+
     if "forbid_paths" in cfg:
         forbid_paths = _string_list(cfg.get("forbid_paths"), where, "forbid_paths")
+        if not forbid_paths:
+            raise ValueError(
+                f"{where}: forbid_paths cannot be empty — credential directories must remain protected"
+            )
     else:
         forbid_paths = ["~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh"]
+    for fb in forbid_paths:
+        if (
+            not fb
+            or fb.startswith("-")
+            or _UNSAFE_MOUNT_CHARS_RE.search(fb)
+        ):
+            raise ValueError(
+                f"{where}: forbid_paths entry {fb!r} must be a safe path without whitespace, ':', ',', or leading '-'"
+            )
 
     image = cfg.get("image")
     if image is not None:
-        if not isinstance(image, str) or not image.strip() or any(c.isspace() for c in image.strip()):
-            raise ValueError(f"{where}: image must be a non-empty whitespace-free container ref")
+        if not isinstance(image, str) or not _OCI_IMAGE_RE.fullmatch(image.strip()):
+            raise ValueError(
+                f"{where}: image must be a valid OCI image reference not starting with '-', got {image!r}"
+            )
         image = image.strip()
     if runner in ("docker", "podman") and not image:
         raise ValueError(f"{where}: runner={runner!r} requires a non-empty `image`")
 
     workdir = cfg.get("workdir", "/work")
-    if not isinstance(workdir, str) or not workdir.startswith("/"):
-        raise ValueError(f"{where}: workdir must be an absolute path starting with '/', got {workdir!r}")
+    if (
+        not isinstance(workdir, str)
+        or not workdir.startswith("/")
+        or _UNSAFE_MOUNT_CHARS_RE.search(workdir)
+    ):
+        raise ValueError(
+            f"{where}: workdir must be a safe absolute path starting with '/', got {workdir!r}"
+        )
 
     return SandboxProfile(
         name=name.strip(),
@@ -551,8 +592,13 @@ def _parse_credential_policy(raw: Any, where: str) -> CredentialPolicy:
         desc = cfg.get("description", "")
         if not isinstance(desc, str):
             raise ValueError(f"{cwhere}: description must be a string")
-        classes[cls_name.strip()] = CredentialClassRule(
-            name=cls_name.strip(),
+        norm_cls = cls_name.strip()
+        if norm_cls in classes:
+            raise ValueError(
+                f"{where}.classes: duplicate credential class name {norm_cls!r}"
+            )
+        classes[norm_cls] = CredentialClassRule(
+            name=norm_cls,
             mode=mode,
             allowed_requesters=tuple(allowed),
             max_ttl_seconds=ttl,
@@ -575,9 +621,18 @@ def _parse_artifact_policy(raw: Any, where: str) -> ArtifactPolicy:
                 f"{where}: unrecognized artifact_policy key {key!r}.{hint} "
                 f"Accepted keys: {', '.join(sorted(_RECOGNIZED_ARTIFACT_POLICY_KEYS))}."
             )
+    import math
+
     cd = raw.get("cooldown_hours", 72.0)
-    if isinstance(cd, bool) or not isinstance(cd, (int, float)) or cd < 0 or cd > 8760:
-        raise ValueError(f"{where}: cooldown_hours must be a number in [0, 8760], got {cd!r}")
+    if (
+        isinstance(cd, bool)
+        or not isinstance(cd, (int, float))
+        or not math.isfinite(float(cd))
+        or not (0.0 <= float(cd) <= 8760.0)
+    ):
+        raise ValueError(
+            f"{where}: cooldown_hours must be a finite number in [0, 8760], got {cd!r}"
+        )
     allow_sdist = (
         require_bool(raw["allow_sdist"], where, "allow_sdist") if "allow_sdist" in raw else False
     )
@@ -1529,6 +1584,7 @@ class PolicyLoader:
         merged_ingest_norm: dict[str, str] = {}
         defaults_source = ""
         artifact_policy_source = ""
+        cred_default_backend_source = ""
         for yaml_file in sorted(directory.glob("*.y*ml")):
             raw = PolicyLoader._load_yaml(str(yaml_file))
             if not isinstance(raw, dict):
@@ -1582,12 +1638,18 @@ class PolicyLoader:
                 merged_ingest_norm[norm_key] = parsed_surf.name
                 merged["ingest_surfaces"][parsed_surf.name] = parsed_surf.to_dict()
             if "sandbox_profiles" in raw:
+                seen_file_profiles: set[str] = set()
                 for pname, pcfg in _mapping_section(
                     raw, "sandbox_profiles", str(yaml_file)
                 ).items():
                     parsed_p = _parse_sandbox_profile(
                         pname, pcfg, f"{yaml_file}: sandbox_profiles.{pname}"
                     )
+                    if parsed_p.name in seen_file_profiles:
+                        raise ValueError(
+                            f"{yaml_file}: sandbox_profiles: duplicate profile name {parsed_p.name!r}"
+                        )
+                    seen_file_profiles.add(parsed_p.name)
                     if parsed_p.name in merged["sandbox_profiles"]:
                         _logger.warning(
                             "Policy directory %s: sandbox_profile %r is defined in multiple files — "
@@ -1602,7 +1664,17 @@ class PolicyLoader:
                     raw["credential_policy"], f"{yaml_file}: credential_policy"
                 )
                 if cp.default_backend is not None:
-                    merged["credential_policy"]["default_backend"] = cp.default_backend
+                    if "default_backend" in merged["credential_policy"]:
+                        _logger.warning(
+                            "Policy directory %s: %s defines credential_policy.default_backend "
+                            "that is IGNORED — %s was loaded first and wins.",
+                            directory,
+                            yaml_file.name,
+                            cred_default_backend_source,
+                        )
+                    else:
+                        merged["credential_policy"]["default_backend"] = cp.default_backend
+                        cred_default_backend_source = yaml_file.name
                 for cname, crule in cp.classes.items():
                     if cname in merged["credential_policy"]["classes"]:
                         _logger.warning(
@@ -1695,6 +1767,8 @@ class PolicyLoader:
         sandbox_profiles: dict[str, SandboxProfile] = {}
         for pname, pcfg in _mapping_section(raw, "sandbox_profiles").items():
             parsed_p = _parse_sandbox_profile(pname, pcfg, f"sandbox_profiles.{pname}")
+            if parsed_p.name in sandbox_profiles:
+                raise ValueError(f"sandbox_profiles: duplicate profile name {parsed_p.name!r}")
             sandbox_profiles[parsed_p.name] = parsed_p
 
         credential_policy = _parse_credential_policy(

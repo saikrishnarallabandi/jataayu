@@ -576,8 +576,9 @@ def _evaluate_continuity(
         return "revoked", ["artifact_revoked"], pin.first_seen_at, pin.key_id
     if pin.sha256 != artifact_hash:
         return "hash-changed", ["hash_mismatch"], pin.first_seen_at, pin.key_id
-    if pin.publisher is not None and publisher is not None and pin.publisher != publisher:
-        return "publisher-changed", ["publisher_changed"], pin.first_seen_at, pin.key_id
+    if pin.publisher is not None and (publisher is None or pin.publisher != publisher):
+        cat = "missing_publisher" if publisher is None else "publisher_changed"
+        return "publisher-changed", [cat], pin.first_seen_at, pin.key_id
     if pin.status == "quarantined":
         return "pinned-match", ["registry_quarantined"], pin.first_seen_at, pin.key_id
     return "pinned-match", [], pin.first_seen_at, pin.key_id
@@ -1040,10 +1041,14 @@ def jataayu_audit_loaded_artifacts(
 
 _PEP503_RE = re.compile(r"[-_.]+")
 _VALID_ECOSYSTEMS = ("pypi", "npm", "conda", "cargo", "go", "generic")
-_SCRIPT_EXTENSIONS = frozenset({".sh", ".bash", ".zsh", ".dash", ".py", ".ps1", ".js", ".mjs", ".cjs", ".rb", ".pl"})
+_SCRIPT_EXTENSIONS = frozenset(
+    {".sh", ".bash", ".zsh", ".dash", ".py", ".pyw", ".ps1", ".js", ".mjs", ".cjs", ".rb", ".pl"}
+)
 _NPM_LIFECYCLE_HOOKS = frozenset({"preinstall", "install", "postinstall", "prepare", "preuninstall", "postuninstall"})
 _MAX_PKG_ARCHIVE_MEMBERS = 512
 _MAX_PKG_ARCHIVE_BYTES = 256 * 1024
+_MAX_PKG_ARCHIVE_TOTAL_UNCOMPRESSED = 10_000_000
+_SHA512_RE = re.compile(r"^sha512:[0-9a-fA-F]{128}\Z")
 
 
 def _norm_pkg_name(name: str, ecosystem: str) -> str:
@@ -1087,23 +1092,32 @@ def _normalize_optional_sha256(value: Optional[str]) -> Optional[str]:
         return f"sha256:{s.lower()}"
     if _SHA256_RE.fullmatch(s):
         return s.lower()
+    if _SHA512_RE.fullmatch(s):
+        return s.lower()
+    return None
+
+
+def _sri_to_digest(integrity: str) -> Optional[str]:
+    """Convert an SRI 'sha256-<b64>' or 'sha512-<b64>' digest to '<algo>:<hex>'."""
+    import base64
+
+    s = (integrity or "").strip()
+    for prefix, algo, nbytes in (("sha256-", "sha256", 32), ("sha512-", "sha512", 64)):
+        if s.startswith(prefix):
+            try:
+                raw = base64.b64decode(s[len(prefix) :], validate=True)
+            except Exception:
+                return None
+            if len(raw) != nbytes:
+                return None
+            return f"{algo}:{raw.hex()}"
     return None
 
 
 def _sri_to_sha256(integrity: str) -> Optional[str]:
-    """Convert an SRI 'sha256-<base64>' digest to 'sha256:<hex>' (returns None for other algos)."""
-    import base64
-
-    s = (integrity or "").strip()
-    if not s.startswith("sha256-"):
-        return None
-    try:
-        raw = base64.b64decode(s[len("sha256-") :], validate=True)
-    except Exception:
-        return None
-    if len(raw) != 32:
-        return None
-    return f"sha256:{raw.hex()}"
+    """Backwards-compatible helper returning 'sha256:<hex>' or None."""
+    d = _sri_to_digest(integrity)
+    return d if (d and d.startswith("sha256:")) else None
 
 
 def jataayu_verify_key_continuity(
@@ -1340,6 +1354,10 @@ def jataayu_pin_key(
 def _inspect_package_archive(path: Path) -> tuple[bool, bool, list[str], list[dict]]:
     """Safely inspect a local wheel/sdist/npm tarball for build hooks & malicious scripts.
 
+    Uses streaming bounded reads (preventing zip/tar OOM bombs), lazy tar iteration,
+    checks FIFOs/devices/symlinks/traversal, detects PEP 517 `pyproject.toml` build hooks
+    and `.zip` sdists, and fails closed on corrupt `package.json`/`pyproject.toml`.
+
     Returns `(is_sdist, has_build_hooks, extra_categories, trigger_spans)`.
     """
     import tarfile
@@ -1347,6 +1365,11 @@ def _inspect_package_archive(path: Path) -> tuple[bool, bool, list[str], list[di
 
     from jataayu.guards.inbound import InboundGuard
     from jataayu.guards.skill_vet import _analyze_python_ast
+
+    try:
+        import tomllib  # type: ignore[import-not-found]
+    except ImportError:  # pragma: no cover
+        import tomli as tomllib  # type: ignore[import-not-found]
 
     is_sdist = False
     has_hooks = False
@@ -1361,30 +1384,65 @@ def _inspect_package_archive(path: Path) -> tuple[bool, bool, list[str], list[di
         parts = [p for p in norm.split("/") if p]
         return ".." not in parts
 
-    def _screen_script_text(text: str, *, is_python: bool) -> None:
+    def _screen_script_text(text: str, *, is_python: bool, rel_name: str = "setup.py") -> None:
         res = guard.check(text, surface="skill-metadata")
         if res.risk_score >= 0.70 or res.blocked:
             cats.append("malicious_build_script")
             triggers.extend(res.trigger_spans[:8])
         if is_python:
-            ast_caps, _ast_findings, ast_hard, ast_cats = _analyze_python_ast(text, "setup.py")
+            ast_caps, _ast_findings, ast_hard, ast_cats = _analyze_python_ast(text, rel_name)
             if (
                 ast_hard >= 0.70
+                or "exec" in ast_caps
+                or "reads_secrets" in ast_caps
                 or any(
                     c in ("remote_code_execution", "obfuscated_loader", "credential_harvesting")
                     for c in ast_cats
                 )
-                or "reads_secrets" in ast_caps
             ):
                 cats.extend(ast_cats or ["malicious_build_script"])
 
+    def _inspect_pyproject(data: bytes) -> None:
+        nonlocal is_sdist, has_hooks
+        is_sdist = True
+        try:
+            parsed = tomllib.loads(data.decode("utf-8", errors="strict"))
+        except Exception:
+            has_hooks = True
+            cats.append("corrupt_package_manifest")
+            return
+        bs = parsed.get("build-system") if isinstance(parsed, dict) else None
+        if isinstance(bs, dict):
+            if bs.get("build-backend") or bs.get("backend-path") or bs.get("requires"):
+                has_hooks = True
+
+    def _inspect_package_json(data: bytes) -> None:
+        nonlocal has_hooks
+        try:
+            pkg_meta = json.loads(data.decode("utf-8", errors="strict"))
+        except Exception:
+            has_hooks = True
+            cats.append("corrupt_package_manifest")
+            return
+        if not isinstance(pkg_meta, dict):
+            has_hooks = True
+            cats.append("corrupt_package_manifest")
+            return
+        scripts = pkg_meta.get("scripts")
+        if isinstance(scripts, dict):
+            for hk in _NPM_LIFECYCLE_HOOKS:
+                if hk in scripts and isinstance(scripts[hk], str):
+                    has_hooks = True
+                    _screen_script_text(scripts[hk], is_python=False, rel_name="package.json")
+
     name_lower = path.name.lower()
-    if name_lower.endswith(".whl"):
-        is_sdist = False
-    elif name_lower.endswith((".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar")):
+    is_wheel = name_lower.endswith(".whl")
+    if name_lower.endswith((".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar")):
         is_sdist = True
 
     total_read = 0
+    total_uncompressed = 0
+
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path, "r") as zf:
             infos = zf.infolist()
@@ -1399,69 +1457,88 @@ def _inspect_package_archive(path: Path) -> tuple[bool, bool, list[str], list[di
                 if ((info.external_attr >> 16) & 0o170000) == 0o120000:
                     cats.append("archive_symlink")
                     return is_sdist, True, cats, triggers
+                total_uncompressed += max(0, info.file_size)
+                if total_uncompressed > _MAX_PKG_ARCHIVE_TOTAL_UNCOMPRESSED:
+                    cats.append("oversized_package_archive")
+                    return is_sdist, True, cats, triggers
+                if info.is_dir():
+                    continue
                 base = Path(info.filename).name.lower()
-                if base == "setup.py":
+                if base == "pkg-info" and not is_wheel:
                     is_sdist = True
-                    has_hooks = True
-                    if total_read < _MAX_PKG_ARCHIVE_BYTES:
-                        data = zf.read(info)[: (_MAX_PKG_ARCHIVE_BYTES - total_read)]
-                        total_read += len(data)
-                        _screen_script_text(data.decode("utf-8", errors="replace"), is_python=True)
-                elif base == "package.json" and total_read < _MAX_PKG_ARCHIVE_BYTES:
-                    data = zf.read(info)[: (_MAX_PKG_ARCHIVE_BYTES - total_read)]
+                if base in ("setup.py", "pyproject.toml", "package.json"):
+                    budget = _MAX_PKG_ARCHIVE_BYTES - total_read
+                    if budget <= 0 or info.file_size > _MAX_PKG_ARCHIVE_BYTES:
+                        cats.append("oversized_package_manifest")
+                        return is_sdist, True, cats, triggers
+                    with zf.open(info, "r") as zfh:
+                        data = zfh.read(budget + 1)
+                    if len(data) > budget:
+                        cats.append("oversized_package_manifest")
+                        return is_sdist, True, cats, triggers
                     total_read += len(data)
-                    try:
-                        pkg_meta = json.loads(data.decode("utf-8", errors="replace"))
-                        scripts = pkg_meta.get("scripts") if isinstance(pkg_meta, dict) else None
-                        if isinstance(scripts, dict):
-                            for hk in _NPM_LIFECYCLE_HOOKS:
-                                if hk in scripts and isinstance(scripts[hk], str):
-                                    has_hooks = True
-                                    _screen_script_text(scripts[hk], is_python=False)
-                    except Exception:
-                        pass
+                    if base == "setup.py":
+                        is_sdist = True
+                        has_hooks = True
+                        _screen_script_text(
+                            data.decode("utf-8", errors="replace"), is_python=True, rel_name=info.filename
+                        )
+                    elif base == "pyproject.toml" and not is_wheel:
+                        _inspect_pyproject(data)
+                    elif base == "package.json":
+                        _inspect_package_json(data)
     elif tarfile.is_tarfile(path):
         with tarfile.open(path, "r:*") as tf:
-            members = tf.getmembers()
-            if len(members) > _MAX_PKG_ARCHIVE_MEMBERS:
-                cats.append("oversized_package_archive")
-                return is_sdist, True, cats, triggers
-            for member in members:
+            for idx, member in enumerate(tf):
+                if idx >= _MAX_PKG_ARCHIVE_MEMBERS:
+                    cats.append("oversized_package_archive")
+                    return is_sdist, True, cats, triggers
                 if not _safe_member_name(member.name):
                     cats.append("archive_path_traversal")
                     return is_sdist, True, cats, triggers
-                if member.issym() or member.islnk() or member.isdev():
+                if (
+                    member.issym()
+                    or member.islnk()
+                    or member.isdev()
+                    or member.isfifo()
+                    or member.ischr()
+                    or member.isblk()
+                ):
                     cats.append("archive_unsafe_member")
+                    return is_sdist, True, cats, triggers
+                total_uncompressed += max(0, member.size)
+                if total_uncompressed > _MAX_PKG_ARCHIVE_TOTAL_UNCOMPRESSED:
+                    cats.append("oversized_package_archive")
                     return is_sdist, True, cats, triggers
                 if not member.isfile():
                     continue
                 base = Path(member.name).name.lower()
-                if base == "setup.py":
+                if base == "pkg-info":
                     is_sdist = True
-                    has_hooks = True
-                    if total_read < _MAX_PKG_ARCHIVE_BYTES:
-                        fh = tf.extractfile(member)
-                        if fh is not None:
-                            data = fh.read(_MAX_PKG_ARCHIVE_BYTES - total_read)
-                            total_read += len(data)
-                            _screen_script_text(
-                                data.decode("utf-8", errors="replace"), is_python=True
-                            )
-                elif base == "package.json" and total_read < _MAX_PKG_ARCHIVE_BYTES:
+                if base in ("setup.py", "pyproject.toml", "package.json"):
+                    budget = _MAX_PKG_ARCHIVE_BYTES - total_read
+                    if budget <= 0 or member.size > _MAX_PKG_ARCHIVE_BYTES:
+                        cats.append("oversized_package_manifest")
+                        return is_sdist, True, cats, triggers
                     fh = tf.extractfile(member)
                     if fh is not None:
-                        data = fh.read(_MAX_PKG_ARCHIVE_BYTES - total_read)
+                        data = fh.read(budget + 1)
+                        if len(data) > budget:
+                            cats.append("oversized_package_manifest")
+                            return is_sdist, True, cats, triggers
                         total_read += len(data)
-                        try:
-                            pkg_meta = json.loads(data.decode("utf-8", errors="replace"))
-                            scripts = pkg_meta.get("scripts") if isinstance(pkg_meta, dict) else None
-                            if isinstance(scripts, dict):
-                                for hk in _NPM_LIFECYCLE_HOOKS:
-                                    if hk in scripts and isinstance(scripts[hk], str):
-                                        has_hooks = True
-                                        _screen_script_text(scripts[hk], is_python=False)
-                        except Exception:
-                            pass
+                        if base == "setup.py":
+                            is_sdist = True
+                            has_hooks = True
+                            _screen_script_text(
+                                data.decode("utf-8", errors="replace"),
+                                is_python=True,
+                                rel_name=member.name,
+                            )
+                        elif base == "pyproject.toml":
+                            _inspect_pyproject(data)
+                        elif base == "package.json":
+                            _inspect_package_json(data)
     return is_sdist, has_hooks, list(dict.fromkeys(cats)), triggers
 
 
@@ -1566,15 +1643,16 @@ def jataayu_screen_package(
     if artifact_path is not None:
         try:
             p = Path(artifact_path)
+            if p.is_symlink() or not p.is_file():
+                raise ValueError(f"artifact_path must be a regular non-symlink file: {p}")
             computed_hash = hash_artifact_path(p)
-            if p.is_file():
-                arc_sdist, arc_hooks, arc_cats, arc_triggers = _inspect_package_archive(p)
-                det_sdist = det_sdist or arc_sdist
-                det_hooks = det_hooks or arc_hooks
-                categories.extend(arc_cats)
-                triggers.extend(arc_triggers)
-                if arc_cats:
-                    verdict = _max_verdict(verdict, "HIGH")
+            arc_sdist, arc_hooks, arc_cats, arc_triggers = _inspect_package_archive(p)
+            det_sdist = det_sdist or arc_sdist
+            det_hooks = det_hooks or arc_hooks
+            categories.extend(arc_cats)
+            triggers.extend(arc_triggers)
+            if arc_cats:
+                verdict = _max_verdict(verdict, "HIGH")
         except Exception as exc:
             stamp = jataayu_make_artifact_stamp(
                 artifact_id=art_id,
@@ -1623,9 +1701,9 @@ def jataayu_screen_package(
         if prior_pins:
             continuity = "version-bumped"
             prior_pubs = {p.publisher for p in prior_pins if p.publisher}
-            if publisher is not None and prior_pubs and publisher not in prior_pubs:
+            if prior_pubs and (publisher is None or publisher not in prior_pubs):
                 continuity = "publisher-changed"
-                categories.append("publisher_changed")
+                categories.append("missing_publisher" if publisher is None else "publisher_changed")
                 verdict = _max_verdict(verdict, "HIGH")
 
     if continuity in ("hash-changed", "publisher-changed", "revoked"):
@@ -1650,8 +1728,9 @@ def jataayu_screen_package(
                 categories.append("invalid_release_timestamp")
                 verdict = _max_verdict(verdict, "HIGH")
             else:
+                # Fail-closed when cooldown is active and index timestamp is unavailable (PRD §5.5)
                 categories.append("missing_release_timestamp")
-                verdict = _max_verdict(verdict, "MEDIUM")
+                verdict = _max_verdict(verdict, "HIGH")
         else:
             age_hours = (now_utc - pub_dt).total_seconds() / 3600.0
             if age_hours < eff_cooldown:
@@ -1735,37 +1814,104 @@ def jataayu_screen_lockfile(
     emit_receipt: bool = True,
     ledger_path: Optional[Union[str, Path]] = None,
 ) -> dict[str, Any]:
-    """Parse and screen every dependency in a lockfile (`requirements.txt`, `package-lock.json`, `uv.lock`)."""
+    """Parse and screen every dependency in a lockfile (`requirements.txt`, `package-lock.json`, `uv.lock`).
+
+    Fail-closed:
+      - Unpinned, VCS/URL, `-e`/`-r`/`--extra-index-url`, or unrecognized requirement lines
+        produce explicit quarantined HIGH stamps instead of being silently skipped.
+      - Supports `package-lock.json` v1 (`dependencies`) and v2/v3 (`packages`), plus both
+        `sha256-` and `sha512-` SRI integrity digests.
+      - Inspects EVERY wheel and sdist entry in `uv.lock`.
+      - Empty or unparseable lockfiles emit a fail-closed quarantined stamp.
+    """
     p = Path(lockfile_path)
     if not p.is_file():
         raise FileNotFoundError(f"Lockfile not found: {p}")
 
     entries: list[dict[str, Any]] = []
+    violation_stamps: list[dict[str, Any]] = []
     name_lower = p.name.lower()
+
+    def _quarantine_entry(art_id: str, category: str, src: str) -> dict[str, Any]:
+        st = jataayu_make_artifact_stamp(
+            artifact_id=art_id,
+            artifact_hash=f"sha256:{hashlib.sha256(art_id.encode('utf-8')).hexdigest()}",
+            surface="artifact-package",
+            verdict="HIGH",
+            categories=[category],
+            provenance={"source": src},
+            continuity="new",
+            key_continuity="unsigned",
+            quarantined=True,
+        )
+        if emit_receipt:
+            _emit_record(make_artifact_receipt(st))
+        if ledger_path is not None:
+            append_artifact_receipt(ledger_path, st)
+        return st
 
     if name_lower == "package-lock.json" or p.suffix.lower() == ".json":
         raw = json.loads(p.read_text(encoding="utf-8"))
         packages = raw.get("packages") if isinstance(raw, dict) else None
         if isinstance(packages, dict):
             for pkg_path, meta in packages.items():
-                if not pkg_path or not isinstance(meta, dict):
+                if not pkg_path:
+                    continue  # root workspace entry ""
+                if not isinstance(meta, dict):
+                    violation_stamps.append(
+                        _quarantine_entry(f"npm:{pkg_path}", "malformed_lockfile_entry", "package-lock")
+                    )
                     continue
                 pkg_name = meta.get("name") or pkg_path.split("node_modules/")[-1]
-                ver = str(meta.get("version") or "")
+                ver = str(meta.get("version") or "").strip()
                 if not pkg_name or not ver:
+                    violation_stamps.append(
+                        _quarantine_entry(
+                            f"npm:{pkg_name or pkg_path}", "missing_package_version", "package-lock"
+                        )
+                    )
                     continue
                 integrity = str(meta.get("integrity") or "")
-                sha = _sri_to_sha256(integrity)
+                digest = _sri_to_digest(integrity)
                 has_install_script = bool(meta.get("hasInstallScript", False))
                 entries.append(
                     {
                         "name": pkg_name,
                         "version": ver,
-                        "sha256": sha,
+                        "sha256": digest,
                         "ecosystem": "npm",
                         "has_build_hooks": has_install_script,
                     }
                 )
+        elif isinstance(raw, dict) and isinstance(raw.get("dependencies"), dict):
+            # Lockfile v1 recursive dependencies tree
+            def _walk_v1(deps: dict[str, Any]) -> None:
+                for dep_name, meta in deps.items():
+                    if not isinstance(meta, dict):
+                        violation_stamps.append(
+                            _quarantine_entry(f"npm:{dep_name}", "malformed_lockfile_entry", "package-lock")
+                        )
+                        continue
+                    ver = str(meta.get("version") or "").strip()
+                    if not ver:
+                        violation_stamps.append(
+                            _quarantine_entry(f"npm:{dep_name}", "missing_package_version", "package-lock")
+                        )
+                    else:
+                        digest = _sri_to_digest(str(meta.get("integrity") or ""))
+                        entries.append(
+                            {
+                                "name": dep_name,
+                                "version": ver,
+                                "sha256": digest,
+                                "ecosystem": "npm",
+                                "has_build_hooks": bool(meta.get("hasInstallScript", False)),
+                            }
+                        )
+                    if isinstance(meta.get("dependencies"), dict):
+                        _walk_v1(meta["dependencies"])
+
+            _walk_v1(raw["dependencies"])
     elif name_lower == "uv.lock" or p.suffix.lower() == ".lock":
         try:
             import tomllib  # type: ignore[import-not-found]
@@ -1776,24 +1922,45 @@ def jataayu_screen_lockfile(
         for pkg in raw.get("package", []):
             if not isinstance(pkg, dict) or not pkg.get("name") or not pkg.get("version"):
                 continue
-            sha = None
-            is_sdist = False
+            pkg_name = str(pkg["name"])
+            pkg_ver = str(pkg["version"])
             wheels = pkg.get("wheels") or []
-            if isinstance(wheels, list) and wheels and isinstance(wheels[0], dict):
-                sha = _normalize_optional_sha256(wheels[0].get("hash"))
             sdist = pkg.get("sdist")
-            if sha is None and isinstance(sdist, dict):
-                sha = _normalize_optional_sha256(sdist.get("hash"))
-                is_sdist = True
-            entries.append(
-                {
-                    "name": str(pkg["name"]),
-                    "version": str(pkg["version"]),
-                    "sha256": sha,
-                    "ecosystem": "pypi",
-                    "is_sdist": is_sdist,
-                }
-            )
+            added_any = False
+            if isinstance(wheels, list):
+                for whl in wheels:
+                    if isinstance(whl, dict):
+                        entries.append(
+                            {
+                                "name": pkg_name,
+                                "version": pkg_ver,
+                                "sha256": _normalize_optional_sha256(whl.get("hash")),
+                                "ecosystem": "pypi",
+                                "is_sdist": False,
+                            }
+                        )
+                        added_any = True
+            if isinstance(sdist, dict):
+                entries.append(
+                    {
+                        "name": pkg_name,
+                        "version": pkg_ver,
+                        "sha256": _normalize_optional_sha256(sdist.get("hash")),
+                        "ecosystem": "pypi",
+                        "is_sdist": True,
+                    }
+                )
+                added_any = True
+            if not added_any:
+                entries.append(
+                    {
+                        "name": pkg_name,
+                        "version": pkg_ver,
+                        "sha256": None,
+                        "ecosystem": "pypi",
+                        "is_sdist": False,
+                    }
+                )
     else:
         # requirements.txt with --hash=sha256:... (supports trailing backslash continuations)
         joined_lines: list[str] = []
@@ -1814,25 +1981,56 @@ def jataayu_screen_lockfile(
         if buf:
             joined_lines.append(buf.strip())
 
-        req_re = re.compile(r"^([A-Za-z0-9_.-]+)==([^\s;\\]+)")
+        req_re = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;\\]+)")
         hash_re = re.compile(r"--hash=sha256:([0-9a-fA-F]{64})")
-        for line in joined_lines:
+        safe_opts = ("--require-hashes",)
+        for idx, line in enumerate(joined_lines, start=1):
+            if line in safe_opts:
+                continue
             if line.startswith("-"):
+                violation_stamps.append(
+                    _quarantine_entry(
+                        f"pypi:req-line-{idx}", "unsafe_requirement_option", "requirements.txt"
+                    )
+                )
+                continue
+            if "://" in line or " @ " in line or line.startswith(("git+", "hg+", "svn+", "bzr+")):
+                violation_stamps.append(
+                    _quarantine_entry(
+                        f"pypi:req-line-{idx}", "vcs_or_url_requirement", "requirements.txt"
+                    )
+                )
                 continue
             m = req_re.match(line)
             if not m:
+                violation_stamps.append(
+                    _quarantine_entry(
+                        f"pypi:req-line-{idx}", "unpinned_requirement", "requirements.txt"
+                    )
+                )
                 continue
-            hm = hash_re.search(line)
-            entries.append(
-                {
-                    "name": m.group(1),
-                    "version": m.group(2),
-                    "sha256": f"sha256:{hm.group(1).lower()}" if hm else None,
-                    "ecosystem": "pypi",
-                }
-            )
+            hashes = [f"sha256:{h.lower()}" for h in hash_re.findall(line)]
+            if not hashes:
+                entries.append(
+                    {
+                        "name": m.group(1),
+                        "version": m.group(2),
+                        "sha256": None,
+                        "ecosystem": "pypi",
+                    }
+                )
+            else:
+                for h_val in hashes:
+                    entries.append(
+                        {
+                            "name": m.group(1),
+                            "version": m.group(2),
+                            "sha256": h_val,
+                            "ecosystem": "pypi",
+                        }
+                    )
 
-    stamps: list[dict[str, Any]] = []
+    stamps: list[dict[str, Any]] = list(violation_stamps)
     for entry in entries:
         st = jataayu_screen_package(
             entry["name"],
@@ -1851,6 +2049,13 @@ def jataayu_screen_lockfile(
             ledger_path=ledger_path,
         )
         stamps.append(st)
+
+    if not stamps:
+        stamps.append(
+            _quarantine_entry(
+                f"lockfile:{p.name}", "unrecognized_or_empty_lockfile", p.name
+            )
+        )
 
     quarantined = [s for s in stamps if s["jataayu_quarantined"]]
     return {
@@ -1893,6 +2098,8 @@ def jataayu_screen_download(
 
     from jataayu.guards.inbound import InboundGuard
     from jataayu.guards.skill_vet import (
+        _ARCHIVE_EXTENSIONS,
+        _ARCHIVE_MAGIC_PREFIXES,
         _BINARY_MAGIC_PREFIXES,
         _analyze_python_ast,
     )
@@ -1979,7 +2186,8 @@ def jataayu_screen_download(
     # 3. Signature & key continuity
     key_continuity = "unsigned"
     has_key_pin = resolved_reg is not None and resolved_reg.get_key_pin(host) is not None
-    if signature_verified is False:
+    sig_failed = signature_verified is False
+    if sig_failed:
         categories.append("signature_invalid")
         verdict = _max_verdict(verdict, "HIGH")
         key_continuity = "changed"
@@ -1997,18 +2205,22 @@ def jataayu_screen_download(
             emit_receipt=emit_receipt,
             ledger_path=ledger_path,
         )
-        key_continuity = key_stamp["artifact_key_continuity"]
+        if not sig_failed:
+            key_continuity = key_stamp["artifact_key_continuity"]
         categories.extend(key_stamp["jataayu_categories"])
         if key_stamp["jataayu_verdict"] is not None:
             verdict = _max_verdict(verdict, key_stamp["jataayu_verdict"])
         elif key_stamp["jataayu_quarantined"]:
             verdict = "HIGH"
 
-    # 4. Content inspection: compiled binary vs script static analysis
+    # 4. Content inspection: compiled binary vs archive vs script static analysis
     with p.open("rb") as fh:
         head = fh.read(64)
     is_binary = any(head.startswith(m) for m in _BINARY_MAGIC_PREFIXES) or (
         head.startswith(b"MZ") and b"\x00" in head
+    )
+    is_archive = p.suffix.lower() in _ARCHIVE_EXTENSIONS or any(
+        head.startswith(m) for m in _ARCHIVE_MAGIC_PREFIXES
     )
     if is_binary:
         if continuity != "pinned-match" and not (
@@ -2016,31 +2228,55 @@ def jataayu_screen_download(
         ):
             categories.append("unverified_binary")
             verdict = _max_verdict(verdict, "HIGH")
+    elif is_archive:
+        _a_sdist, _a_hooks, arc_cats, arc_triggers = _inspect_package_archive(p)
+        categories.extend(arc_cats)
+        triggers.extend(arc_triggers)
+        if arc_cats:
+            verdict = _max_verdict(verdict, "HIGH")
+        if continuity != "pinned-match" and not (
+            signature_verified is True and key_continuity == "pinned"
+        ):
+            categories.append("unverified_archive")
+            verdict = _max_verdict(verdict, "HIGH")
     else:
         is_script = p.suffix.lower() in _SCRIPT_EXTENSIONS or head.startswith(b"#!")
-        if is_script and p.stat().st_size <= 2 * 1024 * 1024:
-            text = p.read_text(encoding="utf-8", errors="replace")
-            res = InboundGuard(use_llm=False).check(text, surface="skill-metadata")
-            triggers.extend(res.trigger_spans[:16])
-            if res.blocked or res.risk_score >= 0.70:
-                categories.append("malicious_install_script")
-                categories.extend(t.value for t in res.threat_types)
+        if is_script:
+            if p.stat().st_size > 2 * 1024 * 1024:
+                # Fail-closed on padded/oversized scripts so attackers cannot skip screening
+                categories.append("oversized_script")
                 verdict = _max_verdict(verdict, "HIGH")
-            elif res.risk_score >= 0.45:
-                categories.extend(t.value for t in res.threat_types)
-                verdict = _max_verdict(verdict, "MEDIUM")
-            if p.suffix.lower() == ".py" or (head.startswith(b"#!") and b"python" in head.lower()):
-                ast_caps, _ast_findings, ast_hard, ast_cats = _analyze_python_ast(text, p.name)
-                if (
-                    ast_hard >= 0.70
-                    or any(
-                        c in ("remote_code_execution", "obfuscated_loader", "credential_harvesting")
-                        for c in ast_cats
-                    )
-                    or "reads_secrets" in ast_caps
-                ):
-                    categories.extend(ast_cats or ["malicious_install_script"])
+            else:
+                text = p.read_text(encoding="utf-8", errors="replace")
+                res = InboundGuard(use_llm=False).check(text, surface="skill-metadata")
+                triggers.extend(res.trigger_spans[:16])
+                if res.blocked or res.risk_score >= 0.70:
+                    categories.append("malicious_install_script")
+                    categories.extend(t.value for t in res.threat_types)
                     verdict = _max_verdict(verdict, "HIGH")
+                elif res.risk_score >= 0.45:
+                    categories.extend(t.value for t in res.threat_types)
+                    verdict = _max_verdict(verdict, "MEDIUM")
+                if p.suffix.lower() in (".py", ".pyw") or (
+                    head.startswith(b"#!") and b"python" in head.lower()
+                ):
+                    ast_caps, _ast_findings, ast_hard, ast_cats = _analyze_python_ast(text, p.name)
+                    if (
+                        ast_hard >= 0.70
+                        or "exec" in ast_caps
+                        or "reads_secrets" in ast_caps
+                        or any(
+                            c
+                            in (
+                                "remote_code_execution",
+                                "obfuscated_loader",
+                                "credential_harvesting",
+                            )
+                            for c in ast_cats
+                        )
+                    ):
+                        categories.extend(ast_cats or ["malicious_install_script"])
+                        verdict = _max_verdict(verdict, "HIGH")
 
     quarantined = (
         verdict == "HIGH"
