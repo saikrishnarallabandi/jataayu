@@ -949,3 +949,18 @@ def test_nonclinical_admission_at_medical_venue(guard, separator, institution, f
     recovered = guard.recover(text, surface="twitter")
     assert recovered.safe
     assert recovered.text == expected
+
+
+@pytest.mark.parametrize("separator", (" and ", "\nand ", "\r\nand "))
+@pytest.mark.parametrize("proximity", ("near", "beside", "behind", "opposite"))
+@pytest.mark.parametrize("campus", ("", " at Northbridge"))
+def test_university_admission_near_medical_landmark_is_preserved(
+    guard, separator, proximity, campus
+):
+    suffix = separator + f"was admitted to the university{campus} {proximity} the hospital."
+    text = "I had a hospital visit" + suffix
+    expected = "I had a [REDACTED]" + suffix
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == expected
