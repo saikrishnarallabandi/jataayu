@@ -722,3 +722,41 @@ def test_hospitalized_role_description_is_preserved(guard, subject, auxiliary, r
     recovery = guard.recover(text, surface="twitter")
     assert recovery.safe
     assert recovery.text == expected
+
+
+@pytest.mark.parametrize(
+    "boundary", ("  \n", "\\\n", "  \r\n", "\\\r\n", "\nand directions\n", "\r\nand directions\r\n")
+)
+def test_appointment_preserves_public_directions_across_hard_boundaries(guard, boundary):
+    text = f"For hospital hours{boundary}please visit our website."
+    result = guard.recover(text, surface="twitter")
+    assert result.safe
+    assert result.text == text
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    (
+        "clinic follow-up\nvisit",
+        "clinic follow-up\r\nvisit",
+        "doctor with Dr. Lee appointment",
+        "clinic\nfollow-up visit",
+    ),
+)
+def test_appointment_single_wrap_controls(guard, phrase):
+    result = guard.recover(f"I have a {phrase} tomorrow.", surface="twitter")
+    assert result.safe
+    assert result.text == "I have a [REDACTED] tomorrow."
+
+
+@pytest.mark.parametrize("separator", ("\n", "\r\n"))
+def test_appointment_separator_counts_toward_single_wrap(guard, separator):
+    text = f"For hospital{separator}hours{separator}please visit our website."
+    assert guard.recover(text, surface="twitter").text == text
+
+
+@pytest.mark.parametrize("width,redacts", ((29, True), (30, True), (31, False)))
+def test_appointment_context_budget(guard, width, redacts):
+    text = "clinic " + "x" * (width - 1) + " visit"
+    expected = "[REDACTED]" if redacts else text
+    assert guard.recover(text, surface="twitter").text == expected
