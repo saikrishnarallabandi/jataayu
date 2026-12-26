@@ -1479,3 +1479,28 @@ def test_modified_illness_paragraph_disclosure(separator, boundary, tail):
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text == expected
+
+
+@pytest.mark.parametrize("separator", [" to the U.S. ", " recently\n", " recently\r\n"])
+@pytest.mark.parametrize("predicate", ["Was ill", "Had been ill", "Was very ill"])
+@pytest.mark.parametrize("wrap", [" ", "\n", "\r\n"])
+def test_first_person_reflexive_illness_preserves_family_update(separator, predicate, wrap):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister moved{separator}{predicate}{wrap}myself, so I missed her call."
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text
+
+
+@pytest.mark.parametrize("separator", [" in the U.S. ", " recently\n", " recently\r\n"])
+@pytest.mark.parametrize("predicate", ["Was ill", "Had been ill", "Was very ill"])
+@pytest.mark.parametrize("boundary", ["\n\n", "\r\n\r\n", "\n \n"])
+def test_family_illness_before_reflexive_paragraph_stays_private(separator, predicate, boundary):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister{separator}{predicate}{boundary}Myself, I stayed home."
+    expected = f"[REDACTED]{boundary}Myself, I stayed home."
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == expected

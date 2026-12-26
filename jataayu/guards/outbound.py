@@ -1475,6 +1475,8 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # predicate; an adverb vocabulary must not decide whether illness is private.
         # Nonmedical idioms must be excluded from both illness-predicate paths.
         # Allow soft wraps inside an idiom, but never join separate paragraphs.
+        # A reflexive speaker reference belongs to the speaker, not the family
+        # subject. Soft wraps may precede myself, but a new paragraph may not.
         # Illness fallbacks must not attribute a later sentence to this subject.
         # Bound the other medical triggers to the same sentence as well.
         r"(?:(?:(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
@@ -1484,7 +1486,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         r"|"
         + _FAMILY_ILLNESS_WINDOW
         + r"\b(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
-        r"|getting|became|becomes)\s+ill\b(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
+        r"|getting|became|becomes)\s+ill\b(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+myself\b|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
         # Modified fallbacks must start directly after a validated soft boundary,
         # not at an arbitrary later predicate about patients or another subject.
         r"|"
@@ -1493,7 +1495,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         + _FAMILY_ILLNESS_CONTINUATION
         + r"[ \t]*(?:is|was|are|were|been|feeling|felt|fell|got|became)[ \t]+"
         r"(?:(?:feeling|[a-z]+ly|very|quite|still|so)[ \t]+){1,2}"
-        r"ill\b(?![-‐‑]|[ \t]+myself\b|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
+        r"ill\b(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+myself\b|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
         r"|" + _FAMILY_ILLNESS_WINDOW + r"\bill\b(?=\s+(?:with|for|since|again)\b)"
         r"|" + _FAMILY_MEDICAL_WINDOW + r"\b(?:health|healthcare|sick|sickness|illness"
         r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"
