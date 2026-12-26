@@ -63,6 +63,7 @@ VALID_ARTIFACT_CONTINUITY = (
 VALID_KEY_CONTINUITY = ("pinned", "new", "changed", "unknown", "unsigned")
 
 _SHA256_RE = re.compile(r"^sha256:[0-9a-fA-F]{64}\Z")
+_ARTIFACT_HASH_RE = re.compile(r"^(?:sha256:[0-9a-fA-F]{64}|sha512:[0-9a-fA-F]{128})\Z")
 _SAFE_ARTIFACT_TOKEN = re.compile(r"^[a-zA-Z0-9_.:/@+-]{1,160}\Z")
 _REGISTRY_TOP_KEYS = frozenset({"version", "artifacts", "keys"})
 _ARTIFACT_PIN_KEYS = frozenset({"sha256", "source", "publisher", "first_seen_at", "key_id", "status"})
@@ -89,9 +90,9 @@ def _safe_artifact_id(value: Any) -> str:
 
 
 def _normalize_sha256(value: Any, where: str) -> str:
-    if not isinstance(value, str) or not _SHA256_RE.fullmatch(value.strip()):
+    if not isinstance(value, str) or not _ARTIFACT_HASH_RE.fullmatch(value.strip()):
         raise ValueError(
-            f"{where}: sha256 must match 'sha256:<64 hex chars>', got {value!r}"
+            f"{where}: sha256 must match 'sha256:<64 hex chars>' or 'sha512:<128 hex chars>', got {value!r}"
         )
     return value.strip().lower()
 
@@ -749,7 +750,7 @@ def _classify_artifact_status(
     if not isinstance(art_id, str) or not _SAFE_ARTIFACT_TOKEN.fullmatch(art_id.strip()):
         return "unstamped"
     art_hash = stamp.get("artifact_hash")
-    if not isinstance(art_hash, str) or not _SHA256_RE.fullmatch(art_hash):
+    if not isinstance(art_hash, str) or not _ARTIFACT_HASH_RE.fullmatch(art_hash):
         return "unstamped"
     if live_hash is not None and art_hash.lower() != live_hash.lower():
         return "hash_tampered"
@@ -818,7 +819,7 @@ def make_artifact_receipt(stamp: dict[str, Any]) -> dict[str, Any]:
     art_hash = stamp.get("artifact_hash")
     hash_prefix = (
         art_hash.lower()[:23]
-        if isinstance(art_hash, str) and _SHA256_RE.fullmatch(art_hash)
+        if isinstance(art_hash, str) and _ARTIFACT_HASH_RE.fullmatch(art_hash)
         else None
     )
     prov = stamp.get("artifact_provenance")
@@ -1612,12 +1613,22 @@ def jataayu_screen_package(
             append_artifact_receipt(ledger_path, stamp)
         return stamp
 
+    import math
+
     ap = resolved_pol.artifact_policy if resolved_pol is not None else None
-    eff_cooldown = (
-        float(cooldown_hours)
-        if cooldown_hours is not None
-        else (ap.cooldown_hours if ap is not None else 72.0)
-    )
+    if cooldown_hours is not None:
+        if (
+            isinstance(cooldown_hours, bool)
+            or not isinstance(cooldown_hours, (int, float))
+            or not math.isfinite(float(cooldown_hours))
+            or float(cooldown_hours) < 0.0
+        ):
+            raise ValueError(
+                f"cooldown_hours must be a finite non-negative number, got {cooldown_hours!r}"
+            )
+        eff_cooldown = float(cooldown_hours)
+    else:
+        eff_cooldown = ap.cooldown_hours if ap is not None else 72.0
     eff_allow_sdist = (
         bool(allow_sdist)
         if allow_sdist is not None
@@ -2215,12 +2226,15 @@ def jataayu_screen_download(
 
     # 4. Content inspection: compiled binary vs archive vs script static analysis
     with p.open("rb") as fh:
-        head = fh.read(64)
+        head = fh.read(512)
     is_binary = any(head.startswith(m) for m in _BINARY_MAGIC_PREFIXES) or (
-        head.startswith(b"MZ") and b"\x00" in head
+        head.startswith(b"MZ") and b"\x00" in head[:64]
     )
-    is_archive = p.suffix.lower() in _ARCHIVE_EXTENSIONS or any(
-        head.startswith(m) for m in _ARCHIVE_MAGIC_PREFIXES
+    is_tar_ustar = len(head) >= 263 and head[257:263] in (b"ustar\x00", b"ustar ")
+    is_archive = (
+        p.suffix.lower() in _ARCHIVE_EXTENSIONS
+        or any(head.startswith(m) for m in _ARCHIVE_MAGIC_PREFIXES)
+        or is_tar_ustar
     )
     if is_binary:
         if continuity != "pinned-match" and not (

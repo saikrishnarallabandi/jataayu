@@ -1350,3 +1350,52 @@ class TestPhase2And3SecurityAuditRegressions:
         assert d_taint.decision == "DENY"
         assert d_taint.policy_version == d_env.policy_version
 
+    def test_sha512_npm_pin_loadability_and_nan_kwarg_and_renamed_tar(self, tmp_path):
+        from jataayu import make_artifact_receipt
+
+        # 1. npm sha512: digest can be pinned in registry, passes loadability, and emits receipt hash prefix
+        sha512_hex = f"sha512:{hashlib.sha512(b'lodash-4.17.21').hexdigest()}"
+        reg_path = tmp_path / "npm-pins.json"
+        reg_path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "artifacts": {
+                        "npm:lodash@4.17.21": {"sha256": sha512_hex, "status": "pinned"}
+                    },
+                    "keys": {},
+                }
+            )
+        )
+        st = jataayu_screen_package(
+            "lodash",
+            "4.17.21",
+            ecosystem="npm",
+            sha256=sha512_hex,
+            registry_path=reg_path,
+            emit_receipt=False,
+        )
+        assert st["jataayu_verdict"] == "SAFE"
+        assert st["artifact_continuity"] == "pinned-match"
+        assert jataayu_is_artifact_loadable(st, surface="artifact-package", registry_path=reg_path) is True
+        rec = make_artifact_receipt(st)
+        assert rec["artifact_hash_prefix"] == sha512_hex[:23]
+
+        # 2. Direct cooldown_hours=nan raises ValueError (fail-closed)
+        with pytest.raises(ValueError, match="finite non-negative"):
+            jataayu_screen_package(
+                "demo", "1.0.0", sha256=_sha256_bytes(b"x"), cooldown_hours=float("nan"), emit_receipt=False
+            )
+
+        # 3. Uncompressed raw .tar renamed to .dat is detected via ustar header and quarantined
+        raw_tar = tmp_path / "payload.dat"
+        with tarfile.open(raw_tar, "w") as tf:
+            data = b"hello"
+            info = tarfile.TarInfo("readme.txt")
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+        st_tar = jataayu_screen_download(raw_tar, url="https://ex.com/payload.dat", emit_receipt=False)
+        assert st_tar["jataayu_verdict"] == "HIGH"
+        assert "unverified_archive" in st_tar["jataayu_categories"]
+
+
