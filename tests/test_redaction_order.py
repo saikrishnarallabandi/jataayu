@@ -847,3 +847,40 @@ def test_coordinated_nonmedical_admission_preserves_clause(guard, separator, com
     recovered = guard.recover(text, surface="twitter")
     assert recovered.safe
     assert recovered.text == expected
+
+
+@pytest.mark.parametrize("separator", (" and ", "\nand ", "\r\nand "))
+@pytest.mark.parametrize(
+    "destination",
+    (
+        "university of Northbridge hospital",
+        "university regional medical center",
+        "university teaching hospital",
+    ),
+)
+def test_named_university_clinical_admission_is_redacted(guard, separator, destination):
+    text = "I had a hospital visit" + separator + "was admitted to the " + destination + "."
+    sanitized = guard.sanitize(text, "twitter")
+    recovered = guard.recover(text, surface="twitter")
+    assert "admitted" not in sanitized
+    assert recovered.safe
+    assert recovered.text == sanitized
+
+
+@pytest.mark.parametrize(
+    "destination",
+    (
+        "university of Northbridge",
+        "university and toured the hospital",
+        "university. The hospital is nearby",
+        "university; the hospital is nearby",
+        "university\nand toured the hospital",
+        "university medical history program",
+    ),
+)
+def test_university_nonclinical_destination_is_preserved(guard, destination):
+    suffix = " and was admitted to the " + destination + "."
+    text = "I had a hospital visit" + suffix
+    expected = "I had a [REDACTED]" + suffix
+    assert guard.sanitize(text, "twitter") == expected
+    assert guard.recover(text, surface="twitter").text == expected
