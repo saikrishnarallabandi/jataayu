@@ -1322,3 +1322,37 @@ def test_family_perfect_bridge_does_not_cross_new_subject(separator, continuatio
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text == text
+
+
+@pytest.mark.parametrize("subject", ["My parents", "My sisters", "My brothers"])
+@pytest.mark.parametrize("separator", [" ", "\n", "\r\n"])
+def test_plural_family_illness_private(subject, separator):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"{subject}{separator}are ill."
+    assert guard.sanitize(text, "twitter") == "[REDACTED]."
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == "[REDACTED]."
+
+
+@pytest.mark.parametrize("subject", ["My parents", "My sisters", "My brothers"])
+@pytest.mark.parametrize("separator", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("idiom", ["ill prepared", "ill at ease", "ill-advised"])
+def test_plural_family_nonmedical_idiom_preserved(subject, separator, idiom):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"{subject}{separator}are {idiom}."
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text
+
+
+@pytest.mark.parametrize("subject", ["My parents", "My sisters", "My brothers"])
+@pytest.mark.parametrize("separator", [". ", "\n", "\r\n", " in the U.S. "])
+def test_plural_family_separate_subject_preserved(subject, separator):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"{subject} live nearby{separator}their dog is ill."
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text

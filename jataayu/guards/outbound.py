@@ -1423,7 +1423,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # screened CLEAN, because the next character was an apostrophe, not a space. The
         # possessive is the most natural way to say this, so the rule was missing its own
         # commonest phrasing. Pre-existing and independent of the stem widening above.
-        r"\b(my\s+)?(mother|father|mom|dad|parent|sibling|sister|brother)(?:'s)?\s+"
+        r"\b(my\s+)?(mother|father|mom|dad|parent|sibling|sister|brother)s?(?:'s)?\s+"
         # The triggers are SPELLED OUT, each between word boundaries. The rule used to end
         # every trigger at a bare `\b`, which missed its own commonest inflections —
         # "hospital" did not match "hospitalized", "diagnosed" did not match "diagnosis" —
