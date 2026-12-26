@@ -1093,3 +1093,24 @@ def test_admission_as_determined_role(guard, institution, role):
     recovered = guard.recover(text, surface="twitter")
     assert recovered.safe
     assert recovered.text == expected
+
+
+@pytest.mark.parametrize("separator", (" and ", "\nand ", "\r\nand "))
+@pytest.mark.parametrize("institution", ("club", "bar", "university"))
+@pytest.mark.parametrize(
+    "role",
+    (
+        "as its hospital liaison",
+        "as honorary hospital liaison",
+        "as honorary clinic volunteer",
+        "as honorary medical center representative",
+    ),
+)
+def test_admission_clinical_noun_role_continuation(guard, separator, institution, role):
+    suffix = separator + f"was admitted to the {institution} {role}."
+    text = "I had a hospital visit" + suffix
+    expected = "I had a [REDACTED]" + suffix
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == expected
