@@ -1005,3 +1005,15 @@ def test_hyphenated_clinical_name_preserves_whole_token(guard, separator, instit
     recovered = guard.recover(text, surface="twitter")
     assert recovered.safe
     assert recovered.text == sanitized
+
+
+@pytest.mark.parametrize("separator", (" and ", "\nand ", "\r\nand "))
+@pytest.mark.parametrize("institution", ("club", "bar", "university"))
+def test_nonclinical_admission_doubled_dash_clause_boundary(guard, separator, institution):
+    suffix = separator + f"was admitted to the {institution} and-- the hospital was nearby."
+    text = "I had a hospital visit" + suffix
+    expected = "I had a [REDACTED]" + suffix
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, surface="twitter")
+    assert recovered.safe
+    assert recovered.text == expected
