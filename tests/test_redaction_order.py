@@ -1262,3 +1262,23 @@ def test_family_ill_fallback_keeps_topic_boundaries(boundary, predicate):
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text == text
+
+
+@pytest.mark.parametrize("predicate", ["is ill", "remains ill again"])
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "My sister is coming over\nour dog",
+        "My sister is coming over\r\nour dog",
+        "My sister lives in the U.S. her dog",
+        "My sister is coming over\nstill her dog",
+        "My sister lives in the U.S. still her dog",
+    ],
+)
+def test_family_ill_boundary_does_not_cross_new_subject(prefix, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"{prefix} {predicate}."
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text

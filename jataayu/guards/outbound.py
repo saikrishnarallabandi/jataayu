@@ -868,11 +868,19 @@ _COORDINATED_ADMISSION = (
     + r")"
 )
 
-# Family illness fallback windows accept soft wraps and dotted initialisms only
-# before a lowercase continuation. Other periods and paragraph breaks end the scan.
+# A soft boundary may continue the same subject only into an illness predicate,
+# not arbitrary lowercase text that could introduce a different subject.
+_FAMILY_ILLNESS_CONTINUATION = (
+    r"(?=[ \t]*(?:(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
+    r"|getting|became|becomes|remains|remained|still|[a-z]+ly|very|quite|so)"
+    r"[ \t]+){0,4}ill\b)"
+)
 _FAMILY_ILLNESS_WINDOW = (
-    r"(?:[^.!?\r\n]|\b(?:[a-z]\.){2,}(?=[ \t]+(?-i:[a-z]))"
-    r"|(?<!  )(?<!\\)\r?\n(?=[ \t]*(?-i:[a-z]))){0,50}"
+    r"(?:[^.!?\r\n]|\b(?:[a-z]\.){2,}"
+    + _FAMILY_ILLNESS_CONTINUATION
+    + r"|(?<!  )(?<!\\)\r?\n"
+    + _FAMILY_ILLNESS_CONTINUATION
+    + r"){0,50}"
 )
 
 # Format: (pattern, ThreatType, base_risk_score, description, categories)
