@@ -1180,3 +1180,29 @@ def test_family_ill_predicates_remain_private(subject, predicate):
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text == "[REDACTED]."
+
+
+@pytest.mark.parametrize("subject", ["My sister", "My father"])
+@pytest.mark.parametrize("separator", ["\n\n", "\r\n\r\n"])
+@pytest.mark.parametrize(
+    "continuation", ["Prepared slides for tomorrow.", "At ease with the schedule."]
+)
+def test_family_ill_idiom_does_not_cross_paragraph(subject, separator, continuation):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"{subject} is ill{separator}{continuation}"
+    expected = f"[REDACTED]{separator}{continuation}"
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == expected
+
+
+@pytest.mark.parametrize("separator", [" ", "\t", "\n", "\r\n"])
+@pytest.mark.parametrize("idiom", ["prepared for the trip", "at ease about the trip"])
+def test_family_ill_idiom_single_line_wrap_preserved(separator, idiom):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister was ill{separator}{idiom}."
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text
