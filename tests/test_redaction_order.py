@@ -1886,3 +1886,27 @@ def test_author_self_quote_keeps_later_family_predicate(verb, predicate):
     text = f'My sister heard I {verb} "I was ill" but she was {predicate}.'
     assert "[REDACTED]" in guard.sanitize(text, "twitter")
     assert "[REDACTED]" in guard.recover(text, "twitter").text
+
+
+@pytest.mark.parametrize("quotes", ['""', "''", "“”", "‘’"])
+@pytest.mark.parametrize("space", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("utterance", ["hello", "hello,", "hello "])
+@pytest.mark.parametrize("predicate", ["ill", "sick"])
+def test_closed_quote_before_author_patient_preserves_author(quotes, space, utterance, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister said {quotes[0]}{utterance}{quotes[1]}{space}I was {predicate}."
+    assert guard.sanitize(text, "twitter") == text
+    assert guard.recover(text, "twitter").text == text
+
+
+@pytest.mark.parametrize("quotes", ['""', "''", "“”", "‘’"])
+@pytest.mark.parametrize("space", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("predicate", ["ill", "sick"])
+def test_closed_quote_before_author_keeps_later_relative_private(quotes, space, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = (
+        f"My sister said {quotes[0]}hello{quotes[1]}{space}I was {predicate} "
+        f"but she was {predicate}."
+    )
+    assert "[REDACTED]" in guard.sanitize(text, "twitter")
+    assert "[REDACTED]" in guard.recover(text, "twitter").text
