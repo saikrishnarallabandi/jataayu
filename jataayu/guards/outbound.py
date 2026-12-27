@@ -958,8 +958,22 @@ _FAMILY_AUTHOR_QUOTED_PATIENT = (
     + r")?"
     + _FAMILY_SPEAKER_PATIENT
 )
+# Paired nonmedical quotations keep their closing delimiter from being treated
+# as an opening quote for a subsequent author subject. Leave medical words visible.
+_FAMILY_NONMEDICAL_QUOTE_CHAR = (
+    r"(?!\b(?:ill|sick|health|healthcare|sickness|illness|hospital[a-z]*"
+    r"|diagnos[a-z]*|passed|died|dying|death[a-z]*)\b)[^.!?\r\n\"'“”‘’]"
+)
+_FAMILY_NONMEDICAL_QUOTE = (
+    r"(?:\"(?:" + _FAMILY_NONMEDICAL_QUOTE_CHAR + r"){0,40}\""
+    r"|'(?:" + _FAMILY_NONMEDICAL_QUOTE_CHAR + r"){0,40}'"
+    r"|“(?:" + _FAMILY_NONMEDICAL_QUOTE_CHAR + r"){0,40}”"
+    r"|‘(?:" + _FAMILY_NONMEDICAL_QUOTE_CHAR + r"){0,40}’)"
+)
 _FAMILY_PATIENT_ATOM = (
     r"(?:"
+    + _FAMILY_NONMEDICAL_QUOTE
+    + r"|"
     + _FAMILY_AUTHOR_QUOTED_PATIENT
     + r"|"
     + _FAMILY_QUOTED_SUBJECT
@@ -968,6 +982,8 @@ _FAMILY_PATIENT_ATOM = (
     + r"|"
     + _FAMILY_SPEAKER_PATIENT
     + r"|(?!"
+    + _FAMILY_NONMEDICAL_QUOTE
+    + r"|"
     + _FAMILY_AUTHOR_QUOTED_PATIENT
     + r"|"
     + _FAMILY_QUOTED_SUBJECT
