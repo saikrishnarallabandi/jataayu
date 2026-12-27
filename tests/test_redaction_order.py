@@ -1962,3 +1962,25 @@ def test_nonmedical_quotes_do_not_expand_family_patient_window(quotes, count, qu
     result = guard.recover(text, "twitter")
     assert result.safe
     assert result.text == text
+
+
+@pytest.mark.parametrize("space", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+@pytest.mark.parametrize("continuation", ["and the hospital is nearby", "but the clinic is closed"])
+def test_author_patient_then_landmark_preserves_family_update(space, method, continuation):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister brought soup because{space}I was sick, {continuation}."
+    result = getattr(guard, method)(text, "twitter")
+    assert (result if method == "sanitize" else result.text) == text
+
+
+@pytest.mark.parametrize("space", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+@pytest.mark.parametrize("predicate", ["sick", "hospitalized"])
+def test_author_patient_then_resumed_relative_stays_private(space, method, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister brought soup because{space}I was sick, but she was {predicate}."
+    result = getattr(guard, method)(text, "twitter")
+    output = result if method == "sanitize" else result.text
+    assert "[REDACTED]" in output
+    assert "sister" not in output.lower()
