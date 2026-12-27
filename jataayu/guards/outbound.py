@@ -1028,7 +1028,9 @@ def _family_patient_window(window: str, label: str) -> str:
     named_predicate = (
         r"(?=[ \t]+(?:(?:is|was|are|were|has|had|have|been|feeling|felt|fell|got"
         r"|became|remains|remained|still|[a-z]+ly|very|quite|so)[ \t]+){0,4}"
-        r"(?:ill|sick|hospitalized|hospitalised|diagnosed|died|dying)\b)"
+        r"(?:ill|sick|hospitalized|hospitalised|diagnosed|died|dying"
+        r"|passed[ \t]+away|went[ \t]+to[ \t]+(?:the[ \t]+)?hospital"
+        r"(?=[ \t]*(?:[.;,!?\r\n]|\Z)))\b)"
     )
     relative_subject = (
         r"(?:she|he|they|her|his|their|my|our|(?P=" + name + r")" + named_predicate + r")"
