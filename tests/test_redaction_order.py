@@ -1919,3 +1919,30 @@ def test_wrapped_author_patient_does_not_bridge_hard_boundary(boundary, predicat
     text = f"My sister said “hello”{boundary}I was {predicate} but she was {predicate}."
     assert guard.sanitize(text, "twitter") == text
     assert guard.recover(text, "twitter").text == text
+
+
+@pytest.mark.parametrize("quotes", ['""', "\x27\x27", "“”", "‘’"])
+@pytest.mark.parametrize("space", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("predicate", ["ill", "sick"])
+def test_second_family_quote_retains_relative_patient(quotes, space, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = (
+        f"My sister said {quotes[0]}hello{quotes[1]} and "
+        f"{quotes[0]}{space}I was {predicate}{quotes[1]}."
+    )
+    assert "[REDACTED]" in guard.sanitize(text, "twitter")
+    result = guard.recover(text, "twitter")
+    assert result.safe
+    assert "[REDACTED]" in result.text
+
+
+@pytest.mark.parametrize("quotes", ['""', "\x27\x27", "“”", "‘’"])
+@pytest.mark.parametrize("space", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("predicate", ["ill", "sick"])
+def test_closed_family_health_quote_retains_relative_patient(quotes, space, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister said {quotes[0]}I was {predicate}{quotes[1]}{space}I was {predicate}."
+    assert "[REDACTED]" in guard.sanitize(text, "twitter")
+    result = guard.recover(text, "twitter")
+    assert result.safe
+    assert "[REDACTED]" in result.text
