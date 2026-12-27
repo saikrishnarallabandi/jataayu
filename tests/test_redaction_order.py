@@ -1628,3 +1628,36 @@ def test_illness_preserves_possessive_fictional_death_scene(relative, pronoun, p
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text == expected
+
+
+@pytest.mark.parametrize("predicate", ["ill", "sick", "hospitalized"])
+@pytest.mark.parametrize("pronoun", ["her", "his", "their"])
+@pytest.mark.parametrize("modifier", ["sudden", "unexpected", "recent"])
+def test_illness_does_not_orphan_modified_death(predicate, pronoun, modifier):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sibling was {predicate}; I confirmed {pronoun} {modifier} death."
+    assert "death" not in guard.sanitize(text, "twitter")
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert "death" not in recovered.text
+
+
+@pytest.mark.parametrize("predicate", ["ill", "sick", "hospitalized"])
+@pytest.mark.parametrize("modifier", ["sudden", "unexpected", "recent"])
+@pytest.mark.parametrize(
+    "clause_template",
+    [
+        "; I watched her {modifier} death scene in the film.",
+        "; I watched his {modifier} death scenes in the film.",
+        ". The actor discussed her {modifier} death.",
+    ],
+)
+def test_modified_death_preserves_fiction_and_new_sentence(predicate, modifier, clause_template):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    clause = clause_template.format(modifier=modifier)
+    text = f"My sister was {predicate}{clause}"
+    expected = f"[REDACTED]{clause}"
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == expected

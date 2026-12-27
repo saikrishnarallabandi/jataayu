@@ -1500,7 +1500,10 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # Prefer a possessive death disclosure before an earlier illness match
         # consumes the shared family subject. Do not extend to an arbitrary death
         # noun: an unrelated fictional death scene must remain outside the span.
-        r"(?:" + _FAMILY_MEDICAL_WINDOW + r"\b(?:her|his|their)[ \t]+deaths?\b(?![ \t]+scenes?\b)|"
+        r"(?:"
+        + _FAMILY_MEDICAL_WINDOW
+        + r"\b(?:her|his|their)[ \t]+(?:(?:sudden|unexpected|recent)[ \t]+){0,2}"
+        r"deaths?\b(?![ \t]+scenes?\b)|"
         r"(?:(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
         r"|getting|became|becomes|(?:has|had)\s+(?:been|become))\s+)"
         r"(?:(?:feeling|[a-z]+ly|very|quite"
