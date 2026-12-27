@@ -1506,12 +1506,13 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         r"(?:(?P<family_death_name>[a-z]+)[ \t]+"
         + _FAMILY_MEDICAL_WINDOW
         + r"\b(?:her|his|their)[ \t]+(?:(?:sudden|unexpected|recent)[ \t]+){0,2}"
-        r"deaths?[ \t]+and[ \t]+(?:later[ \t]+)?(?P=family_death_name)[ \t]+died\b"
+        r"deaths?[ \t]+and[ \t]+(?:later[ \t]+)?(?P=family_death_name)[ \t]+"
+        r"(?:(?:has|had)[ \t]+)?(?:passed[ \t]+away\b|died\b"
         # The repeated-name extension must not consume the nonmedical idiom.
         # Reuse soft whitespace so a separate paragraph cannot exempt a death.
         r"(?!"
         + _REFLEXIVE_SPACE
-        + r"laughing\b)|"
+        + r"laughing\b))|"
         + _FAMILY_MEDICAL_WINDOW
         + r"\b(?:her|his|their)[ \t]+(?:(?:sudden|unexpected|recent)[ \t]+){0,2}"
         r"deaths?\b(?![ \t]+scenes?\b)|"

@@ -1692,9 +1692,10 @@ def test_named_relative_second_death_preserves_other_subjects(clause):
 
 @pytest.mark.parametrize("name", ["Alice", "Bob", "Clara"])
 @pytest.mark.parametrize("separator", [" ", "\t", "\n", "\r\n"])
-def test_named_relative_second_death_preserves_laughing_idiom(name, separator):
+@pytest.mark.parametrize("auxiliary", ["", "has ", "had "])
+def test_named_relative_second_death_preserves_laughing_idiom(name, separator, auxiliary):
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
-    clause = f" and later {name} died{separator}laughing at the joke."
+    clause = f" and later {name} {auxiliary}died{separator}laughing at the joke."
     text = f"My sibling {name} learned of their death" + clause
     expected = "[REDACTED]" + clause
     assert guard.sanitize(text, "twitter") == expected
@@ -1709,6 +1710,30 @@ def test_named_relative_death_not_exempted_by_separate_laughing_clause(separator
     suffix = f"{separator}Laughing helped us remember her."
     text = "My sister Alice learned of his death and later Alice died" + suffix
     expected = "[REDACTED]" + suffix
+    assert guard.sanitize(text, "twitter") == expected
+    result = guard.recover(text, "twitter")
+    assert result.safe
+    assert result.text == expected
+
+
+@pytest.mark.parametrize("name", ["Alice", "Bob", "Clara"])
+@pytest.mark.parametrize("predicate", ["passed away", "has died", "had died", "has passed away"])
+def test_named_relative_second_death_variants(name, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sibling {name} learned of their death and later {name} {predicate}."
+    assert guard.sanitize(text, "twitter") == "[REDACTED]."
+    result = guard.recover(text, "twitter")
+    assert result.safe
+    assert result.text == "[REDACTED]."
+
+
+@pytest.mark.parametrize("predicate", ["passed away", "has died", "had died", "has passed away"])
+@pytest.mark.parametrize("prefix", [" and later Diana ", ". Alice ", "\n\nAlice "])
+def test_named_relative_death_variants_preserve_other_subjects(predicate, prefix):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    clause = f"{prefix}{predicate}."
+    text = "My sister Alice learned of his death" + clause
+    expected = "[REDACTED]" + clause
     assert guard.sanitize(text, "twitter") == expected
     result = guard.recover(text, "twitter")
     assert result.safe
