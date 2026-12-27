@@ -1784,3 +1784,36 @@ def test_named_relative_death_idiom_cannot_cross_hard_boundary(separator, words)
         result = guard.recover(text, "twitter")
         assert result.safe
         assert result.text == expected
+
+
+@pytest.mark.parametrize("relative", ["sister", "brother", "mother"])
+@pytest.mark.parametrize("predicate", ["ill", "sick", "hospitalized"])
+@pytest.mark.parametrize("clause", ["called while I was", "knows I was"])
+def test_family_preserves_explicit_speaker_patient(relative, predicate, clause):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My {relative} {clause} {predicate}."
+    assert guard.sanitize(text, "twitter") == text
+    result = guard.recover(text, "twitter")
+    assert result.safe
+    assert result.text == text
+
+
+@pytest.mark.parametrize("relative", ["sister", "brother", "mother"])
+@pytest.mark.parametrize(
+    "clause",
+    [
+        "told me I was wrong about her death",
+        "told me I was wrong about his death",
+        "said I was told about their death",
+        "was ill while I was away",
+        "was sick while I was away",
+        "was hospitalized while I was away",
+    ],
+)
+def test_family_speaker_clause_retains_relative_privacy(relative, clause):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My {relative} {clause}."
+    assert "[REDACTED]" in guard.sanitize(text, "twitter")
+    result = guard.recover(text, "twitter")
+    assert result.safe
+    assert "[REDACTED]" in result.text
