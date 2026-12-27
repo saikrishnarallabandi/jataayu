@@ -28,3 +28,20 @@ def test_same_sentence_family_medical_information_still_redacts(subject, predica
     text = f"{subject} {predicate}."
     assert guard.sanitize(text, surface="github-pr") != text
     assert guard.recover(text, surface="github-pr").text != text
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("marker", ["#", "###", "-", "+", "*", "1.", "2)", ">"])
+def test_author_illness_stops_at_markdown_block(newline, marker):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister visited while I was sick{newline}{marker} Our hospital fundraiser"
+    assert guard.sanitize(text, surface="github-pr") == text
+    assert guard.recover(text, surface="github-pr").text == text
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_author_illness_soft_wrap_retains_relative_patient(newline):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister visited while I was sick{newline}and she was hospitalized."
+    assert guard.sanitize(text, surface="github-pr") != text
+    assert guard.recover(text, surface="github-pr").text != text
