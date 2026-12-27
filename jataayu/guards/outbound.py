@@ -939,6 +939,10 @@ _FAMILY_SPEAKER_PATIENT = (
     + _REFLEXIVE_SPACE
     + r"(?:ill|sick|hospitalized|hospitalised)\b"
 )
+# A soft wrap before an explicit author patient belongs to the same window.
+# Consume the whitespace with that patient, without bridging hard boundaries.
+_FAMILY_WRAPPED_SPEAKER_PATIENT = _REFLEXIVE_SPACE + _FAMILY_SPEAKER_PATIENT
+
 # Consume a quoted first-person subject before applying the author-patient
 # exception. Its medical predicate must remain available for family redaction.
 _FAMILY_QUOTED_SUBJECT = r"[\"'“‘](?:" + _REFLEXIVE_SPACE + r")?I\b"
@@ -960,11 +964,15 @@ _FAMILY_PATIENT_ATOM = (
     + r"|"
     + _FAMILY_QUOTED_SUBJECT
     + r"|"
+    + _FAMILY_WRAPPED_SPEAKER_PATIENT
+    + r"|"
     + _FAMILY_SPEAKER_PATIENT
     + r"|(?!"
     + _FAMILY_AUTHOR_QUOTED_PATIENT
     + r"|"
     + _FAMILY_QUOTED_SUBJECT
+    + r"|"
+    + _FAMILY_WRAPPED_SPEAKER_PATIENT
     + r"|"
     + _FAMILY_SPEAKER_PATIENT
     + r")[^.!?\r\n])"

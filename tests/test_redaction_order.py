@@ -1910,3 +1910,12 @@ def test_closed_quote_before_author_keeps_later_relative_private(quotes, space, 
     )
     assert "[REDACTED]" in guard.sanitize(text, "twitter")
     assert "[REDACTED]" in guard.recover(text, "twitter").text
+
+
+@pytest.mark.parametrize("boundary", ["\n\n", "\r\n\r\n", "  \n", "  \r\n", "\\\n", "\\\r\n"])
+@pytest.mark.parametrize("predicate", ["ill", "sick"])
+def test_wrapped_author_patient_does_not_bridge_hard_boundary(boundary, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister said “hello”{boundary}I was {predicate} but she was {predicate}."
+    assert guard.sanitize(text, "twitter") == text
+    assert guard.recover(text, "twitter").text == text
