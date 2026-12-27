@@ -1612,3 +1612,19 @@ def test_illness_death_continuation_preserves_unrelated_clause(predicate, clause
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text.endswith(clause)
+
+
+@pytest.mark.parametrize(
+    "relative,pronoun", [("sister", "her"), ("brother", "his"), ("mother", "her")]
+)
+@pytest.mark.parametrize("predicate", ["ill", "sick", "hospitalized"])
+@pytest.mark.parametrize("scene", ["scene", "scenes"])
+def test_illness_preserves_possessive_fictional_death_scene(relative, pronoun, predicate, scene):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    clause = f"; I watched {pronoun} death {scene} in the film."
+    text = f"My {relative} was {predicate}{clause}"
+    expected = f"[REDACTED]{clause}"
+    assert guard.sanitize(text, "twitter") == expected
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == expected
