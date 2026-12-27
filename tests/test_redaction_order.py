@@ -1661,3 +1661,30 @@ def test_modified_death_preserves_fiction_and_new_sentence(predicate, modifier, 
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text == expected
+
+
+@pytest.mark.parametrize(
+    "relative,name,pronoun",
+    [("sister", "Alice", "his"), ("brother", "Bob", "her"), ("mother", "Clara", "their")],
+)
+@pytest.mark.parametrize("modifier", ["", "sudden ", "recent "])
+def test_named_relative_second_death_not_orphaned(relative, name, pronoun, modifier):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My {relative} {name} learned of {pronoun} {modifier}death and later {name} died."
+    assert guard.sanitize(text, "twitter") == "[REDACTED]."
+    result = guard.recover(text, "twitter")
+    assert result.safe
+    assert result.text == "[REDACTED]."
+
+
+@pytest.mark.parametrize(
+    "clause", [" and later Diana died.", ". Alice died.", " and later Alice watched a death scene."]
+)
+def test_named_relative_second_death_preserves_other_subjects(clause):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = "My sister Alice learned of his death" + clause
+    expected = "[REDACTED]" + clause
+    assert guard.sanitize(text, "twitter") == expected
+    result = guard.recover(text, "twitter")
+    assert result.safe
+    assert result.text == expected
