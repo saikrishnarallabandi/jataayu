@@ -1688,3 +1688,28 @@ def test_named_relative_second_death_preserves_other_subjects(clause):
     result = guard.recover(text, "twitter")
     assert result.safe
     assert result.text == expected
+
+
+@pytest.mark.parametrize("name", ["Alice", "Bob", "Clara"])
+@pytest.mark.parametrize("separator", [" ", "\t", "\n", "\r\n"])
+def test_named_relative_second_death_preserves_laughing_idiom(name, separator):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    clause = f" and later {name} died{separator}laughing at the joke."
+    text = f"My sibling {name} learned of their death" + clause
+    expected = "[REDACTED]" + clause
+    assert guard.sanitize(text, "twitter") == expected
+    result = guard.recover(text, "twitter")
+    assert result.safe
+    assert result.text == expected
+
+
+@pytest.mark.parametrize("separator", [". ", "\n\n", "  \n", "\u2028", "\u2029"])
+def test_named_relative_death_not_exempted_by_separate_laughing_clause(separator):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    suffix = f"{separator}Laughing helped us remember her."
+    text = "My sister Alice learned of his death and later Alice died" + suffix
+    expected = "[REDACTED]" + suffix
+    assert guard.sanitize(text, "twitter") == expected
+    result = guard.recover(text, "twitter")
+    assert result.safe
+    assert result.text == expected
