@@ -939,8 +939,19 @@ _FAMILY_SPEAKER_PATIENT = (
     + _REFLEXIVE_SPACE
     + r"(?:ill|sick|hospitalized|hospitalised)\b"
 )
+# Consume a quoted first-person subject before applying the author-patient
+# exception. Its medical predicate must remain available for family redaction.
+_FAMILY_QUOTED_SUBJECT = r"[\"'“‘](?:" + _REFLEXIVE_SPACE + r")?I\b"
 _FAMILY_PATIENT_ATOM = (
-    r"(?:" + _FAMILY_SPEAKER_PATIENT + r"|(?!" + _FAMILY_SPEAKER_PATIENT + r")[^.!?\r\n])"
+    r"(?:"
+    + _FAMILY_QUOTED_SUBJECT
+    + r"|"
+    + _FAMILY_SPEAKER_PATIENT
+    + r"|(?!"
+    + _FAMILY_QUOTED_SUBJECT
+    + r"|"
+    + _FAMILY_SPEAKER_PATIENT
+    + r")[^.!?\r\n])"
 )
 _FAMILY_PATIENT_ILLNESS_WINDOW = _FAMILY_ILLNESS_WINDOW.replace(r"[^.!?\r\n]", _FAMILY_PATIENT_ATOM)
 _FAMILY_PATIENT_MEDICAL_WINDOW = _FAMILY_MEDICAL_WINDOW.replace(r"[^.!?\r\n]", _FAMILY_PATIENT_ATOM)

@@ -1838,3 +1838,31 @@ def test_explicit_speaker_patient_does_not_hide_later_family_predicate(predicate
     result = guard.recover(text, "twitter")
     assert result.safe
     assert "[REDACTED]" in result.text
+
+
+@pytest.mark.parametrize("quotes", ['""', "''", "“”", "‘’"])
+@pytest.mark.parametrize("space", ["", " ", "\t", "\n"])
+@pytest.mark.parametrize("predicate", ["was ill", "am sick", "have been hospitalized"])
+def test_quoted_relative_first_person_stays_private(quotes, space, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister said {quotes[0]}{space}I {predicate}{quotes[1]}."
+    assert "[REDACTED]" in guard.sanitize(text, "twitter")
+    result = guard.recover(text, "twitter")
+    assert result.safe
+    assert "[REDACTED]" in result.text
+
+
+@pytest.mark.parametrize("boundary", ["\n\n", "  \n", "\\\n"])
+def test_quoted_subject_does_not_bridge_hard_boundary(boundary):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f'My sister said "{boundary}I was ill".'
+    assert guard.sanitize(text, "twitter") == text
+    assert guard.recover(text, "twitter").text == text
+
+
+@pytest.mark.parametrize("quotes", ['""', "“”", "‘’"])
+def test_closed_family_quote_keeps_later_author_patient(quotes):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister said {quotes[0]}hello{quotes[1]} while I was ill."
+    assert guard.sanitize(text, "twitter") == text
+    assert guard.recover(text, "twitter").text == text
