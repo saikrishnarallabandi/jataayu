@@ -927,6 +927,24 @@ _FAMILY_SPEAKER_SUFFIX = (
     + r")?myself\b)"
 )
 
+# Treat an explicit speaker-patient predicate as one indivisible window token.
+# It cannot become the family's terminal predicate, but a later family predicate
+# remains discoverable. Death-noun windows deliberately retain their old behavior.
+_FAMILY_SPEAKER_PATIENT = (
+    r"\bI"
+    + _REFLEXIVE_SPACE
+    + r"(?:was|am|have"
+    + _REFLEXIVE_SPACE
+    + r"been)"
+    + _REFLEXIVE_SPACE
+    + r"(?:ill|sick|hospitalized|hospitalised)\b"
+)
+_FAMILY_PATIENT_ATOM = (
+    r"(?:" + _FAMILY_SPEAKER_PATIENT + r"|(?!" + _FAMILY_SPEAKER_PATIENT + r")[^.!?\r\n])"
+)
+_FAMILY_PATIENT_ILLNESS_WINDOW = _FAMILY_ILLNESS_WINDOW.replace(r"[^.!?\r\n]", _FAMILY_PATIENT_ATOM)
+_FAMILY_PATIENT_MEDICAL_WINDOW = _FAMILY_MEDICAL_WINDOW.replace(r"[^.!?\r\n]", _FAMILY_PATIENT_ATOM)
+
 # Format: (pattern, ThreatType, base_risk_score, description, categories)
 _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
     # Home address
@@ -1527,7 +1545,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         r"(?:(?:feeling|[a-z]+ly|very|quite"
         r"|still|so)\s+){0,2}ill\b(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
         r"|"
-        + _FAMILY_ILLNESS_WINDOW
+        + _FAMILY_PATIENT_ILLNESS_WINDOW
         + r"\b(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
         r"|getting|became|becomes)\s+ill\b"
         + _FAMILY_SPEAKER_SUFFIX
@@ -1535,7 +1553,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # Modified fallbacks must start directly after a validated soft boundary,
         # not at an arbitrary later predicate about patients or another subject.
         r"|"
-        + _FAMILY_ILLNESS_WINDOW
+        + _FAMILY_PATIENT_ILLNESS_WINDOW
         + r"(?:\b(?:[a-z]\.){2,}|(?<!  )(?<!\\)\r?\n)"
         + _FAMILY_ILLNESS_CONTINUATION
         + r"[ \t]*(?:is|was|are|were|been|feeling|felt|fell|got|became)[ \t]+"
@@ -1544,11 +1562,11 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         + _FAMILY_SPEAKER_SUFFIX
         + r"(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
         r"|"
-        + _FAMILY_ILLNESS_WINDOW
+        + _FAMILY_PATIENT_ILLNESS_WINDOW
         + r"\bill\b"
         + _FAMILY_SPEAKER_SUFFIX
         + r"(?=\s+(?:with|for|since|again)\b)"
-        r"|" + _FAMILY_MEDICAL_WINDOW + r"\b(?:health|healthcare|sick|sickness|illness"
+        r"|" + _FAMILY_PATIENT_MEDICAL_WINDOW + r"\b(?:health|healthcare|sick|sickness|illness"
         r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"
         r"|diagnosed|diagnosis|diagnoses|passed|died|dying)\b"
         + _FAMILY_SPEAKER_SUFFIX

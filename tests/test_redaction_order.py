@@ -1817,3 +1817,24 @@ def test_family_speaker_clause_retains_relative_privacy(relative, clause):
     result = guard.recover(text, "twitter")
     assert result.safe
     assert "[REDACTED]" in result.text
+
+
+@pytest.mark.parametrize("separator", [" ", "\t", "\u00a0", "\n", "\r\n"])
+@pytest.mark.parametrize("predicate", ["ill", "sick", "hospitalized"])
+def test_explicit_speaker_patient_whitespace(separator, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister knows I{separator}was{separator}{predicate}."
+    assert guard.sanitize(text, "twitter") == text
+    result = guard.recover(text, "twitter")
+    assert result.safe
+    assert result.text == text
+
+
+@pytest.mark.parametrize("predicate", ["ill", "sick", "hospitalized"])
+def test_explicit_speaker_patient_does_not_hide_later_family_predicate(predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister knows I was ill but she was {predicate}."
+    assert "[REDACTED]" in guard.sanitize(text, "twitter")
+    result = guard.recover(text, "twitter")
+    assert result.safe
+    assert "[REDACTED]" in result.text
