@@ -1023,7 +1023,16 @@ def _family_patient_window(window: str, label: str) -> str:
         r"(?:(?=(?P<" + name + r">" + name_token + r")[ \t]+)"
         r"|(?!" + name_token + r"[ \t]+))"
     )
-    relative_subject = r"(?:she|he|they|her|his|their|my|our|(?P=" + name + r"))"
+    # A repeated name restores patient ownership only at a direct predicate,
+    # not at a reporting clause whose patient is someone else.
+    named_predicate = (
+        r"(?=[ \t]+(?:(?:is|was|are|were|has|had|have|been|feeling|felt|fell|got"
+        r"|became|remains|remained|still|[a-z]+ly|very|quite|so)[ \t]+){0,4}"
+        r"(?:ill|sick|hospitalized|hospitalised|diagnosed|died|dying)\b)"
+    )
+    relative_subject = (
+        r"(?:she|he|they|her|his|their|my|our|(?P=" + name + r")" + named_predicate + r")"
+    )
     patient_atom = _FAMILY_PATIENT_ATOM.replace(
         r"(?:she|he|they|her|his|their|my|our)", relative_subject
     )

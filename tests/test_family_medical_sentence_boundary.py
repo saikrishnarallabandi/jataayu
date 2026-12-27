@@ -66,3 +66,35 @@ def test_named_relative_resumes_after_author_patient(name, predicate, join, subj
     else:
         assert sanitized != text
         assert recovered.text != text
+
+
+@pytest.mark.parametrize("name", ["Mira", "Nora", "Lena"])
+@pytest.mark.parametrize("predicate", ["ill", "sick", "hospitalized"])
+@pytest.mark.parametrize("clause_kind", ["reporting", "relative", "unrelated"])
+def test_named_resumption_requires_patient_predicate(name, predicate, clause_kind):
+    clause = {
+        "reporting": f"{name} said Zoe was {predicate}",
+        "relative": f"{name} was {predicate}",
+        "unrelated": f"Zoe was {predicate}",
+    }[clause_kind]
+    text = f"My sister {name} came; I was ill; {clause}."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    sanitized = guard.sanitize(text, surface="github-pr")
+    recovered = guard.recover(text, surface="github-pr")
+    if clause_kind == "relative":
+        assert sanitized != text
+        assert recovered.text != text
+    else:
+        assert sanitized == text
+        assert recovered.text == text
+        assert recovered.action == "send"
+        assert recovered.safe
+
+
+@pytest.mark.parametrize("predicate", ["was ill", "has been ill", "was very ill", "was sick"])
+@pytest.mark.parametrize("subject", ["Mira", "she"])
+def test_resumed_patient_keeps_auxiliaries_and_modifiers(predicate, subject):
+    text = f"My sister Mira came; I was ill; {subject} {predicate}."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert guard.sanitize(text, surface="github-pr") != text
+    assert guard.recover(text, surface="github-pr").text != text
