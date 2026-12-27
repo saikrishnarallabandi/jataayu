@@ -1738,3 +1738,49 @@ def test_named_relative_death_variants_preserve_other_subjects(predicate, prefix
     result = guard.recover(text, "twitter")
     assert result.safe
     assert result.text == expected
+
+
+@pytest.mark.parametrize("auxiliary", ["", "has ", "had "])
+@pytest.mark.parametrize("separator", [" ", "\t", "\n", "\r\n"])
+@pytest.mark.parametrize("idiom", ["a little inside", "of embarrassment"])
+def test_named_relative_preserves_multiword_death_idiom(auxiliary, separator, idiom):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    phrase = separator.join(idiom.split())
+    clause = f" and later Alice {auxiliary}died{separator}{phrase}."
+    text = "My sister Alice learned of his death" + clause
+    expected = "[REDACTED]" + clause
+    assert guard.sanitize(text, "twitter") == expected
+    result = guard.recover(text, "twitter")
+    assert result.safe
+    assert result.text == expected
+
+
+@pytest.mark.parametrize("suffix", [" inside the house.", " of pneumonia."])
+def test_named_relative_literal_death_complement(suffix):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = "My sister Alice learned of his death and later Alice died" + suffix
+    expected = "[REDACTED]" + suffix
+    assert guard.sanitize(text, "twitter") == expected
+    result = guard.recover(text, "twitter")
+    assert result.safe
+    assert result.text == expected
+
+
+@pytest.mark.parametrize("separator", ["\n\n", "  \n", "  \r\n", "\u2028", "\u2029"])
+@pytest.mark.parametrize("words", [["a", "little", "inside"], ["of", "embarrassment"]])
+def test_named_relative_death_idiom_cannot_cross_hard_boundary(separator, words):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    for boundary in range(len(words)):
+        parts = ["died", *words]
+        suffix = (
+            "".join(
+                (separator if i == boundary else " ") + word for i, word in enumerate(parts[1:])
+            )
+            + "."
+        )
+        text = "My sister Alice learned of his death and later Alice died" + suffix
+        expected = "[REDACTED]" + suffix
+        assert guard.sanitize(text, "twitter") == expected
+        result = guard.recover(text, "twitter")
+        assert result.safe
+        assert result.text == expected

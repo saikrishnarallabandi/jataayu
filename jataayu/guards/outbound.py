@@ -1512,7 +1512,13 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # Reuse soft whitespace so a separate paragraph cannot exempt a death.
         r"(?!"
         + _REFLEXIVE_SPACE
-        + r"laughing\b))|"
+        + r"(?:laughing|a"
+        + _REFLEXIVE_SPACE
+        + r"little"
+        + _REFLEXIVE_SPACE
+        + r"inside|of"
+        + _REFLEXIVE_SPACE
+        + r"embarrassment)\b))|"
         + _FAMILY_MEDICAL_WINDOW
         + r"\b(?:her|his|their)[ \t]+(?:(?:sudden|unexpected|recent)[ \t]+){0,2}"
         r"deaths?\b(?![ \t]+scenes?\b)|"
