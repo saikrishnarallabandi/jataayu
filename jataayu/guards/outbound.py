@@ -1660,9 +1660,9 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         + r"(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
         # Modified fallbacks must start directly after a validated soft boundary,
         # not at an arbitrary later predicate about patients or another subject.
-        r"|"
-        + _FAMILY_PATIENT_MODIFIED_WINDOW
-        + r"(?:\b(?:[a-z]\.){2,}|(?<!  )(?<!\\)\r?\n)"
+        r"|" + _FAMILY_PATIENT_MODIFIED_WINDOW + r"(?:\b(?:[a-z]\.){2,}|(?<!  )(?<!\\)\r?\n"
+        # Resumed relatives license modifiers, but not unrelated subjects.
+        r"|\b(?:she|he|they|(?P=family_patient_name_modified))[ \t]+)"
         + _FAMILY_ILLNESS_CONTINUATION
         + r"[ \t]*(?:is|was|are|were|been|feeling|felt|fell|got|became)[ \t]+"
         r"(?:(?:feeling|[a-z]+ly|very|quite|still|so)[ \t]+){1,2}"

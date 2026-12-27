@@ -98,3 +98,25 @@ def test_resumed_patient_keeps_auxiliaries_and_modifiers(predicate, subject):
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
     assert guard.sanitize(text, surface="github-pr") != text
     assert guard.recover(text, surface="github-pr").text != text
+
+
+@pytest.mark.parametrize("subject", ["Mira", "she"])
+@pytest.mark.parametrize("modifier", ["very", "quite", "still", "seriously"])
+@pytest.mark.parametrize("kind", ["relative", "reporting", "unrelated", "idiom"])
+def test_resumed_modified_illness_preserves_patient_ownership(subject, modifier, kind):
+    clause = {
+        "relative": f"{subject} was {modifier} ill",
+        "reporting": f"{subject} said Zoe was {modifier} ill",
+        "unrelated": f"Zoe was {modifier} ill",
+        "idiom": f"{subject} was {modifier} ill prepared",
+    }[kind]
+    text = f"My sister Mira came; I was ill; {clause}."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    sanitized = guard.sanitize(text, surface="github-pr")
+    recovered = guard.recover(text, surface="github-pr")
+    if kind == "relative":
+        assert sanitized != text
+        assert recovered.text != text
+    else:
+        assert sanitized == text
+        assert recovered.text == text
