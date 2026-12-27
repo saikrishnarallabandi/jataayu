@@ -944,6 +944,9 @@ _FAMILY_SPEAKER_PATIENT = (
 # available to the family matcher. Preserve the existing hard-boundary semantics.
 _FAMILY_AUTHOR_CONTINUATION = (
     r"(?:(?!\b(?:she|he|they|her|his|their|my|our)\b)[^.!?\r\n\"'“”‘’]"
+    r"|(?<!  )(?<!\\)\r?\n[ \t]*-[ \t]+(?:and[ \t]+)?"
+    r"(?=(?:she|he|they)[ \t]+(?:(?:was|is|were|are)[ \t]+)?"
+    r"(?:ill|sick|hospitalized|hospitalised|died)\b)"
     r"|(?<!  )(?<!\\)\r?\n(?![^\S\r\n]*\r?\n)"
     r"(?![ \t]*(?:#{1,6}(?:[ \t]+|$)|[-+*>][ \t]+|[0-9]+[.)][ \t]+)))*"
     r"(?=\b(?:she|he|they|her|his|their|my|our)\b|[.!?\"'“”‘’]|\r?\n|\Z)"

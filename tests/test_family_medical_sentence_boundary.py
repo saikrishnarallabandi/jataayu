@@ -154,3 +154,33 @@ def test_named_resumption_preserves_nonmedical_predicates(predicate):
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
     assert guard.sanitize(text, surface="github-pr") == text
     assert guard.recover(text, surface="github-pr").text == text
+
+
+@pytest.mark.parametrize("join", ["\n- ", "\r\n- ", "\n- and "])
+@pytest.mark.parametrize("predicate", ["she was hospitalized.", "she was ill.", "she died."])
+def test_plain_dash_continuation_retains_relative_disclosure(join, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = "My sister visited while I was sick" + join + predicate
+    recovered = guard.recover(text, surface="github-pr", input_format="plain")
+    assert predicate not in recovered.text
+    assert guard.sanitize(text, surface="github-pr") != text
+
+
+@pytest.mark.parametrize("join", ["\n- ", "\r\n- ", "\n- and "])
+@pytest.mark.parametrize(
+    "clause", ["Our hospital fundraiser", "Zoe was hospitalized.", "she sold hospital maps."]
+)
+def test_plain_dash_continuation_preserves_unrelated_updates(join, clause):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = "My sister visited while I was sick" + join + clause
+    recovered = guard.recover(text, surface="github-pr", input_format="plain")
+    assert recovered.text == text
+    assert recovered.action == "send"
+
+
+@pytest.mark.parametrize("boundary", ["\n\n", "  \n", "\\\n", "\r\n\r\n", "  \r\n"])
+def test_dash_relative_does_not_cross_hard_boundary(boundary):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister visited while I was sick{boundary}- she was hospitalized."
+    assert guard.sanitize(text, surface="github-pr") == text
+    assert guard.recover(text, surface="github-pr", input_format="plain").text == text
