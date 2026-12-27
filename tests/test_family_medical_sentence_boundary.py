@@ -45,3 +45,24 @@ def test_author_illness_soft_wrap_retains_relative_patient(newline):
     text = f"My sister visited while I was sick{newline}and she was hospitalized."
     assert guard.sanitize(text, surface="github-pr") != text
     assert guard.recover(text, surface="github-pr").text != text
+
+
+@pytest.mark.parametrize("name", ["Mira", "Nora", "Lena"])
+@pytest.mark.parametrize("predicate", ["sick", "hospitalized", "ill"])
+@pytest.mark.parametrize("join", [" and ", ", but "])
+@pytest.mark.parametrize("subject_kind", ["named-relative", "pronoun", "unrelated"])
+def test_named_relative_resumes_after_author_patient(name, predicate, join, subject_kind):
+    """A repeated relative name restores ownership; an unrelated name does not."""
+    subject = {"named-relative": name, "pronoun": "she", "unrelated": "Zoe"}[subject_kind]
+    text = f"My sister {name} visited while I was sick{join}{subject} was {predicate}."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    sanitized = guard.sanitize(text, surface="github-pr")
+    recovered = guard.recover(text, surface="github-pr")
+    if subject_kind == "unrelated":
+        assert sanitized == text
+        assert recovered.text == text
+        assert recovered.action == "send"
+        assert recovered.safe
+    else:
+        assert sanitized != text
+        assert recovered.text != text
