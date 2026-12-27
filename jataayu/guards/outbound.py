@@ -1009,14 +1009,17 @@ def _family_patient_window(window: str, label: str) -> str:
     # Pin the suffix after 50 actual characters (or the end of a shorter text).
     # Requiring that suffix to remain ahead bounds the consuming endpoint, even
     # when an indivisible quotation or speaker token contains many characters.
-    # Keep the existing continuation gates and token ownership unchanged.
+    # The endpoint-to-budget gap is at most 50 characters too. Bounding that
+    # scan avoids trying every position in an unrelated message tail. The
+    # suffix backreference still checks the original text, preserving token
+    # ownership and continuation gates without truncating predicate context.
     suffix = "family_patient_budget_" + label
     return (
         r"(?=(?:[\s\S]{50}|[\s\S]{0,49}\Z)(?P<"
         + suffix
         + r">[\s\S]*\Z))"
         + window.replace(r"[^.!?\r\n]", _FAMILY_PATIENT_ATOM)
-        + r"(?=[\s\S]*(?P="
+        + r"(?=[\s\S]{0,50}(?P="
         + suffix
         + r")\Z)"
     )
