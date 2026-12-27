@@ -1015,11 +1015,24 @@ def _family_patient_window(window: str, label: str) -> str:
     # suffix backreference still checks the original text, preserving token
     # ownership and continuation gates without truncating predicate context.
     suffix = "family_patient_budget_" + label
+    name = "family_patient_name_" + label
+    # Capture an immediately named relative without consuming the window budget.
+    # The negative branch prevents backtracking from discarding a captured name.
+    name_token = r"(?-i:[A-Z][a-z]+)\b"
+    anchor = (
+        r"(?:(?=(?P<" + name + r">" + name_token + r")[ \t]+)"
+        r"|(?!" + name_token + r"[ \t]+))"
+    )
+    relative_subject = r"(?:she|he|they|her|his|their|my|our|(?P=" + name + r"))"
+    patient_atom = _FAMILY_PATIENT_ATOM.replace(
+        r"(?:she|he|they|her|his|their|my|our)", relative_subject
+    )
     return (
-        r"(?=(?:[\s\S]{50}|[\s\S]{0,49}\Z)(?P<"
+        anchor
+        + r"(?=(?:[\s\S]{50}|[\s\S]{0,49}\Z)(?P<"
         + suffix
         + r">[\s\S]*\Z))"
-        + window.replace(r"[^.!?\r\n]", _FAMILY_PATIENT_ATOM)
+        + window.replace(r"[^.!?\r\n]", patient_atom)
         + r"(?=[\s\S]{0,50}(?P="
         + suffix
         + r")\Z)"
