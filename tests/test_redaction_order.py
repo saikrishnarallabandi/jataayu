@@ -1553,3 +1553,27 @@ def test_horizontal_unicode_space_keeps_speaker_attribution(space):
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text == text
+
+
+@pytest.mark.parametrize(
+    "relative,pronoun", [("sister", "her"), ("brother", "his"), ("mother", "her")]
+)
+@pytest.mark.parametrize("emphasis", ["", " myself", "\nmyself", "\r\nmyself"])
+def test_family_death_noun_not_exempted_by_speaker_emphasis(relative, pronoun, emphasis):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My {relative} lost {pronoun} life; I confirmed {pronoun} death{emphasis}."
+    assert "[REDACTED]" in guard.sanitize(text, "twitter")
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert "[REDACTED]" in recovered.text
+
+
+@pytest.mark.parametrize("predicate", ["Was ill", "was sick", "was hospitalized"])
+@pytest.mark.parametrize("wrap", [" ", "\n", "\r\n"])
+def test_speaker_patient_preserved_beside_death_noun_fix(predicate, wrap):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister moved to the U.S. {predicate}{wrap}myself, so I missed her call."
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text

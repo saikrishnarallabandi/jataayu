@@ -1525,8 +1525,13 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         + r"(?=\s+(?:with|for|since|again)\b)"
         r"|" + _FAMILY_MEDICAL_WINDOW + r"\b(?:health|healthcare|sick|sickness|illness"
         r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"
-        r"|diagnosed|diagnosis|diagnoses|passed|died|dying|death|deaths)\b"
+        r"|diagnosed|diagnosis|diagnoses|passed|died|dying)\b"
         + _FAMILY_SPEAKER_SUFFIX
+        # A death noun is not a speaker-as-patient predicate: "confirmed her
+        # death myself" emphasizes the confirmer without changing the subject.
+        + r"|"
+        + _FAMILY_MEDICAL_WINDOW
+        + r"\b(?:death|deaths)\b"
         + r")"
         + _COORDINATED_HOSPITALIZATION,
         ThreatType.PRIVACY_VIOLATION,
