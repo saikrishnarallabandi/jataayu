@@ -993,8 +993,29 @@ _FAMILY_PATIENT_ATOM = (
     + _FAMILY_SPEAKER_PATIENT
     + r")[^.!?\r\n])"
 )
-_FAMILY_PATIENT_ILLNESS_WINDOW = _FAMILY_ILLNESS_WINDOW.replace(r"[^.!?\r\n]", _FAMILY_PATIENT_ATOM)
-_FAMILY_PATIENT_MEDICAL_WINDOW = _FAMILY_MEDICAL_WINDOW.replace(r"[^.!?\r\n]", _FAMILY_PATIENT_ATOM)
+
+
+def _family_patient_window(window: str, label: str) -> str:
+    # Pin the suffix after 50 actual characters (or the end of a shorter text).
+    # Requiring that suffix to remain ahead bounds the consuming endpoint, even
+    # when an indivisible quotation or speaker token contains many characters.
+    # Keep the existing continuation gates and token ownership unchanged.
+    suffix = "family_patient_budget_" + label
+    return (
+        r"(?=(?:[\s\S]{50}|[\s\S]{0,49}\Z)(?P<"
+        + suffix
+        + r">[\s\S]*\Z))"
+        + window.replace(r"[^.!?\r\n]", _FAMILY_PATIENT_ATOM)
+        + r"(?=[\s\S]*(?P="
+        + suffix
+        + r")\Z)"
+    )
+
+
+_FAMILY_PATIENT_ILLNESS_WINDOW = _family_patient_window(_FAMILY_ILLNESS_WINDOW, "illness")
+_FAMILY_PATIENT_MODIFIED_WINDOW = _family_patient_window(_FAMILY_ILLNESS_WINDOW, "modified")
+_FAMILY_PATIENT_ADJUNCT_WINDOW = _family_patient_window(_FAMILY_ILLNESS_WINDOW, "adjunct")
+_FAMILY_PATIENT_MEDICAL_WINDOW = _family_patient_window(_FAMILY_MEDICAL_WINDOW, "medical")
 
 # Format: (pattern, ThreatType, base_risk_score, description, categories)
 _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
@@ -1604,7 +1625,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # Modified fallbacks must start directly after a validated soft boundary,
         # not at an arbitrary later predicate about patients or another subject.
         r"|"
-        + _FAMILY_PATIENT_ILLNESS_WINDOW
+        + _FAMILY_PATIENT_MODIFIED_WINDOW
         + r"(?:\b(?:[a-z]\.){2,}|(?<!  )(?<!\\)\r?\n)"
         + _FAMILY_ILLNESS_CONTINUATION
         + r"[ \t]*(?:is|was|are|were|been|feeling|felt|fell|got|became)[ \t]+"
@@ -1613,7 +1634,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         + _FAMILY_SPEAKER_SUFFIX
         + r"(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
         r"|"
-        + _FAMILY_PATIENT_ILLNESS_WINDOW
+        + _FAMILY_PATIENT_ADJUNCT_WINDOW
         + r"\bill\b"
         + _FAMILY_SPEAKER_SUFFIX
         + r"(?=\s+(?:with|for|since|again)\b)"
