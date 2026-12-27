@@ -1946,3 +1946,19 @@ def test_closed_family_health_quote_retains_relative_patient(quotes, space, pred
     result = guard.recover(text, "twitter")
     assert result.safe
     assert "[REDACTED]" in result.text
+
+
+@pytest.mark.parametrize("quotes", ['""', "''", "“”", "‘’"])
+@pytest.mark.parametrize("count", [2, 4, 8])
+@pytest.mark.parametrize("quoted", [False, True])
+def test_nonmedical_quotes_do_not_expand_family_patient_window(quotes, count, quoted):
+    """Quote ownership must not let distant benign predicates enter the window."""
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    phrase = "ordinary " * 4
+    if quoted:
+        phrase = quotes[0] + phrase + quotes[1]
+    text = "My sister said " + " ".join([phrase] * count) + " and I passed the driving test."
+    assert guard.sanitize(text, "twitter") == text
+    result = guard.recover(text, "twitter")
+    assert result.safe
+    assert result.text == text
