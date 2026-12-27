@@ -1577,3 +1577,38 @@ def test_speaker_patient_preserved_beside_death_noun_fix(predicate, wrap):
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert recovered.text == text
+
+
+@pytest.mark.parametrize(
+    "relative,pronoun,predicate",
+    [
+        ("sister", "her", "ill"),
+        ("brother", "his", "sick"),
+        ("mother", "her", "hospitalized"),
+    ],
+)
+@pytest.mark.parametrize("emphasis", ["", " myself", "\nmyself", "\r\nmyself"])
+def test_family_illness_does_not_orphan_death(relative, pronoun, predicate, emphasis):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My {relative} was {predicate}; I confirmed {pronoun} death{emphasis}."
+    assert "death" not in guard.sanitize(text, "twitter")
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert "death" not in recovered.text
+
+
+@pytest.mark.parametrize("predicate", ["ill", "sick", "hospitalized"])
+@pytest.mark.parametrize(
+    "clause",
+    [
+        "; I watched a fictional death scene.",
+        ". The death scene in the film was fictional.",
+    ],
+)
+def test_illness_death_continuation_preserves_unrelated_clause(predicate, clause):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister was {predicate}{clause}"
+    assert guard.sanitize(text, "twitter").endswith(clause)
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text.endswith(clause)

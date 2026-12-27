@@ -1497,7 +1497,11 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # subject. Soft wraps may precede myself, but hard breaks and paragraphs may not.
         # Illness fallbacks must not attribute a later sentence to this subject.
         # Bound the other medical triggers to the same sentence as well.
-        r"(?:(?:(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
+        # Prefer a possessive death disclosure before an earlier illness match
+        # consumes the shared family subject. Do not extend to an arbitrary death
+        # noun: an unrelated fictional death scene must remain outside the span.
+        r"(?:" + _FAMILY_MEDICAL_WINDOW + r"\b(?:her|his|their)[ \t]+deaths?\b|"
+        r"(?:(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
         r"|getting|became|becomes|(?:has|had)\s+(?:been|become))\s+)"
         r"(?:(?:feeling|[a-z]+ly|very|quite"
         r"|still|so)\s+){0,2}ill\b(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
