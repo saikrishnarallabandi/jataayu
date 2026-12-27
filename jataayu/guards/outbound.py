@@ -911,7 +911,10 @@ _FAMILY_MEDICAL_WINDOW = (
 
 # Explicit speaker reflexives may follow short timing adjuncts. Never bridge
 # a sentence, paragraph, or Markdown hard break to find the speaker reference.
-_REFLEXIVE_SPACE = r"(?:[^\S\r\n]|(?<!  )(?<!\\)\r?\n(?![^\S\r\n]*\r?\n))+"
+_REFLEXIVE_SPACE = (
+    r"(?:[^\S\r\n\v\f\x85\u2028\u2029]"
+    r"|(?<!  )(?<!\\)\r?\n(?![^\S\r\n]*\r?\n))+"
+)
 _FAMILY_SPEAKER_SUFFIX = (
     r"(?!"
     + _REFLEXIVE_SPACE

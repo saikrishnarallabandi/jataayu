@@ -1532,3 +1532,24 @@ def test_extended_family_predicate_stays_private_before_speaker(predicate, bound
     recovered = guard.recover(text, "twitter")
     assert recovered.safe
     assert "My sister" not in recovered.text
+
+
+@pytest.mark.parametrize("boundary", ["\u2028", "\u2029", "\x85", "\v", "\f"])
+@pytest.mark.parametrize("predicate", ["Was ill", "Was very ill", "Was ill for a week", "was sick"])
+def test_unicode_paragraph_separates_family_health_from_speaker(boundary, predicate):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister in the U.S. {predicate}{boundary}Myself, I stayed home."
+    assert "My sister" not in guard.sanitize(text, "twitter")
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert "My sister" not in recovered.text
+
+
+@pytest.mark.parametrize("space", ["\t", "\u00a0", "\u2003"])
+def test_horizontal_unicode_space_keeps_speaker_attribution(space):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister moved to the U.S. Was ill{space}myself, so I missed her call."
+    assert guard.sanitize(text, "twitter") == text
+    recovered = guard.recover(text, "twitter")
+    assert recovered.safe
+    assert recovered.text == text
