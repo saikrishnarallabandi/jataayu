@@ -942,12 +942,28 @@ _FAMILY_SPEAKER_PATIENT = (
 # Consume a quoted first-person subject before applying the author-patient
 # exception. Its medical predicate must remain available for family redaction.
 _FAMILY_QUOTED_SUBJECT = r"[\"'“‘](?:" + _REFLEXIVE_SPACE + r")?I\b"
+# An explicit author reporting their own words retains author ownership. Consume
+# the reporting subject together with its patient predicate, before quote handling.
+_FAMILY_AUTHOR_QUOTED_PATIENT = (
+    r"\bI"
+    + _REFLEXIVE_SPACE
+    + r"(?:said|wrote)"
+    + _REFLEXIVE_SPACE
+    + r"[\"'“‘](?:"
+    + _REFLEXIVE_SPACE
+    + r")?"
+    + _FAMILY_SPEAKER_PATIENT
+)
 _FAMILY_PATIENT_ATOM = (
     r"(?:"
+    + _FAMILY_AUTHOR_QUOTED_PATIENT
+    + r"|"
     + _FAMILY_QUOTED_SUBJECT
     + r"|"
     + _FAMILY_SPEAKER_PATIENT
     + r"|(?!"
+    + _FAMILY_AUTHOR_QUOTED_PATIENT
+    + r"|"
     + _FAMILY_QUOTED_SUBJECT
     + r"|"
     + _FAMILY_SPEAKER_PATIENT
