@@ -939,6 +939,16 @@ _FAMILY_SPEAKER_PATIENT = (
     + _REFLEXIVE_SPACE
     + r"(?:ill|sick|hospitalized|hospitalised)\b"
 )
+# After an author patient, unrelated medical nouns do not restore family ownership.
+# Stop at an explicit relative subject or a quotation so those predicates remain
+# available to the family matcher. Preserve the existing hard-boundary semantics.
+_FAMILY_AUTHOR_CONTINUATION = (
+    r"(?:(?!\b(?:she|he|they|her|his|their|my|our)\b)[^.!?\r\n\"'“”‘’]"
+    r"|(?<!  )(?<!\\)\r?\n(?![^\S\r\n]*\r?\n))*"
+    r"(?=\b(?:she|he|they|her|his|their|my|our)\b|[.!?\"'“”‘’]|\r?\n|\Z)"
+)
+_FAMILY_SPEAKER_PATIENT += _FAMILY_AUTHOR_CONTINUATION
+
 # A soft wrap before an explicit author patient belongs to the same window.
 # Consume the whitespace with that patient, without bridging hard boundaries.
 _FAMILY_WRAPPED_SPEAKER_PATIENT = _REFLEXIVE_SPACE + _FAMILY_SPEAKER_PATIENT
