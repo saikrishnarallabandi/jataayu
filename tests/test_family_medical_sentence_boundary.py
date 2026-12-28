@@ -450,3 +450,36 @@ def test_coordinated_second_literal_illness_still_redacts(predicate):
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
     assert predicate not in guard.sanitize(text, surface="github-pr")
     assert predicate not in guard.recover(text, surface="github-pr", input_format="plain").text
+
+
+@pytest.mark.parametrize("space", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize(
+    "template", ["ill{space}prepared", "ill{space}at ease", "ill at{space}ease"]
+)
+@pytest.mark.parametrize("ending", [" but was hospitalized.", " but the dog was hospitalized."])
+def test_wrapped_second_idiom_keeps_later_patient_ownership(space, template, ending):
+    text = "My sister was ill at ease and was " + template.format(space=space) + ending
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    sanitized = guard.sanitize(text, surface="github-pr")
+    recovered = guard.recover(text, surface="github-pr", input_format="plain")
+    if ending == " but was hospitalized.":
+        assert "hospitalized" not in sanitized
+        assert "hospitalized" not in recovered.text
+    else:
+        assert sanitized == text
+        assert recovered.text == text
+
+
+@pytest.mark.parametrize("space", ["\n\n", "\r\n\r\n", "  \n", "\\\n"])
+@pytest.mark.parametrize(
+    "template", ["ill{space}prepared", "ill{space}at ease", "ill at{space}ease"]
+)
+def test_wrapped_second_idiom_later_patient_stops_at_hard_boundary(space, template):
+    text = (
+        "My sister was ill at ease and was "
+        + template.format(space=space)
+        + " but was hospitalized."
+    )
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert "hospitalized" in guard.sanitize(text, surface="github-pr")
+    assert "hospitalized" in guard.recover(text, surface="github-pr", input_format="plain").text

@@ -1684,7 +1684,11 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         r"deaths?\b(?![ \t]+scenes?\b)|"
         # Keep a bounded idiom and its coordinated literal predicate together.
          + _FAMILY_PATIENT_MEDICAL_WINDOW + r"\b(?:sick[ \t]+of[ \t]+waiting|died[ \t]+laughing"
-        r"|ill[ \t]+(?:prepared|equipped|suited|at[ \t]+ease))"
+        r"|ill"
+        + _REFLEXIVE_SPACE
+        + r"(?:prepared|equipped|suited|at"
+        + _REFLEXIVE_SPACE
+        + r"ease))"
         r"[ \t]+(?:and|but)[ \t]+(?:was|is|were|are)[ \t]+"
         r"(?:hospitalized|hospitalised|ill\b(?![-‐‑]|"
         + _REFLEXIVE_SPACE
