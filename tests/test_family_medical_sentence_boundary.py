@@ -255,10 +255,7 @@ def test_compound_patient_advocate_title_preserves_work_context(name, work, comm
 @pytest.mark.parametrize("work", ["where she works", "where she volunteers", "for her shift"])
 @pytest.mark.parametrize("tail", [", for treatment.", ", family and caregiver present.", "."])
 def test_patient_purpose_punctuation_is_not_a_job_title(work, tail):
-    text = (
-        f"My sister Mira came; I was ill; Mira went to the hospital, {work}, "
-        f"as a patient{tail}"
-    )
+    text = f"My sister Mira came; I was ill; Mira went to the hospital, {work}, as a patient{tail}"
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
     assert guard.sanitize(text, surface="github-pr") != text
     assert guard.recover(text, surface="github-pr").text != text
