@@ -184,3 +184,30 @@ def test_dash_relative_does_not_cross_hard_boundary(boundary):
     text = f"My sister visited while I was sick{boundary}- she was hospitalized."
     assert guard.sanitize(text, surface="github-pr") == text
     assert guard.recover(text, surface="github-pr", input_format="plain").text == text
+
+
+@pytest.mark.parametrize("name", ["Mira", "Nora", "Lena"])
+@pytest.mark.parametrize(
+    "continuation",
+    [", where she works.", ", where she volunteers.", ", for her shift.", ".", ", as a patient."],
+)
+def test_named_hospital_trip_distinguishes_explicit_work(name, continuation):
+    text = f"My sister {name} came; I was ill; {name} went to the hospital{continuation}"
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    sanitized = guard.sanitize(text, surface="github-pr")
+    recovered = guard.recover(text, surface="github-pr")
+    if continuation in {".", ", as a patient."}:
+        assert sanitized != text
+        assert recovered.text != text
+    else:
+        assert sanitized == text
+        assert recovered.text == text
+        assert recovered.action == "send"
+
+
+@pytest.mark.parametrize("boundary", [". ", "\n\n", "  \n", "\r\n\r\n"])
+def test_hospital_trip_work_exception_does_not_cross_hard_boundary(boundary):
+    text = f"My sister Mira came; I was ill; Mira went to the hospital{boundary}where she works."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert guard.sanitize(text, surface="github-pr") != text
+    assert guard.recover(text, surface="github-pr").text != text

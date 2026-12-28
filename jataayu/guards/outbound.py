@@ -1033,6 +1033,8 @@ def _family_patient_window(window: str, label: str) -> str:
         r"|became|remains|remained|still|[a-z]+ly|very|quite|so)[ \t]+){0,4}"
         r"(?:ill|sick|hospitalized|hospitalised|diagnosed|died|dying"
         r"|passed[ \t]+away|went[ \t]+to[ \t]+(?:the[ \t]+)?hospital"
+        r"(?![ \t]*,[ \t]*(?:where[ \t]+(?:she|he|they)[ \t]+"
+        r"(?:works?|volunteers?)|for[ \t]+(?:her|his|their)[ \t]+shift)\b)"
         r"(?=[ \t]*(?:[.;,!?\r\n]|\Z)))\b)"
     )
     relative_subject = (
