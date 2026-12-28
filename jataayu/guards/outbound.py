@@ -1696,6 +1696,20 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         + _REFLEXIVE_SPACE
         + r"ease)\b))"
         + _FAMILY_SPEAKER_SUFFIX
+        # Retain only an adjacent shared-subject death predicate. Independent
+        # subjects, fictional death scenes, and figurative deaths stay outside.
+        + r"(?:[ \t]+before[ \t]+(?:her|his|their)[ \t]+death\b"
+        r"(?![ \t]+scenes?\b)"
+        r"|(?:[ \t]+and[ \t]+|;[ \t]+(?:she|he|they)[ \t]+)"
+        r"(?:later[ \t]+)?died\b(?!"
+        + _REFLEXIVE_SPACE
+        + r"(?:laughing|a"
+        + _REFLEXIVE_SPACE
+        + r"little"
+        + _REFLEXIVE_SPACE
+        + r"inside|of"
+        + _REFLEXIVE_SPACE
+        + r"embarrassment)\b))?"
         + r"|"
         r"(?:(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
         r"|getting|became|becomes|(?:has|had)\s+(?:been|become))\s+)"

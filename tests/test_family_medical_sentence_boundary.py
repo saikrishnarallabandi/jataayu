@@ -512,3 +512,20 @@ def test_coordinated_hospitalization_retains_death_ownership(separator, ending, 
     recovered = guard.recover(text, surface="github-pr")
     assert (marker in sanitized) == preserve
     assert (marker in recovered.text) == preserve
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        " and the fictional character died.",
+        " and later died laughing.",
+        " and later died of embarrassment.",
+        ". She later died.",
+        "; the fictional character died.",
+    ],
+)
+def test_coordinated_hospitalization_death_extension_preserves_other_clauses(ending):
+    text = "My sister was ill at ease and was hospitalized" + ending
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert ending in guard.sanitize(text, surface="github-pr")
+    assert ending in guard.recover(text, surface="github-pr").text
