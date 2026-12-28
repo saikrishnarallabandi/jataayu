@@ -976,7 +976,8 @@ _FAMILY_AUTHOR_CONTINUATION = (
 # continuation before that reporter, and prevent the window from scanning across
 # it. This does not widen the endpoint budget or infer a new patient's identity.
 _FAMILY_INDEPENDENT_REPORTER = (
-    r"\b(?-i:[A-Z][a-z]+)" + _REFLEXIVE_SPACE + r"(?:said|says|wrote|writes|reported|explained)\b"
+    r"\b(?!(?:I|we|you|she|he|they|mother|father|mom|dad|parent|sibling|sister|brother)s?\b)"
+    r"[a-z]+" + _REFLEXIVE_SPACE + r"(?:said|says|wrote|writes|reported|explained)\b"
 )
 _FAMILY_AUTHOR_CONTINUATION = _FAMILY_AUTHOR_CONTINUATION.replace(
     r"\b(?:she|he|they|her|his|their|my|our)\b",

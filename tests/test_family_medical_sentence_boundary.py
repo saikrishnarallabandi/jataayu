@@ -652,3 +652,15 @@ def test_lowercase_reporter_keeps_patient_ownership(name, method, independent):
         assert output == text
     else:
         assert not output.endswith("she was hospitalized.")
+
+
+@pytest.mark.parametrize("subject", ["my sister", "our mother", "she", "he", "they"])
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+def test_explicit_relative_reporter_retains_patient_ownership(subject, method):
+    text = f"My sister said the dog was ill; {subject} said she was hospitalized."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    assert not output.endswith("she was hospitalized.")
