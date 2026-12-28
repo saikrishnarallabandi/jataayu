@@ -563,3 +563,26 @@ def test_coordinated_idiom_hospitalization_belongs_to_its_patient(idiom, patient
         assert recovered.text == text
         assert recovered.safe
         assert recovered.action == "send"
+
+
+@pytest.mark.parametrize("animal", ["dog", "cat", "pet"])
+@pytest.mark.parametrize("separator", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("relative_resumes", [False, True])
+def test_pet_patient_continuation_preserves_relative_resumption(
+    animal, separator, relative_resumes
+):
+    text = f"My sister said the {animal} was ill{separator}prepared and was hospitalized"
+    if relative_resumes:
+        text += "; she was hospitalized."
+    else:
+        text += "."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    sanitized = guard.sanitize(text, surface="github-pr")
+    recovered = guard.recover(text, surface="github-pr", input_format="plain")
+    if relative_resumes:
+        assert not sanitized.endswith("she was hospitalized.")
+        assert not recovered.text.endswith("she was hospitalized.")
+    else:
+        assert sanitized == text
+        assert recovered.text == text
+        assert recovered.safe

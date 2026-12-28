@@ -974,6 +974,15 @@ _FAMILY_AUTHOR_CONTINUATION = (
 )
 _FAMILY_SPEAKER_PATIENT += _FAMILY_AUTHOR_CONTINUATION
 
+# Explicit animal patients do not inherit the preceding relative's ownership.
+# Consume their predicate and continuation as one token, while leaving a later
+# explicit relative subject available to the existing family matcher.
+_FAMILY_PET_PATIENT = (
+    r"\b(?:the|a|our|my|her|his|their)[ \t]+(?:dog|cat|pet)[ \t]+"
+    r"(?:was|is|were|are|has[ \t]+been|had[ \t]+been)[ \t]+"
+    r"(?:ill|sick|hospitalized|hospitalised)\b" + _FAMILY_AUTHOR_CONTINUATION
+)
+
 # A soft wrap before an explicit author patient belongs to the same window.
 # Consume the whitespace with that patient, without bridging hard boundaries.
 _FAMILY_WRAPPED_SPEAKER_PATIENT = _REFLEXIVE_SPACE + _FAMILY_SPEAKER_PATIENT
@@ -1016,6 +1025,8 @@ _FAMILY_PATIENT_ATOM = (
     + _FAMILY_WRAPPED_SPEAKER_PATIENT
     + r"|"
     + _FAMILY_SPEAKER_PATIENT
+    + r"|"
+    + _FAMILY_PET_PATIENT
     + r"|(?!"
     + _FAMILY_NONMEDICAL_QUOTE
     + r"|"
@@ -1026,6 +1037,8 @@ _FAMILY_PATIENT_ATOM = (
     + _FAMILY_WRAPPED_SPEAKER_PATIENT
     + r"|"
     + _FAMILY_SPEAKER_PATIENT
+    + r"|"
+    + _FAMILY_PET_PATIENT
     + r")[^.!?\r\n])"
 )
 
