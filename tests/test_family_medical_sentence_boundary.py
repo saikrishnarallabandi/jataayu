@@ -483,3 +483,32 @@ def test_wrapped_second_idiom_later_patient_stops_at_hard_boundary(space, templa
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
     assert "hospitalized" in guard.sanitize(text, surface="github-pr")
     assert "hospitalized" in guard.recover(text, surface="github-pr", input_format="plain").text
+
+
+@pytest.mark.parametrize("separator", [" ", "\u00a0", "\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("ending", "marker", "preserve"),
+    [
+        (" and was hospitalized and later died.", "died", False),
+        (" and was hospitalized; she later died.", "died", False),
+        (" and was hospitalized before her death.", "death", False),
+        (" and was hospitalized.", "hospitalized", False),
+        (
+            " and was hospitalized. The fictional character died.",
+            "The fictional character died.",
+            True,
+        ),
+        (
+            " and was hospitalized before her death scene rehearsal.",
+            "her death scene rehearsal",
+            True,
+        ),
+    ],
+)
+def test_coordinated_hospitalization_retains_death_ownership(separator, ending, marker, preserve):
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    text = f"My sister was ill{separator}at{separator}ease{ending}"
+    sanitized = guard.sanitize(text, surface="github-pr")
+    recovered = guard.recover(text, surface="github-pr")
+    assert (marker in sanitized) == preserve
+    assert (marker in recovered.text) == preserve
