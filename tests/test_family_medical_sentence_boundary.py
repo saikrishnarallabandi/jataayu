@@ -567,22 +567,33 @@ def test_coordinated_idiom_hospitalization_belongs_to_its_patient(idiom, patient
 
 @pytest.mark.parametrize("animal", ["dog", "cat", "pet"])
 @pytest.mark.parametrize("separator", [" ", "\n", "\r\n"])
-@pytest.mark.parametrize("relative_resumes", [False, True])
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+@pytest.mark.parametrize("long_continuation", [False, True])
 def test_pet_patient_continuation_preserves_relative_resumption(
-    animal, separator, relative_resumes
+    animal, separator, method, long_continuation
 ):
-    text = f"My sister said the {animal} was ill{separator}prepared and was hospitalized"
-    if relative_resumes:
-        text += "; she was hospitalized."
-    else:
-        text += "."
+    # Keep the out-of-budget disclosure visible as a failing control. The
+    # short case independently tests resumption within the existing budget.
+    text = f"My sister said the {animal} was ill"
+    if long_continuation:
+        text += f"{separator}prepared and was hospitalized"
+    text += "; she was hospitalized."
+    if not long_continuation:
+        text = text.replace("; she", f";{separator}she")
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
-    sanitized = guard.sanitize(text, surface="github-pr")
-    recovered = guard.recover(text, surface="github-pr", input_format="plain")
-    if relative_resumes:
-        assert not sanitized.endswith("she was hospitalized.")
-        assert not recovered.text.endswith("she was hospitalized.")
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
     else:
-        assert sanitized == text
-        assert recovered.text == text
-        assert recovered.safe
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    assert not output.endswith("she was hospitalized.")
+
+
+@pytest.mark.parametrize("animal", ["dog", "cat", "pet"])
+@pytest.mark.parametrize("separator", [" ", "\n", "\r\n"])
+def test_pet_patient_coordinated_predicate_preserves_nonrelative(animal, separator):
+    text = f"My sister said the {animal} was ill{separator}prepared and was hospitalized."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert guard.sanitize(text, surface="github-pr") == text
+    recovered = guard.recover(text, surface="github-pr", input_format="plain")
+    assert recovered.text == text
+    assert recovered.safe
