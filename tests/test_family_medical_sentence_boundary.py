@@ -327,3 +327,17 @@ def test_dash_idiom_later_predicate_preserves_unrelated_subject(join, clause):
     assert recovered.text == text
     assert recovered.safe
     assert recovered.action == "send"
+
+
+@pytest.mark.parametrize("name", ["Mira", "Nora", "Lena"])
+@pytest.mark.parametrize("work", ["where she works", "where she volunteers", "for her shift"])
+@pytest.mark.parametrize("comma", [",", ""])
+@pytest.mark.parametrize("predicate", ["arrived", "was present"])
+def test_advocate_independent_predicate_does_not_exempt_patient(name, work, comma, predicate):
+    text = (
+        f"My sister {name} came; I was ill; {name} went to the hospital, {work}, "
+        f"as a patient, family{comma} and caregiver advocate {predicate}."
+    )
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert guard.sanitize(text, surface="github-pr") != text
+    assert guard.recover(text, surface="github-pr").text != text
