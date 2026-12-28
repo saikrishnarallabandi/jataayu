@@ -367,3 +367,24 @@ def test_advocate_employer_independent_predicate_retains_patient(employer, predi
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
     assert guard.sanitize(text, surface="github-pr") != text
     assert guard.recover(text, surface="github-pr").text != text
+
+
+@pytest.mark.parametrize("join", ["\n- ", "\r\n- ", "\n- and "])
+@pytest.mark.parametrize("complement", ["equipped for the hike", "suited for the role"])
+def test_dash_coordinated_ill_complements_preserve_nonmedical_meaning(join, complement):
+    text = f"My sister visited while I was sick{join}she died laughing but was ill {complement}."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert guard.sanitize(text, surface="github-pr") == text
+    recovered = guard.recover(text, surface="github-pr", input_format="plain")
+    assert recovered.text == text
+    assert recovered.safe
+    assert recovered.action == "send"
+
+
+@pytest.mark.parametrize("join", ["\n- ", "\r\n- ", "\n- and "])
+@pytest.mark.parametrize("predicate", ["ill with flu", "hospitalized"])
+def test_dash_coordinated_literal_predicate_remains_redacted(join, predicate):
+    text = f"My sister visited while I was sick{join}she died laughing but was {predicate}."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert predicate not in guard.sanitize(text, surface="github-pr")
+    assert predicate not in guard.recover(text, surface="github-pr", input_format="plain").text

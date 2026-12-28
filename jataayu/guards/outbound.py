@@ -955,7 +955,7 @@ _FAMILY_AUTHOR_CONTINUATION = (
     r"(?:(?:was|is|were|are)[ \t]+)?"
     r"(?:ill\b(?![-‐‑]|"
     + _REFLEXIVE_SPACE
-    + r"(?:prepared|at"
+    + r"(?:prepared|equipped|suited|at"
     + _REFLEXIVE_SPACE
     + r"ease)\b)|sick\b(?!"
     + _REFLEXIVE_SPACE
@@ -1713,7 +1713,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         + _FAMILY_PATIENT_MEDICAL_WINDOW
         + r"\b(?:sick[ \t]+of[ \t]+waiting|died[ \t]+laughing)"
         r"[ \t]+(?:and|but)[ \t]+(?:was|is|were|are)[ \t]+"
-        r"(?:hospitalized|hospitalised|ill\b(?![-‐‑]|[ \t]+(?:prepared|at[ \t]+ease)\b))"
+        r"(?:hospitalized|hospitalised|ill\b(?![-‐‑]|[ \t]+(?:prepared|equipped|suited|at[ \t]+ease)\b))"
         + _FAMILY_SPEAKER_SUFFIX
         + r"|"
         + _family_patient_window(_FAMILY_MEDICAL_WINDOW, "literal")
