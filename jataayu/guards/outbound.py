@@ -949,7 +949,7 @@ _FAMILY_AUTHOR_CONTINUATION = (
     # A coordinated predicate can remain literal after a nonmedical idiom.
     # Require a direct predicate after the conjunction, not a new patient.
     r"(?:(?:(?:was|is|were|are)[ \t]+(?:sick[ \t]+of[ \t]+waiting"
-    r"|ill[ \t]+(?:prepared|at[ \t]+ease))"
+    r"|ill[ \t]+(?:prepared|equipped|suited|at[ \t]+ease))"
     r"|died[ \t]+(?:laughing|a[ \t]+little[ \t]+inside|of[ \t]+embarrassment))"
     r"[ \t]+(?:and|but)[ \t]+)?"
     r"(?:(?:was|is|were|are)[ \t]+)?"
@@ -1682,6 +1682,13 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         + _FAMILY_MEDICAL_WINDOW
         + r"\b(?:her|his|their)[ \t]+(?:(?:sudden|unexpected|recent)[ \t]+){0,2}"
         r"deaths?\b(?![ \t]+scenes?\b)|"
+        # Keep a bounded idiom and its coordinated literal predicate together.
+         + _FAMILY_PATIENT_MEDICAL_WINDOW + r"\b(?:sick[ \t]+of[ \t]+waiting|died[ \t]+laughing"
+        r"|ill[ \t]+(?:prepared|equipped|suited|at[ \t]+ease))"
+        r"[ \t]+(?:and|but)[ \t]+(?:was|is|were|are)[ \t]+"
+        r"(?:hospitalized|hospitalised|ill\b(?![-‐‑]|[ \t]+(?:prepared|equipped|suited|at[ \t]+ease)\b))"
+        + _FAMILY_SPEAKER_SUFFIX
+        + r"|"
         r"(?:(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
         r"|getting|became|becomes|(?:has|had)\s+(?:been|become))\s+)"
         r"(?:(?:feeling|[a-z]+ly|very|quite"
@@ -1708,14 +1715,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         + r"\bill\b"
         + _FAMILY_SPEAKER_SUFFIX
         + r"(?=\s+(?:with|for|since|again)\b)"
-        # Keep a bounded idiom and its coordinated literal predicate together.
         r"|"
-        + _FAMILY_PATIENT_MEDICAL_WINDOW
-        + r"\b(?:sick[ \t]+of[ \t]+waiting|died[ \t]+laughing)"
-        r"[ \t]+(?:and|but)[ \t]+(?:was|is|were|are)[ \t]+"
-        r"(?:hospitalized|hospitalised|ill\b(?![-‐‑]|[ \t]+(?:prepared|equipped|suited|at[ \t]+ease)\b))"
-        + _FAMILY_SPEAKER_SUFFIX
-        + r"|"
         + _family_patient_window(_FAMILY_MEDICAL_WINDOW, "literal")
         + r"\b(?:health|healthcare|sick|sickness|illness"
         r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"

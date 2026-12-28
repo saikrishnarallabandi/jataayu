@@ -388,3 +388,34 @@ def test_dash_coordinated_literal_predicate_remains_redacted(join, predicate):
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
     assert predicate not in guard.sanitize(text, surface="github-pr")
     assert predicate not in guard.recover(text, surface="github-pr", input_format="plain").text
+
+
+@pytest.mark.parametrize("join", ["\n- ", "\r\n- ", "\n- and "])
+@pytest.mark.parametrize("complement", ["equipped", "suited"])
+def test_dash_ill_complement_keeps_later_hospitalization(join, complement):
+    text = f"My sister visited while I was sick{join}she was ill {complement} but was hospitalized."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert "hospitalized" not in guard.sanitize(text, surface="github-pr")
+    assert "hospitalized" not in guard.recover(text, surface="github-pr", input_format="plain").text
+
+
+@pytest.mark.parametrize("join", ["\n- ", "\r\n- ", "\n- and "])
+@pytest.mark.parametrize("complement", ["equipped", "suited"])
+@pytest.mark.parametrize("ending", [".", " but the dog was hospitalized."])
+def test_dash_ill_complement_preserves_nonmedical_subject(join, complement, ending):
+    text = f"My sister visited while I was sick{join}she was ill {complement}{ending}"
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert guard.sanitize(text, surface="github-pr") == text
+    recovered = guard.recover(text, surface="github-pr", input_format="plain")
+    assert recovered.text == text
+    assert recovered.safe
+    assert recovered.action == "send"
+
+
+@pytest.mark.parametrize("join", ["\n\n- ", "  \n- ", "\\\n- "])
+@pytest.mark.parametrize("complement", ["equipped", "suited"])
+def test_dash_ill_complement_respects_hard_boundary(join, complement):
+    text = f"My sister visited while I was sick{join}she was ill {complement} but was hospitalized."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert guard.sanitize(text, surface="github-pr") == text
+    assert guard.recover(text, surface="github-pr", input_format="plain").text == text
