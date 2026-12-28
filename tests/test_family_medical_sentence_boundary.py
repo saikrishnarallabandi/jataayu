@@ -419,3 +419,34 @@ def test_dash_ill_complement_respects_hard_boundary(join, complement):
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
     assert guard.sanitize(text, surface="github-pr") == text
     assert guard.recover(text, surface="github-pr", input_format="plain").text == text
+
+
+@pytest.mark.parametrize("space", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize(
+    "template", ["ill{space}prepared", "ill{space}at ease", "ill at{space}ease"]
+)
+def test_coordinated_second_idiom_preserves_soft_wrap(space, template):
+    text = "My sister was ill at ease and was " + template.format(space=space) + "."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert guard.sanitize(text, surface="github-pr") == text
+    recovered = guard.recover(text, surface="github-pr", input_format="plain")
+    assert recovered.text == text
+    assert recovered.safe
+    assert recovered.action == "send"
+
+
+@pytest.mark.parametrize("space", ["\n\n", "\r\n\r\n", "  \n", "\\\n"])
+@pytest.mark.parametrize("tail", ["prepared", "at ease"])
+def test_coordinated_second_illness_not_exempted_across_hard_boundary(space, tail):
+    text = f"My sister was ill at ease and was ill{space}{tail}."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert "was ill" not in guard.sanitize(text, surface="github-pr")
+    assert "was ill" not in guard.recover(text, surface="github-pr", input_format="plain").text
+
+
+@pytest.mark.parametrize("predicate", ["hospitalized", "ill with flu", "ill since yesterday"])
+def test_coordinated_second_literal_illness_still_redacts(predicate):
+    text = f"My sister was ill at ease and was {predicate}."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert predicate not in guard.sanitize(text, surface="github-pr")
+    assert predicate not in guard.recover(text, surface="github-pr", input_format="plain").text

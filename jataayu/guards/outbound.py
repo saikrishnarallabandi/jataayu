@@ -1686,7 +1686,11 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
          + _FAMILY_PATIENT_MEDICAL_WINDOW + r"\b(?:sick[ \t]+of[ \t]+waiting|died[ \t]+laughing"
         r"|ill[ \t]+(?:prepared|equipped|suited|at[ \t]+ease))"
         r"[ \t]+(?:and|but)[ \t]+(?:was|is|were|are)[ \t]+"
-        r"(?:hospitalized|hospitalised|ill\b(?![-‐‑]|[ \t]+(?:prepared|equipped|suited|at[ \t]+ease)\b))"
+        r"(?:hospitalized|hospitalised|ill\b(?![-‐‑]|"
+        + _REFLEXIVE_SPACE
+        + r"(?:prepared|equipped|suited|at"
+        + _REFLEXIVE_SPACE
+        + r"ease)\b))"
         + _FAMILY_SPEAKER_SUFFIX
         + r"|"
         r"(?:(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
