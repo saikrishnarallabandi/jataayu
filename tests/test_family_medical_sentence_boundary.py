@@ -664,3 +664,32 @@ def test_explicit_relative_reporter_retains_patient_ownership(subject, method):
     else:
         output = guard.recover(text, surface="github-pr", input_format="plain").text
     assert not output.endswith("she was hospitalized.")
+
+
+@pytest.mark.parametrize("separator", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+@pytest.mark.parametrize(
+    "continuation,redact",
+    [
+        ("; my sister was hospitalized.", True),
+        ("; our mother was hospitalized.", True),
+        ("; Dana said she was hospitalized.", False),
+        ("; dana said she was hospitalized.", False),
+        (". She was hospitalized.", False),
+        ("\n\nShe was hospitalized.", False),
+    ],
+)
+def test_long_pet_continuation_requires_new_relative_anchor(
+    separator, method, continuation, redact
+):
+    """A new family anchor is distinct from extending the old endpoint budget."""
+    text = f"My sister said the dog was ill{separator}prepared and was hospitalized" + continuation
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    if redact:
+        assert not output.endswith(continuation)
+    else:
+        assert output == text
