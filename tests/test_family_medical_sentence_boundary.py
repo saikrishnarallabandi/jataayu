@@ -289,3 +289,41 @@ def test_dash_continuation_keeps_literal_illness_controls(join, clause):
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
     assert guard.sanitize(text, surface="github-pr") != text
     assert guard.recover(text, surface="github-pr", input_format="plain").text != text
+
+
+@pytest.mark.parametrize("join", ["\n- ", "\r\n- ", "\n- and "])
+@pytest.mark.parametrize(
+    "clause",
+    [
+        "she was sick of waiting and was hospitalized.",
+        "she died laughing but was ill.",
+    ],
+)
+def test_dash_idiom_does_not_hide_later_literal_relative_predicate(join, clause):
+    text = "My sister visited while I was sick" + join + clause
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    sanitized = guard.sanitize(text, surface="github-pr")
+    recovered = guard.recover(text, surface="github-pr", input_format="plain")
+    literal = clause.split(" and ")[-1] if " and " in clause else clause.split(" but ")[-1]
+    assert literal not in sanitized
+    assert literal not in recovered.text
+
+
+@pytest.mark.parametrize("join", ["\n- ", "\r\n- ", "\n- and "])
+@pytest.mark.parametrize(
+    "clause",
+    [
+        "she was sick of waiting.",
+        "she died laughing.",
+        "she was sick of waiting and the dog was ill.",
+        "she died laughing but the dog was ill.",
+    ],
+)
+def test_dash_idiom_later_predicate_preserves_unrelated_subject(join, clause):
+    text = "My sister visited while I was sick" + join + clause
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert guard.sanitize(text, surface="github-pr") == text
+    recovered = guard.recover(text, surface="github-pr", input_format="plain")
+    assert recovered.text == text
+    assert recovered.safe
+    assert recovered.action == "send"
