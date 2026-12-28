@@ -597,3 +597,16 @@ def test_pet_patient_coordinated_predicate_preserves_nonrelative(animal, separat
     recovered = guard.recover(text, surface="github-pr", input_format="plain")
     assert recovered.text == text
     assert recovered.safe
+
+
+@pytest.mark.parametrize("name", ["Dana", "Morgan", "Casey"])
+@pytest.mark.parametrize("separator", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+def test_pet_resumption_does_not_inherit_independent_reporter(name, separator, method):
+    text = f"My sister said the dog was ill; {name} said{separator}she was hospitalized."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    assert output == text
