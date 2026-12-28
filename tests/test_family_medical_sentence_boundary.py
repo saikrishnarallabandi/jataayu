@@ -529,3 +529,37 @@ def test_coordinated_hospitalization_death_extension_preserves_other_clauses(end
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
     assert ending in guard.sanitize(text, surface="github-pr")
     assert ending in guard.recover(text, surface="github-pr").text
+
+
+@pytest.mark.parametrize(
+    "idiom",
+    [
+        "ill prepared",
+        "ill at ease",
+        "ill\nprepared",
+        "ill\nat ease",
+        "ill at\nease",
+        "ill\r\nprepared",
+        "ill\r\nat ease",
+        "ill at\r\nease",
+    ],
+)
+@pytest.mark.parametrize("patient", ["pet_before", "relative", "pet_after"])
+def test_coordinated_idiom_hospitalization_belongs_to_its_patient(idiom, patient):
+    if patient == "pet_before":
+        text = f"My sister said the dog was {idiom} and was hospitalized."
+    elif patient == "pet_after":
+        text = f"My sister was {idiom} and the dog was hospitalized."
+    else:
+        text = f"My sister was {idiom} and was hospitalized."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    sanitized = guard.sanitize(text, surface="github-pr")
+    recovered = guard.recover(text, surface="github-pr", input_format="plain")
+    if patient == "relative":
+        assert "hospitalized" not in sanitized
+        assert "hospitalized" not in recovered.text
+    else:
+        assert sanitized == text
+        assert recovered.text == text
+        assert recovered.safe
+        assert recovered.action == "send"
