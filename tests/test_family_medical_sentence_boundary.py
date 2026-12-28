@@ -211,3 +211,29 @@ def test_hospital_trip_work_exception_does_not_cross_hard_boundary(boundary):
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
     assert guard.sanitize(text, surface="github-pr") != text
     assert guard.recover(text, surface="github-pr").text != text
+
+
+@pytest.mark.parametrize("name", ["Mira", "Nora", "Lena"])
+@pytest.mark.parametrize("work", ["where she works", "where she volunteers", "for her shift"])
+@pytest.mark.parametrize("purpose", ["as a patient", "for treatment"])
+def test_explicit_patient_purpose_overrides_hospital_work_context(name, work, purpose):
+    text = f"My sister {name} came; I was ill; {name} went to the hospital, {work}, {purpose}."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert guard.sanitize(text, surface="github-pr") != text
+    assert guard.recover(text, surface="github-pr").text != text
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        ", as a patient advocate.",
+        ", for treatment research.",
+        ". As a patient.",
+        "\n\nAs a patient.",
+    ],
+)
+def test_hospital_work_context_preserves_nonpatient_purpose(tail):
+    text = f"My sister Mira came; I was ill; Mira went to the hospital, where she works{tail}"
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert guard.sanitize(text, surface="github-pr") == text
+    assert guard.recover(text, surface="github-pr").text == text
