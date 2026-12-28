@@ -631,3 +631,24 @@ def test_reporter_verb_variants_keep_patient_ownership(verb, separator, method, 
         assert output == text
     else:
         assert not output.endswith("she was hospitalized.")
+
+
+@pytest.mark.parametrize("name", ["dana", "morgan", "casey"])
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+@pytest.mark.parametrize("independent", [False, True])
+def test_lowercase_reporter_keeps_patient_ownership(name, method, independent):
+    """Capitalization must not transfer a reporter's patient to the family."""
+    text = "My sister said the dog was ill; "
+    if independent:
+        text += f"{name} said she was hospitalized."
+    else:
+        text += "she was hospitalized."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    if independent:
+        assert output == text
+    else:
+        assert not output.endswith("she was hospitalized.")
