@@ -341,3 +341,29 @@ def test_advocate_independent_predicate_does_not_exempt_patient(name, work, comm
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
     assert guard.sanitize(text, surface="github-pr") != text
     assert guard.recover(text, surface="github-pr").text != text
+
+
+@pytest.mark.parametrize("name", ["Mira", "Nora", "Lena"])
+@pytest.mark.parametrize("work", ["where she works", "where she volunteers", "for her shift"])
+@pytest.mark.parametrize("comma", [",", ""])
+@pytest.mark.parametrize("employer", ["for the hospital", "at the hospital"])
+def test_advocate_employer_modifier_preserves_work_context(name, work, comma, employer):
+    text = (
+        f"My sister {name} came; I was ill; {name} went to the hospital, {work}, "
+        f"as a patient, family{comma} and caregiver advocate {employer}."
+    )
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert guard.sanitize(text, surface="github-pr") == text
+    assert guard.recover(text, surface="github-pr").text == text
+
+
+@pytest.mark.parametrize("employer", ["for the hospital", "at the hospital"])
+@pytest.mark.parametrize("predicate", ["arrived", "was present"])
+def test_advocate_employer_independent_predicate_retains_patient(employer, predicate):
+    text = (
+        "My sister Mira came; I was ill; Mira went to the hospital, where she works, "
+        f"as a patient, family and caregiver advocate {employer} {predicate}."
+    )
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert guard.sanitize(text, surface="github-pr") != text
+    assert guard.recover(text, surface="github-pr").text != text

@@ -1058,6 +1058,7 @@ def _family_patient_window(window: str, label: str) -> str:
         r"(?:works?|volunteers?)|for[ \t]+(?:her|his|their)[ \t]+shift)\b"
         r"(?![ \t]*,[ \t]*(?:as[ \t]+a[ \t]+patient"
         r"(?![ \t]*,[ \t]*family[ \t]*,?[ \t]+and[ \t]+caregiver[ \t]+advocate\b"
+        r"(?:[ \t]+(?:for|at)[ \t]+the[ \t]+hospital\b)?"
         r"(?=[ \t]*(?:[.;,!?\r\n]|\Z)))"
         r"|for[ \t]+treatment)"
         r"(?=[ \t]*(?:[.;,!?\r\n]|\Z))))"
