@@ -945,7 +945,14 @@ _FAMILY_SPEAKER_PATIENT = (
 _FAMILY_AUTHOR_CONTINUATION = (
     r"(?:(?!\b(?:she|he|they|her|his|their|my|our)\b)[^.!?\r\n\"'“”‘’]"
     r"|(?<!  )(?<!\\)\r?\n[ \t]*-[ \t]+(?:and[ \t]+)?"
-    r"(?=(?:she|he|they)[ \t]+(?:(?:was|is|were|are)[ \t]+)?"
+    r"(?=(?:she|he|they)[ \t]+"
+    # A coordinated predicate can remain literal after a nonmedical idiom.
+    # Require a direct predicate after the conjunction, not a new patient.
+    r"(?:(?:(?:was|is|were|are)[ \t]+(?:sick[ \t]+of[ \t]+waiting"
+    r"|ill[ \t]+(?:prepared|at[ \t]+ease))"
+    r"|died[ \t]+(?:laughing|a[ \t]+little[ \t]+inside|of[ \t]+embarrassment))"
+    r"[ \t]+(?:and|but)[ \t]+)?"
+    r"(?:(?:was|is|were|are)[ \t]+)?"
     r"(?:ill\b(?![-‐‑]|"
     + _REFLEXIVE_SPACE
     + r"(?:prepared|at"
@@ -1699,7 +1706,16 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         + r"\bill\b"
         + _FAMILY_SPEAKER_SUFFIX
         + r"(?=\s+(?:with|for|since|again)\b)"
-        r"|" + _FAMILY_PATIENT_MEDICAL_WINDOW + r"\b(?:health|healthcare|sick|sickness|illness"
+        # Keep a bounded idiom and its coordinated literal predicate together.
+        r"|"
+        + _FAMILY_PATIENT_MEDICAL_WINDOW
+        + r"\b(?:sick[ \t]+of[ \t]+waiting|died[ \t]+laughing)"
+        r"[ \t]+(?:and|but)[ \t]+(?:was|is|were|are)[ \t]+"
+        r"(?:hospitalized|hospitalised|ill\b(?![-‐‑]|[ \t]+(?:prepared|at[ \t]+ease)\b))"
+        + _FAMILY_SPEAKER_SUFFIX
+        + r"|"
+        + _family_patient_window(_FAMILY_MEDICAL_WINDOW, "literal")
+        + r"\b(?:health|healthcare|sick|sickness|illness"
         r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"
         r"|diagnosed|diagnosis|diagnoses|passed|died|dying)\b"
         + _FAMILY_SPEAKER_SUFFIX
