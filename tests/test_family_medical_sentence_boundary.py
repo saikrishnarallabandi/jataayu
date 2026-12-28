@@ -610,3 +610,24 @@ def test_pet_resumption_does_not_inherit_independent_reporter(name, separator, m
     else:
         output = guard.recover(text, surface="github-pr", input_format="plain").text
     assert output == text
+
+
+@pytest.mark.parametrize("verb", ["says", "writes", "reported", "explained"])
+@pytest.mark.parametrize("separator", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+@pytest.mark.parametrize("independent", [False, True])
+def test_reporter_verb_variants_keep_patient_ownership(verb, separator, method, independent):
+    text = "My sister said the dog was ill; "
+    if independent:
+        text += f"Dana {verb}{separator}she was hospitalized."
+    else:
+        text += f"{separator}she was hospitalized."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    if independent:
+        assert output == text
+    else:
+        assert not output.endswith("she was hospitalized.")
