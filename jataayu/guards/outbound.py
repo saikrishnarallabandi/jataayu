@@ -946,7 +946,21 @@ _FAMILY_AUTHOR_CONTINUATION = (
     r"(?:(?!\b(?:she|he|they|her|his|their|my|our)\b)[^.!?\r\n\"'“”‘’]"
     r"|(?<!  )(?<!\\)\r?\n[ \t]*-[ \t]+(?:and[ \t]+)?"
     r"(?=(?:she|he|they)[ \t]+(?:(?:was|is|were|are)[ \t]+)?"
-    r"(?:ill|sick|hospitalized|hospitalised|died)\b)"
+    r"(?:ill\b(?![-‐‑]|"
+    + _REFLEXIVE_SPACE
+    + r"(?:prepared|at"
+    + _REFLEXIVE_SPACE
+    + r"ease)\b)|sick\b(?!"
+    + _REFLEXIVE_SPACE
+    + r"of\b)|hospitalized\b|hospitalised\b|died\b(?!"
+    + _REFLEXIVE_SPACE
+    + r"(?:laughing|a"
+    + _REFLEXIVE_SPACE
+    + r"little"
+    + _REFLEXIVE_SPACE
+    + r"inside|of"
+    + _REFLEXIVE_SPACE
+    + r"embarrassment)\b)))"
     r"|(?<!  )(?<!\\)\r?\n(?![^\S\r\n]*\r?\n)"
     r"(?![ \t]*(?:#{1,6}(?:[ \t]+|$)|[-+*>][ \t]+|[0-9]+[.)][ \t]+)))*"
     r"(?=\b(?:she|he|they|her|his|their|my|our)\b|[.!?\"'“”‘’]|\r?\n|\Z)"

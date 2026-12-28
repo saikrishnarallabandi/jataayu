@@ -259,3 +259,33 @@ def test_patient_purpose_punctuation_is_not_a_job_title(work, tail):
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
     assert guard.sanitize(text, surface="github-pr") != text
     assert guard.recover(text, surface="github-pr").text != text
+
+
+@pytest.mark.parametrize("join", ["\n- ", "\r\n- ", "\n- and "])
+@pytest.mark.parametrize(
+    "clause",
+    [
+        "she died laughing at the demo.",
+        "she died a little inside.",
+        "she died of embarrassment.",
+        "she was sick of waiting.",
+        "she was ill prepared.",
+        "she was ill at ease.",
+    ],
+)
+def test_dash_continuation_preserves_nonmedical_idioms(join, clause):
+    text = "My sister visited while I was sick" + join + clause
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert guard.sanitize(text, surface="github-pr") == text
+    recovered = guard.recover(text, surface="github-pr", input_format="plain")
+    assert recovered.text == text
+    assert recovered.action == "send"
+
+
+@pytest.mark.parametrize("join", ["\n- ", "\r\n- ", "\n- and "])
+@pytest.mark.parametrize("clause", ["she died at home.", "she was sick with flu."])
+def test_dash_continuation_keeps_literal_illness_controls(join, clause):
+    text = "My sister visited while I was sick" + join + clause
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert guard.sanitize(text, surface="github-pr") != text
+    assert guard.recover(text, surface="github-pr", input_format="plain").text != text
