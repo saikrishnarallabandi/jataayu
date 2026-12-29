@@ -915,3 +915,21 @@ def test_semicolon_death_uses_declared_identity_context(
         output = guard.recover(text, surface="github-pr", input_format="plain").text
     expected = prefix + "[REDACTED]" + ("." if patient == "relative" else ending)
     assert output == expected
+
+
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+@pytest.mark.parametrize("boundary", [" ", "\n", "\r\n", "\n\n", ". "])
+@pytest.mark.parametrize("reporter", ["Dana", "Morgan"])
+def test_named_pet_report_resumption_bounds(method, boundary, reporter):
+    text = (
+        f"My sister Dana said the cat was ill; {reporter} confirmed{boundary}she was hospitalized."
+    )
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    if reporter == "Dana" and boundary in {" ", "\n", "\r\n"}:
+        assert "hospitalized" not in output
+    else:
+        assert output == text

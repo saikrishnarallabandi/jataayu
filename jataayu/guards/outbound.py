@@ -1024,6 +1024,24 @@ _FAMILY_PET_REPORT_RESUMPTION = (
     + _FAMILY_SPEAKER_SUFFIX
 )
 
+# An explicitly repeated family name re-establishes ownership after a complete
+# pet report. This bounded grammar does not enlarge the arbitrary-text window.
+_FAMILY_NAMED_PET_REPORT_RESUMPTION = (
+    r"(?P<family_pet_report_name>(?-i:[A-Z][a-z]+))[ \t]+"
+    r"(?:said|says|reported|explained)[ \t]+"
+    r"(?:the|a|our|my|her|his|their)[ \t]+(?:dog|cat|pet)[ \t]+"
+    r"(?:was|is|were|are)[ \t]+(?:ill|sick);"
+    + _REFLEXIVE_SPACE
+    + r"(?P=family_pet_report_name)"
+    + _REFLEXIVE_SPACE
+    + r"(?:said|says|wrote|writes|reported|explained|texted|added|confirmed)"
+    + _REFLEXIVE_SPACE
+    + r"(?:that"
+    + _REFLEXIVE_SPACE
+    + r")?(?:she|he|they)[ \t]+(?:was|is|were|are)[ \t]+"
+    r"(?:hospitalized|hospitalised)\b" + _FAMILY_SPEAKER_SUFFIX
+)
+
 # A soft wrap before an explicit author patient belongs to the same window.
 # Consume the whitespace with that patient, without bridging hard boundaries.
 _FAMILY_WRAPPED_SPEAKER_PATIENT = _REFLEXIVE_SPACE + _FAMILY_SPEAKER_PATIENT
@@ -1747,6 +1765,8 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # removes its family anchor. Only an identical repeated name licenses
         # this extension; unrelated subjects and sentence boundaries stay outside.
         r"(?:"
+        + _FAMILY_NAMED_PET_REPORT_RESUMPTION
+        + r"|"
         + _FAMILY_PET_REPORT_RESUMPTION
         + r"|(?P<family_death_name>[a-z]+)[ \t]+"
         + _FAMILY_MEDICAL_WINDOW
