@@ -38,6 +38,7 @@ from typing import Optional
 
 from jataayu.core.engine import JataayuEngine, LLMBackend
 from jataayu.core.normalize import normalize_surface
+from jataayu.guards._family_identity import contextual_family_span
 from jataayu.core.threat import ThreatLevel, ThreatResult, ThreatType
 
 
@@ -3338,7 +3339,10 @@ class OutboundGuard(JataayuEngine):
                 continue
             if score >= 0.75 or desc in fired:
                 for _attempt in range(_REDACT_FIXPOINT_LIMIT):
-                    if "Medical appointment / visit disclosure" not in fired:
+                    if (
+                        "Medical appointment / visit disclosure" not in fired
+                        and desc != "Family member's health/death information"
+                    ):
                         once = pattern.sub("[REDACTED]", redacted)
                         if once == redacted:
                             break
@@ -3348,7 +3352,12 @@ class OutboundGuard(JataayuEngine):
                     # appointment rule sees it. Extend only actual overlaps on
                     # this pass; collecting every original PII match would also
                     # restore broad false positives suppressed by score order.
-                    spans = [match.span() for match in pattern.finditer(redacted)]
+                    spans = [
+                        contextual_family_span(match, text)
+                        if desc == "Family member's health/death information"
+                        else match.span()
+                        for match in pattern.finditer(redacted)
+                    ]
                     if "health" in self.config.check_categories:
                         for appointment, _, _, appointment_desc, _ in _COMPILED_PII:
                             if appointment_desc != "Medical appointment / visit disclosure":

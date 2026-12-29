@@ -1,6 +1,6 @@
-"""Conservative identity evidence for a future contextual family-span selector.
+"""Conservative identity evidence for contextual family-span selection.
 
-This helper is deliberately not wired into redaction yet. It recognizes only a
+This module recognizes only a
 complete, bounded declaration preamble, not arbitrary natural-language coreference.
 """
 
@@ -50,3 +50,31 @@ def declared_family_owner(
     if pronoun.lower() == neighbors[0][1]:
         return "neighbor"
     return "unknown"
+
+
+_SEMICOLON_DEATH = re.compile(
+    r";[ \t]+(?P<pronoun>she|he|they)[ \t]+(?:later[ \t]+)?died$", re.IGNORECASE
+)
+
+
+def contextual_family_span(match: re.Match[str], original: str) -> tuple[int, int]:
+    """Narrow only an explicitly independent death clause in unchanged context.
+
+    Earlier redactions invalidate offsets/evidence: keep the complete conservative
+    span in that case. Never recover declarations from a selected subset.
+    """
+    span = match.span()
+    if match.string[: match.end()] != original[: match.end()]:
+        return span
+    name = match.groupdict().get("family_patient_name_medical")
+    if not name:
+        return span
+    ending = _SEMICOLON_DEATH.search(match.group())
+    if ending is None:
+        return span
+    owner = declared_family_owner(
+        original[: match.start()], relative_name=name, pronoun=ending["pronoun"]
+    )
+    if owner == "neighbor":
+        return match.start(), match.start() + ending.start()
+    return span

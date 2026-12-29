@@ -44,3 +44,16 @@ def test_ambiguous_declarations_do_not_relax_death_redaction(method, space, pref
     else:
         output = guard.recover(text, surface="github-pr", input_format="plain").text
     assert output == prefix + "[REDACTED]."
+
+
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+def test_redacted_declarations_do_not_relax_death_redaction(method):
+    prefix = "My sister Alex uses he/him pronouns. The neighbor Morgan uses she/her pronouns. "
+    text = prefix + "My sister Alex was ill at ease and was hospitalized; she later died."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False, protected_names=["Morgan"]))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    assert "Morgan" not in output
+    assert "died" not in output
