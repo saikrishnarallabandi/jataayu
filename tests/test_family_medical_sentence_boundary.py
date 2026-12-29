@@ -789,3 +789,21 @@ def test_pet_report_common_reporting_predicates(verb, name, method, relative_rep
         assert "hospitalized" not in output
     else:
         assert output == text
+
+
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+@pytest.mark.parametrize("space", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("subject", ["Alex", "Morgan", "my sister", "the neighbor"])
+def test_coordinated_semicolon_explicit_subject_identity(method, space, subject):
+    """An explicit repeated name, not pronoun gender, identifies the family patient."""
+    text = f"My sister Alex was ill{space}at{space}ease and was hospitalized; {subject} later died."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    assert "hospitalized" not in output
+    if subject in {"Alex", "my sister"}:
+        assert "later died" not in output
+    else:
+        assert output.endswith(f"; {subject} later died.")
