@@ -1164,7 +1164,19 @@ def _family_patient_window(window: str, label: str) -> str:
         + _REFLEXIVE_SPACE
         + r"(?:that"
         + _REFLEXIVE_SPACE
-        + r")?(?=(?:she|he|they)"
+        + r")?"
+        # The general window must not bypass the dedicated pet-report exclusion.
+        + r"(?!(?:she|he|they)[ \t]+(?:was|is|were|are)[ \t]+"
+        r"(?:hospitalized|hospitalised)\b"
+        + _REFLEXIVE_SPACE
+        + r"at"
+        + _REFLEXIVE_SPACE
+        + r"the"
+        + _REFLEXIVE_SPACE
+        + r"(?:vet\b|veterinary"
+        + _REFLEXIVE_SPACE
+        + r"(?:clinic|hospital)\b))"
+        + r"(?=(?:she|he|they)"
         + named_predicate
         + r")"
     )

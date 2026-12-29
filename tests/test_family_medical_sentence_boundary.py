@@ -952,3 +952,23 @@ def test_named_pet_report_resumption_destination(method, space, destination):
         assert "hospitalized" not in output
     else:
         assert output == text
+
+
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+@pytest.mark.parametrize("verb", ["said", "added", "confirmed"])
+@pytest.mark.parametrize("space", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("destination", ["the vet", "the veterinary clinic", "the hospital"])
+def test_short_named_pet_report_destination(method, verb, space, destination):
+    text = (
+        f"My sister Dana said the cat was ill; Dana {verb}{space}"
+        f"she was hospitalized at {destination}."
+    )
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    if destination == "the hospital":
+        assert "hospitalized" not in output
+    else:
+        assert output == text
