@@ -848,3 +848,21 @@ def test_initial_named_relative_reporter(method, name, space, independent):
         assert output == text
     else:
         assert "hospitalized" not in output
+
+
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+@pytest.mark.parametrize("space", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("verb", ["said", "confirmed"])
+@pytest.mark.parametrize("reporter", ["Dana", "Morgan"])
+def test_repeated_named_relative_reporter_after_pet(method, space, verb, reporter):
+    """A captured relative reporting their own illness is not a new reporter."""
+    text = f"My sister Dana said the cat was ill; {reporter} {verb}{space}she was hospitalized."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    if reporter == "Dana":
+        assert "hospitalized" not in output
+    else:
+        assert output == text
