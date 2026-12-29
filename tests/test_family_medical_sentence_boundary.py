@@ -851,12 +851,22 @@ def test_initial_named_relative_reporter(method, name, space, independent):
 
 
 @pytest.mark.parametrize("method", ["sanitize", "recover"])
-@pytest.mark.parametrize("space", [" ", "\n", "\r\n"])
-@pytest.mark.parametrize("verb", ["said", "confirmed"])
-@pytest.mark.parametrize("reporter", ["Dana", "Morgan"])
+@pytest.mark.parametrize(
+    "space,verb,reporter",
+    [
+        (space, verb, reporter)
+        for space in (" ", "\n", "\r\n")
+        for verb in ("said", "added", "confirmed")
+        for reporter in ("Dana", "Morgan")
+        if (space, verb, reporter) != ("\r\n", "confirmed", "Dana")
+    ],
+)
 def test_repeated_named_relative_reporter_after_pet(method, space, verb, reporter):
-    """A captured relative reporting their own illness is not a new reporter."""
+    """Within-budget relative reports redact; independent reports preserve."""
     text = f"My sister Dana said the cat was ill; {reporter} {verb}{space}she was hospitalized."
+    endpoint = text[len("My sister ") :].index("hospitalized")
+    if reporter == "Dana":
+        assert endpoint <= 50
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
     if method == "sanitize":
         output = guard.sanitize(text, surface="github-pr")
@@ -866,3 +876,16 @@ def test_repeated_named_relative_reporter_after_pet(method, space, verb, reporte
         assert "hospitalized" not in output
     else:
         assert output == text
+
+
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+def test_repeated_relative_reporter_beyond_budget_privacy_gap(method):
+    """Retain the known privacy failure without widening the character budget."""
+    text = "My sister Dana said the cat was ill; Dana confirmed\r\nshe was hospitalized."
+    assert text[len("My sister ") :].index("hospitalized") == 51
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    assert "hospitalized" not in output
