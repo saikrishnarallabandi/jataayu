@@ -1746,7 +1746,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # subjects, fictional death scenes, and figurative deaths stay outside.
         + r"(?:[ \t]+before[ \t]+(?:her|his|their)[ \t]+death\b"
         r"(?![ \t]+scenes?\b)"
-        r"|(?:[ \t]+and[ \t]+|;[ \t]+(?:she|he|they)[ \t]+)"
+        r"|(?:[ \t]+and[ \t]+|;[ \t]+(?:she|he|they|(?P=family_patient_name_medical))[ \t]+)"
         r"(?:later[ \t]+)?died\b(?!"
         + _REFLEXIVE_SPACE
         + r"(?:laughing|a"
