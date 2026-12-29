@@ -1039,7 +1039,18 @@ _FAMILY_NAMED_PET_REPORT_RESUMPTION = (
     + r"(?:that"
     + _REFLEXIVE_SPACE
     + r")?(?:she|he|they)[ \t]+(?:was|is|were|are)[ \t]+"
-    r"(?:hospitalized|hospitalised)\b" + _FAMILY_SPEAKER_SUFFIX
+    r"(?:hospitalized|hospitalised)\b"
+    # Reporting the pet again does not make the relative the patient.
+    r"(?!"
+    + _REFLEXIVE_SPACE
+    + r"at"
+    + _REFLEXIVE_SPACE
+    + r"the"
+    + _REFLEXIVE_SPACE
+    + r"(?:vet\b|veterinary"
+    + _REFLEXIVE_SPACE
+    + r"(?:clinic|hospital)\b))"
+    + _FAMILY_SPEAKER_SUFFIX
 )
 
 # A soft wrap before an explicit author patient belongs to the same window.

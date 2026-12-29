@@ -933,3 +933,22 @@ def test_named_pet_report_resumption_bounds(method, boundary, reporter):
         assert "hospitalized" not in output
     else:
         assert output == text
+
+
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+@pytest.mark.parametrize("space", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("destination", ["the vet", "the veterinary clinic", "the hospital"])
+def test_named_pet_report_resumption_destination(method, space, destination):
+    text = (
+        "My sister Dana said the cat was ill; Dana confirmed\r\n"
+        f"she was hospitalized at{space}{destination}."
+    )
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    if destination == "the hospital":
+        assert "hospitalized" not in output
+    else:
+        assert output == text
