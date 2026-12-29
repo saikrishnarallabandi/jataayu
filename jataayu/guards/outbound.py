@@ -1010,7 +1010,18 @@ _FAMILY_PET_REPORT_RESUMPTION = (
     r"(?:hospitalized|hospitalised);"
     + _REFLEXIVE_SPACE
     + r"(?:she|he|they)[ \t]+(?:was|is|were|are)[ \t]+"
-    r"(?:hospitalized|hospitalised)\b" + _FAMILY_SPEAKER_SUFFIX
+    r"(?:hospitalized|hospitalised)\b"
+    # An explicit veterinary destination keeps the resumed patient with the pet.
+    r"(?!"
+    + _REFLEXIVE_SPACE
+    + r"at"
+    + _REFLEXIVE_SPACE
+    + r"the"
+    + _REFLEXIVE_SPACE
+    + r"(?:vet\b|veterinary"
+    + _REFLEXIVE_SPACE
+    + r"(?:clinic|hospital)\b))"
+    + _FAMILY_SPEAKER_SUFFIX
 )
 
 # A soft wrap before an explicit author patient belongs to the same window.

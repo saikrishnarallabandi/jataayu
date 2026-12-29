@@ -807,3 +807,24 @@ def test_coordinated_semicolon_explicit_subject_identity(method, space, subject)
         assert "later died" not in output
     else:
         assert output.endswith(f"; {subject} later died.")
+
+
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+@pytest.mark.parametrize("space", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize(
+    "destination", ["at the vet", "at the veterinary clinic", "at the hospital"]
+)
+def test_pet_report_resumption_respects_veterinary_destination(method, space, destination):
+    text = (
+        "My sister said our dog was ill at ease and was hospitalized; "
+        f"she was hospitalized{space}{destination}."
+    )
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    if destination == "at the hospital":
+        assert "hospitalized" not in output
+    else:
+        assert output == text
