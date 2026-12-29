@@ -724,3 +724,15 @@ def test_bounded_pet_report_preserves_ownership_boundaries(boundary, method):
     else:
         output = guard.recover(text, surface="github-pr", input_format="plain").text
     assert output == text
+
+
+@pytest.mark.parametrize("relative", ["sister", "brother", "mother"])
+@pytest.mark.parametrize("space", [" ", "\n", "\u00a0"])
+@pytest.mark.parametrize("cause", ["laughter", "embarrassment", None])
+def test_coordinated_death_preserves_figurative_causes(relative, space, cause):
+    ending = "and later died" + (f" of{space}{cause}" if cause else "")
+    text = f"My {relative} was ill at ease and was hospitalized {ending}."
+    expected = f"[REDACTED] {ending}." if cause else "[REDACTED]."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    assert guard.sanitize(text, surface="github-pr") == expected
+    assert guard.recover(text, surface="github-pr", input_format="plain").text == expected

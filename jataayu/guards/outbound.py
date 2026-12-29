@@ -1753,7 +1753,7 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         + _REFLEXIVE_SPACE
         + r"inside|of"
         + _REFLEXIVE_SPACE
-        + r"embarrassment)\b))?"
+        + r"(?:embarrassment|laughter))\b))?"
         + r"|"
         r"(?:(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
         r"|getting|became|becomes|(?:has|had)\s+(?:been|become))\s+)"
