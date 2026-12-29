@@ -1,4 +1,4 @@
-"""Evidence selection only; production redaction is not changed by this helper."""
+"""Conservative identity evidence and production context-selection controls."""
 
 import pytest
 
@@ -48,3 +48,26 @@ def test_unbound_reference_stays_unknown(name, pronoun):
 def test_they_and_duplicate_consistent_declarations():
     prefix = RELATIVE + RELATIVE + NEIGHBOR.replace("she/her", "they/them")
     assert declared_family_owner(prefix, relative_name="alex", pronoun="THEY") == "neighbor"
+
+
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "Someone said: " + RELATIVE + NEIGHBOR,
+        RELATIVE + NEIGHBOR + "That was incorrect. ",
+        RELATIVE + NEIGHBOR.replace("Morgan", "Alex"),
+        RELATIVE + NEIGHBOR + "The neighbor Casey uses she/her pronouns. ",
+    ],
+)
+def test_unsupported_original_context_cannot_preserve_death(prefix, method):
+    from jataayu import OutboundGuard, PrivacyConfig
+
+    text = prefix + "My sister Alex was hospitalized; she later died."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    assert "hospitalized" not in output
+    assert "later died" not in output

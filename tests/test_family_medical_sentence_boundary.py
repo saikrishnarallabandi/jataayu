@@ -748,7 +748,7 @@ def test_coordinated_death_preserves_figurative_causes(relative, space, cause):
 def test_coordinated_semicolon_death_subject_attribution(
     relative, other, same_pronoun, other_pronoun, space, method, clause
 ):
-    """Retain paired synthetic audit cases; pronoun gender alone is not an identity rule."""
+    """Undeclared pronouns remain ambiguous regardless of kinship stereotypes."""
     prefix = f"I was caring for my {relative} while their {other} waited at home. "
     endings = {
         "independent": f"; {other_pronoun} later died.",
@@ -759,7 +759,7 @@ def test_coordinated_semicolon_death_subject_attribution(
     ending = endings[clause]
     text = prefix + f"My {relative} was ill{space}at{space}ease and was hospitalized" + ending
     expected = prefix + "[REDACTED]"
-    expected += ending if clause in {"independent", "sentence"} else "."
+    expected += ending if clause == "sentence" else "."
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
     if method == "sanitize":
         output = guard.sanitize(text, surface="github-pr")
