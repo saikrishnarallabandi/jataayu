@@ -736,3 +736,36 @@ def test_coordinated_death_preserves_figurative_causes(relative, space, cause):
     guard = OutboundGuard(PrivacyConfig(use_llm=False))
     assert guard.sanitize(text, surface="github-pr") == expected
     assert guard.recover(text, surface="github-pr", input_format="plain").text == expected
+
+
+@pytest.mark.parametrize(
+    "relative,other,same_pronoun,other_pronoun",
+    [("brother", "wife", "he", "she"), ("sister", "husband", "she", "he")],
+)
+@pytest.mark.parametrize("space", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+@pytest.mark.parametrize("clause", ["independent", "same_subject", "subjectless", "sentence"])
+def test_coordinated_semicolon_death_subject_attribution(
+    relative, other, same_pronoun, other_pronoun, space, method, clause
+):
+    """Retain paired synthetic audit cases; pronoun gender alone is not an identity rule."""
+    prefix = f"I was caring for my {relative} while their {other} waited at home. "
+    endings = {
+        "independent": f"; {other_pronoun} later died.",
+        "same_subject": f"; {same_pronoun} later died.",
+        "subjectless": " and later died.",
+        "sentence": f". {other_pronoun.capitalize()} later died.",
+    }
+    ending = endings[clause]
+    text = prefix + f"My {relative} was ill{space}at{space}ease and was hospitalized" + ending
+    expected = prefix + "[REDACTED]"
+    expected += ending if clause in {"independent", "sentence"} else "."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        recovered = guard.recover(text, surface="github-pr", input_format="plain")
+        assert recovered.safe
+        assert recovered.action == "send"
+        output = recovered.text
+    assert output == expected
