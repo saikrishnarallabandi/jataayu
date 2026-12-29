@@ -828,3 +828,23 @@ def test_pet_report_resumption_respects_veterinary_destination(method, space, de
         assert "hospitalized" not in output
     else:
         assert output == text
+
+
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+@pytest.mark.parametrize("name", ["Dana", "Morgan", "Casey"])
+@pytest.mark.parametrize("space", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("independent", [False, True])
+def test_initial_named_relative_reporter(method, name, space, independent):
+    if independent:
+        text = f"My sister said the dog was ill; {name} said{space}she was hospitalized."
+    else:
+        text = f"My sister {name} said{space}she was hospitalized."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    if independent:
+        assert output == text
+    else:
+        assert "hospitalized" not in output

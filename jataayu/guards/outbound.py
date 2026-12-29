@@ -1130,6 +1130,20 @@ def _family_patient_window(window: str, label: str) -> str:
         + r"(?=(?:[\s\S]{50}|[\s\S]{0,49}\Z)(?P<"
         + suffix
         + r">[\s\S]*\Z))"
+        # An immediately attached family name is not an independent reporter.
+        # Consume it atomically only for a direct pronoun-patient report,
+        # without extending the original character budget.
+        + r"(?:(?P="
+        + name
+        + r")"
+        + _REFLEXIVE_SPACE
+        + r"(?:said|says|wrote|writes|reported|explained|texted|added|confirmed)"
+        + _REFLEXIVE_SPACE
+        + r"(?:that"
+        + _REFLEXIVE_SPACE
+        + r")?(?=(?:she|he|they)"
+        + named_predicate
+        + r")|)"
         + window.replace(r"[^.!?\r\n]", patient_atom)
         + r"(?=[\s\S]{0,50}(?P="
         + suffix
