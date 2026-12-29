@@ -889,3 +889,29 @@ def test_repeated_relative_reporter_beyond_budget_privacy_gap(method):
     else:
         output = guard.recover(text, surface="github-pr", input_format="plain").text
     assert "hospitalized" not in output
+
+
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+@pytest.mark.parametrize("space", [" ", "\n", "\r\n"])
+@pytest.mark.parametrize("relative_pronoun,neighbor_pronoun", [("he", "she"), ("she", "he")])
+@pytest.mark.parametrize("patient", ["relative", "neighbor"])
+def test_semicolon_death_uses_declared_identity_context(
+    method, space, relative_pronoun, neighbor_pronoun, patient
+):
+    """Declared pronouns, not the kinship noun, establish the intended referent."""
+    prefix = (
+        f"My sister Alex uses {relative_pronoun}/"
+        f"{'him' if relative_pronoun == 'he' else 'her'} pronouns. "
+        f"The neighbor Morgan uses {neighbor_pronoun}/"
+        f"{'him' if neighbor_pronoun == 'he' else 'her'} pronouns. "
+    )
+    pronoun = relative_pronoun if patient == "relative" else neighbor_pronoun
+    ending = f"; {pronoun} later died."
+    text = prefix + f"My sister Alex was ill{space}at{space}ease and was hospitalized" + ending
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    expected = prefix + "[REDACTED]" + ("." if patient == "relative" else ending)
+    assert output == expected
