@@ -769,3 +769,23 @@ def test_coordinated_semicolon_death_subject_attribution(
         assert recovered.action == "send"
         output = recovered.text
     assert output == expected
+
+
+@pytest.mark.parametrize("verb", ["texted", "added", "confirmed"])
+@pytest.mark.parametrize("name", ["Dana", "dana"])
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+@pytest.mark.parametrize("relative_reporter", [False, True])
+def test_pet_report_common_reporting_predicates(verb, name, method, relative_reporter):
+    if relative_reporter:
+        text = f"My sister {verb} that she was hospitalized."
+    else:
+        text = f"My sister said the dog was ill; {name} {verb} that she was hospitalized."
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    if relative_reporter:
+        assert "hospitalized" not in output
+    else:
+        assert output == text
