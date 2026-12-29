@@ -693,3 +693,34 @@ def test_long_pet_continuation_requires_new_relative_anchor(
         assert not output.endswith(continuation)
     else:
         assert output == text
+
+
+@pytest.mark.parametrize("idiom", ["prepared", "equipped", "suited", "at ease"])
+@pytest.mark.parametrize("subject", ["she", "he", "they"])
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+def test_bounded_pet_report_resumes_relative(idiom, subject, method):
+    text = (
+        f"My sister reported the cat was ill {idiom} but was hospitalised; "
+        f"{subject} was hospitalised."
+    )
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    assert not output.endswith(f"{subject} was hospitalised.")
+
+
+@pytest.mark.parametrize("boundary", ["\n\n", "  \n", "\\\n", ". ", " Dana said "])
+@pytest.mark.parametrize("method", ["sanitize", "recover"])
+def test_bounded_pet_report_preserves_ownership_boundaries(boundary, method):
+    text = (
+        "My sister reported the cat was ill prepared but was hospitalised;"
+        f"{boundary}she was hospitalised."
+    )
+    guard = OutboundGuard(PrivacyConfig(use_llm=False))
+    if method == "sanitize":
+        output = guard.sanitize(text, surface="github-pr")
+    else:
+        output = guard.recover(text, surface="github-pr", input_format="plain").text
+    assert output == text

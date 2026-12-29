@@ -994,6 +994,23 @@ _FAMILY_PET_PATIENT = (
     r"(?:ill|sick|hospitalized|hospitalised)\b" + _FAMILY_AUTHOR_CONTINUATION
 )
 
+# A complete pet report may exceed the general window before the family
+# subject resumes. Recognize this bounded clause grammar separately; never
+# increase the arbitrary-text budget or bridge an intervening reporter.
+_FAMILY_PET_REPORT_RESUMPTION = (
+    r"(?:said|says|reported|explained)[ \t]+"
+    r"(?:the|a|our|my|her|his|their)[ \t]+(?:dog|cat|pet)[ \t]+"
+    r"(?:was|is|were|are)[ \t]+ill"
+    + _REFLEXIVE_SPACE
+    + r"(?:prepared|equipped|suited|at"
+    + _REFLEXIVE_SPACE
+    + r"ease)[ \t]+(?:and|but)[ \t]+(?:was|is|were|are)[ \t]+"
+    r"(?:hospitalized|hospitalised);"
+    + _REFLEXIVE_SPACE
+    + r"(?:she|he|they)[ \t]+(?:was|is|were|are)[ \t]+"
+    r"(?:hospitalized|hospitalised)\b" + _FAMILY_SPEAKER_SUFFIX
+)
+
 # A soft wrap before an explicit author patient belongs to the same window.
 # Consume the whitespace with that patient, without bridging hard boundaries.
 _FAMILY_WRAPPED_SPEAKER_PATIENT = _REFLEXIVE_SPACE + _FAMILY_SPEAKER_PATIENT
@@ -1688,7 +1705,9 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         # Preserve the named subject across two disclosures before redaction
         # removes its family anchor. Only an identical repeated name licenses
         # this extension; unrelated subjects and sentence boundaries stay outside.
-        r"(?:(?P<family_death_name>[a-z]+)[ \t]+"
+        r"(?:"
+        + _FAMILY_PET_REPORT_RESUMPTION
+        + r"|(?P<family_death_name>[a-z]+)[ \t]+"
         + _FAMILY_MEDICAL_WINDOW
         + r"\b(?:her|his|their)[ \t]+(?:(?:sudden|unexpected|recent)[ \t]+){0,2}"
         r"deaths?[ \t]+and[ \t]+(?:later[ \t]+)?(?P=family_death_name)[ \t]+"
