@@ -1124,16 +1124,9 @@ def _family_patient_window(window: str, label: str) -> str:
     patient_atom = _FAMILY_PATIENT_ATOM.replace(
         r"(?:she|he|they|her|his|their|my|our)", relative_subject
     )
-    patient_atom = r"(?!" + _FAMILY_INDEPENDENT_REPORTER + r")" + patient_atom
-    return (
-        anchor
-        + r"(?=(?:[\s\S]{50}|[\s\S]{0,49}\Z)(?P<"
-        + suffix
-        + r">[\s\S]*\Z))"
-        # An immediately attached family name is not an independent reporter.
-        # Consume it atomically only for a direct pronoun-patient report,
-        # without extending the original character budget.
-        + r"(?:(?P="
+    # Consume a captured-name report atomically, including soft wraps.
+    named_reporter = (
+        r"(?P="
         + name
         + r")"
         + _REFLEXIVE_SPACE
@@ -1143,6 +1136,27 @@ def _family_patient_window(window: str, label: str) -> str:
         + _REFLEXIVE_SPACE
         + r")?(?=(?:she|he|they)"
         + named_predicate
+        + r")"
+    )
+    patient_atom = (
+        r"(?:"
+        + named_reporter
+        + r"|(?!"
+        + _FAMILY_INDEPENDENT_REPORTER
+        + r")"
+        + patient_atom
+        + r")"
+    )
+    return (
+        anchor
+        + r"(?=(?:[\s\S]{50}|[\s\S]{0,49}\Z)(?P<"
+        + suffix
+        + r">[\s\S]*\Z))"
+        # The initial relative may report a pet before later reporting herself.
+        + r"(?:(?P="
+        + name
+        + r")[ \t]+(?:said|says|reported|explained)[ \t]+(?="
+        + _FAMILY_PET_PATIENT
         + r")|)"
         + window.replace(r"[^.!?\r\n]", patient_atom)
         + r"(?=[\s\S]{0,50}(?P="
