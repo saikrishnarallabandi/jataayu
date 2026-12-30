@@ -66,7 +66,9 @@ _SHA256_RE = re.compile(r"^sha256:[0-9a-fA-F]{64}\Z")
 _ARTIFACT_HASH_RE = re.compile(r"^(?:sha256:[0-9a-fA-F]{64}|sha512:[0-9a-fA-F]{128})\Z")
 _SAFE_ARTIFACT_TOKEN = re.compile(r"^[a-zA-Z0-9_.:/@+-]{1,160}\Z")
 _REGISTRY_TOP_KEYS = frozenset({"version", "artifacts", "keys"})
-_ARTIFACT_PIN_KEYS = frozenset({"sha256", "source", "publisher", "first_seen_at", "key_id", "status"})
+_ARTIFACT_PIN_KEYS = frozenset(
+    {"sha256", "source", "publisher", "first_seen_at", "key_id", "status"}
+)
 _KEY_PIN_KEYS = frozenset({"pinned_keys", "pinned_at", "pinned_by", "verifier_type"})
 _VALID_PIN_STATUSES = ("pinned", "quarantined", "revoked")
 _VALID_VERIFIER_TYPES = ("sigstore", "cosign", "gpg", "minisign", "pep740", "custom")
@@ -243,9 +245,7 @@ def parse_artifact_registry(
             raise ValueError(f"{where}: source must be a string, got {type(source).__name__}")
         publisher = cfg.get("publisher")
         if publisher is not None and not isinstance(publisher, str):
-            raise ValueError(
-                f"{where}: publisher must be a string, got {type(publisher).__name__}"
-            )
+            raise ValueError(f"{where}: publisher must be a string, got {type(publisher).__name__}")
         first_seen_at = cfg.get("first_seen_at")
         if first_seen_at is not None and not isinstance(first_seen_at, str):
             raise ValueError(
@@ -290,8 +290,10 @@ def parse_artifact_registry(
                     f"Accepted keys: {', '.join(sorted(_KEY_PIN_KEYS))}."
                 )
         raw_pks = cfg.get("pinned_keys")
-        if not isinstance(raw_pks, list) or not raw_pks or not all(
-            isinstance(x, str) and x.strip() for x in raw_pks
+        if (
+            not isinstance(raw_pks, list)
+            or not raw_pks
+            or not all(isinstance(x, str) and x.strip() for x in raw_pks)
         ):
             raise ValueError(f"{where}: pinned_keys must be a non-empty list of strings")
         vtype = cfg.get("verifier_type", "sigstore")
@@ -359,9 +361,7 @@ def _resolve_registry(
     return registry
 
 
-def _resolve_policy_and_agent(
-    policy=None, policy_file=None, agent: Optional[str] = None
-):
+def _resolve_policy_and_agent(policy=None, policy_file=None, agent: Optional[str] = None):
     if policy is not None and policy_file is not None:
         raise ValueError("pass either policy or policy_file, not both")
     if agent is not None and policy is None and policy_file is None:
@@ -424,13 +424,7 @@ def hash_artifact_path(path: Union[str, Path]) -> str:
             if not f.is_file():
                 continue
             data = f.read_bytes()
-            h.update(
-                b"F\0"
-                + rel.encode("utf-8")
-                + b"\0"
-                + str(len(data)).encode("ascii")
-                + b"\0"
-            )
+            h.update(b"F\0" + rel.encode("utf-8") + b"\0" + str(len(data)).encode("ascii") + b"\0")
             h.update(hashlib.sha256(data).digest())
         return f"sha256:{h.hexdigest()}"
     raise ValueError(f"Artifact path is neither a file nor directory: {p}")
@@ -1045,7 +1039,9 @@ _VALID_ECOSYSTEMS = ("pypi", "npm", "conda", "cargo", "go", "generic")
 _SCRIPT_EXTENSIONS = frozenset(
     {".sh", ".bash", ".zsh", ".dash", ".py", ".pyw", ".ps1", ".js", ".mjs", ".cjs", ".rb", ".pl"}
 )
-_NPM_LIFECYCLE_HOOKS = frozenset({"preinstall", "install", "postinstall", "prepare", "preuninstall", "postuninstall"})
+_NPM_LIFECYCLE_HOOKS = frozenset(
+    {"preinstall", "install", "postinstall", "prepare", "preuninstall", "postuninstall"}
+)
 _MAX_PKG_ARCHIVE_MEMBERS = 512
 _MAX_PKG_ARCHIVE_BYTES = 256 * 1024
 _MAX_PKG_ARCHIVE_TOTAL_UNCOMPRESSED = 10_000_000
@@ -1431,7 +1427,7 @@ def _inspect_package_archive(path: Path) -> tuple[bool, bool, list[str], list[di
             return
         scripts = pkg_meta.get("scripts")
         if isinstance(scripts, dict):
-            for hk in _NPM_LIFECYCLE_HOOKS:
+            for hk in sorted(_NPM_LIFECYCLE_HOOKS):
                 if hk in scripts and isinstance(scripts[hk], str):
                     has_hooks = True
                     _screen_script_text(scripts[hk], is_python=False, rel_name="package.json")
@@ -1482,7 +1478,9 @@ def _inspect_package_archive(path: Path) -> tuple[bool, bool, list[str], list[di
                         is_sdist = True
                         has_hooks = True
                         _screen_script_text(
-                            data.decode("utf-8", errors="replace"), is_python=True, rel_name=info.filename
+                            data.decode("utf-8", errors="replace"),
+                            is_python=True,
+                            rel_name=info.filename,
                         )
                     elif base == "pyproject.toml" and not is_wheel:
                         _inspect_pyproject(data)
@@ -1707,7 +1705,9 @@ def jataayu_screen_package(
     if continuity == "new" and resolved_reg is not None:
         prefix = f"{eco}:{norm_name}@"
         prior_pins = [
-            pin for pid, pin in resolved_reg.artifacts.items() if pid.startswith(prefix) and pid != art_id
+            pin
+            for pid, pin in resolved_reg.artifacts.items()
+            if pid.startswith(prefix) and pid != art_id
         ]
         if prior_pins:
             continuity = "version-bumped"
@@ -1870,7 +1870,9 @@ def jataayu_screen_lockfile(
                     continue  # root workspace entry ""
                 if not isinstance(meta, dict):
                     violation_stamps.append(
-                        _quarantine_entry(f"npm:{pkg_path}", "malformed_lockfile_entry", "package-lock")
+                        _quarantine_entry(
+                            f"npm:{pkg_path}", "malformed_lockfile_entry", "package-lock"
+                        )
                     )
                     continue
                 pkg_name = meta.get("name") or pkg_path.split("node_modules/")[-1]
@@ -1900,13 +1902,17 @@ def jataayu_screen_lockfile(
                 for dep_name, meta in deps.items():
                     if not isinstance(meta, dict):
                         violation_stamps.append(
-                            _quarantine_entry(f"npm:{dep_name}", "malformed_lockfile_entry", "package-lock")
+                            _quarantine_entry(
+                                f"npm:{dep_name}", "malformed_lockfile_entry", "package-lock"
+                            )
                         )
                         continue
                     ver = str(meta.get("version") or "").strip()
                     if not ver:
                         violation_stamps.append(
-                            _quarantine_entry(f"npm:{dep_name}", "missing_package_version", "package-lock")
+                            _quarantine_entry(
+                                f"npm:{dep_name}", "missing_package_version", "package-lock"
+                            )
                         )
                     else:
                         digest = _sri_to_digest(str(meta.get("integrity") or ""))
@@ -2063,9 +2069,7 @@ def jataayu_screen_lockfile(
 
     if not stamps:
         stamps.append(
-            _quarantine_entry(
-                f"lockfile:{p.name}", "unrecognized_or_empty_lockfile", p.name
-            )
+            _quarantine_entry(f"lockfile:{p.name}", "unrecognized_or_empty_lockfile", p.name)
         )
 
     quarantined = [s for s in stamps if s["jataayu_quarantined"]]
@@ -2191,7 +2195,10 @@ def jataayu_screen_download(
         art_id, art_hash, publisher, resolved_reg
     )
     categories.extend(cont_cats)
-    if continuity in ("hash-changed", "publisher-changed", "revoked") or "registry_quarantined" in categories:
+    if (
+        continuity in ("hash-changed", "publisher-changed", "revoked")
+        or "registry_quarantined" in categories
+    ):
         verdict = _max_verdict(verdict, "HIGH")
 
     # 3. Signature & key continuity
@@ -2321,4 +2328,3 @@ def jataayu_screen_download(
     if ledger_path is not None:
         append_artifact_receipt(ledger_path, stamp)
     return stamp
-

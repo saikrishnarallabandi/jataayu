@@ -38,6 +38,7 @@ from typing import Optional
 
 from jataayu.core.engine import JataayuEngine, LLMBackend
 from jataayu.core.normalize import normalize_surface
+from jataayu.guards._family_identity import contextual_family_span
 from jataayu.core.threat import ThreatLevel, ThreatResult, ThreatType
 
 
@@ -792,6 +793,425 @@ _COST_VERBS = (
     r"|profits?|fees?)"
 )
 
+# Consume a shared-subject hospitalization before redaction removes its subject.
+# Require a clinical predicate, not any hospital mention (e.g. volunteering),
+# and never bridge a sentence or line boundary to infer a shared subject.
+# Recognized compound places and adjectival patient subjects are not clinical
+# predicates about the original subject. Exclude those noun continuations, not
+# arbitrary following words: hospitalization can have free-form time adjuncts.
+# An auxiliary can introduce a role as well as a passive predicate. Keep noun
+# continuations excluded, except the explicit calendar phrase Children's Day.
+_COORDINATED_HOSPITALIZATION = (
+    r"(?:[ \t]+and[ \t]+(?:"
+    r"(?:(?:is|was|has[ \t]+been|had[ \t]+been)[ \t]+)?hospitali[sz]ed\b"
+    r"(?![ \t]+(?:patients?|people|children(?!['’]s[ \t]+Day\b)|adults?)\b)"
+    r"|(?:(?:is|was|has[ \t]+been|had[ \t]+been)[ \t]+)?"
+    r"in[ \t]+(?:the[ \t]+)?hospital\b"
+    r"(?![ \t]+(?:parking|cafeteria|gift[ \t]+shop|lobby|cafe|garden|grounds)\b)))?"
+)
+
+# Prefer a coordinated passive admission before the ordinary appointment span.
+# Enumerate where the single soft wrap may occur; no alternative permits two.
+# Stop prefix scanning at an admission so the budget lookahead cannot validate
+# an earlier admission while the consuming expression reaches a later one.
+_APPOINTMENT_INLINE = r"(?:(?!\badmitted\b)[^.!?;\r\n]|(?<=\bDr)\.(?=[ \t]))"
+_APPOINTMENT_SOFT_WRAP = r"(?<!  )(?<!\\)\r?\n(?=[ \t]*(?-i:[a-z]))"
+_ADMISSION_AUXILIARY = r"(?:is|was|has[ \t]+been|had[ \t]+been)[ \t]+"
+# Explicit nonclinical destinations belong to the following clause, not the
+# appointment disclosure. Bare admissions still inherit the medical context.
+# University clinical names may have intervening words. Keep this lookahead
+# bounded and inline; stop before conjunctions, purpose/funding adjuncts, and proximity landmarks.
+# A leading "at" can join a university name to its campus/facility name.
+# Permit it only here, not inside a later purpose or funding phrase.
+# Exclusions must end a whole name token: a hyphen/apostrophe is not a delimiter.
+# Name joiners must be single and internal; punctuation runs end the name scan.
+# A plural possessive may end in one apostrophe after s, immediately before whitespace.
+# A determiner after "as" introduces a role; bare As can be a facility-name token.
+# A clinical noun followed by a whole role noun is not a clinical destination.
+# Compound role nouns remain roles; participial modifiers still describe clinical wards.
+_CLINICAL_DESTINATION_SUFFIX = (
+    r"(?:[ \t]+(?!as[ \t]+(?:a|an|the|my|your|his|her|its|our|their)\b)(?!(?:and|or|but|on|for|with|from|at|to|under|near|beside|behind|opposite|inside|outside)(?![\w’'-]))\w+(?:[’'-]\w+)*(?:(?<=s)[’'](?=[ \t]))?){0,5}"
+    r"[ \t]+(?:hospital|clinic|medical[ \t]+(?:center|centre|ward))\b"
+    r"(?![ \t]+(?:liaison|volunteer|representative|advocate|ambassador)"
+    r"(?:-(?:coordinator|officer|organizer))?(?![\w’'-]))"
+)
+_UNIVERSITY_CLINICAL_DESTINATION = r"(?:[ \t]+at\b)?" + _CLINICAL_DESTINATION_SUFFIX
+# Bar/Club can begin a facility name, but "at" introduces a venue, not its name.
+_ADMISSION_PREDICATE = (
+    _ADMISSION_AUXILIARY
+    + r"(?:subsequently[ \t]+)?admitted\b"
+    + r"(?![ \t]+to[ \t]+(?:the[ \t]+)?(?:bar|club)\b"
+    + r"(?!"
+    + _CLINICAL_DESTINATION_SUFFIX
+    + r"))"
+    + r"(?![ \t]+to[ \t]+(?:the[ \t]+)?university\b"
+    + r"(?!"
+    + _UNIVERSITY_CLINICAL_DESTINATION
+    + r"))"
+)
+_ADMISSION_INLINE = r"[ \t]+and[ \t]+" + _ADMISSION_PREDICATE
+_ADMISSION_WRAPPED = _APPOINTMENT_SOFT_WRAP + r"[ \t]*and[ \t]+" + _ADMISSION_PREDICATE
+_COORDINATED_ADMISSION = (
+    r"(?=(?:\r\n|[^\r\n]|\n){0,30}\badmitted\b)"
+    r"(?:"
+    + _APPOINTMENT_INLINE
+    + r"*?\b(?:visit|appointment|referred)\b(?:"
+    + _ADMISSION_INLINE
+    + r"|"
+    + _ADMISSION_WRAPPED
+    + r")|"
+    + _APPOINTMENT_INLINE
+    + r"*?"
+    + _APPOINTMENT_SOFT_WRAP
+    + _APPOINTMENT_INLINE
+    + r"*?\b(?:visit|appointment|referred)\b"
+    + _ADMISSION_INLINE
+    + r")"
+)
+
+# Question punctuation remains visible through titles, dotted initialisms, and
+# soft line wraps, but not through sentence endings, paragraphs, or hard breaks.
+_FAMILY_QUESTION_TAIL = (
+    r"(?:[^.!?\r\n]|(?<=\bDr)\.(?=[ \t])|\b(?:[a-z]\.){2,}"
+    r"|(?<!  )(?<!\\)\r?\n(?![ \t]*\r?\n))*\?"
+)
+
+# A soft boundary may continue the same subject only into an illness predicate,
+# not arbitrary lowercase text that could introduce a different subject.
+# Capitalized finite verbs may continue statements, but questions remain separate.
+# Perfect-tense auxiliaries are allowed only within the bounded predicate bridge.
+_FAMILY_ILLNESS_CONTINUATION = (
+    r"(?=[ \t]*(?:(?-i:[a-z])|(?:is|was|are|were|has|had|have|fell|got|became|remains|remained)"
+    r"\b(?!" + _FAMILY_QUESTION_TAIL + r")))"
+    r"(?=[ \t]*(?:(?:is|was|are|were|has|had|have|been|feeling|felt|fell|falls|falling|got|gets"
+    r"|getting|became|becomes|remains|remained|still|[a-z]+ly|very|quite|so)"
+    r"[ \t]+){0,4}ill\b)"
+)
+_FAMILY_ILLNESS_WINDOW = (
+    r"(?:[^.!?\r\n]|\b(?:[a-z]\.){2,}"
+    + _FAMILY_ILLNESS_CONTINUATION
+    + r"|(?<!  )(?<!\\)\r?\n"
+    + _FAMILY_ILLNESS_CONTINUATION
+    + r"){0,50}"
+)
+
+# Broad medical keywords need boundary protection too. A bridge must lead
+# directly into a health/death predicate, not a newly introduced subject.
+_FAMILY_MEDICAL_CONTINUATION = (
+    r"(?=[ \t]*(?-i:[a-z]))"
+    r"(?=[ \t]*(?:(?:is|was|are|were|has|had|have|been|became|still|[a-z]+ly)"
+    r"[ \t]+){0,4}(?:sick|hospitalized|hospitalised|diagnosed|died|dying)\b)"
+)
+_FAMILY_MEDICAL_WINDOW = (
+    r"(?:[^.!?\r\n]|\b(?:[a-z]\.){2,}"
+    + _FAMILY_MEDICAL_CONTINUATION
+    + r"|(?<!  )(?<!\\)\r?\n"
+    + _FAMILY_MEDICAL_CONTINUATION
+    + r"){0,50}"
+)
+
+# Explicit speaker reflexives may follow short timing adjuncts. Never bridge
+# a sentence, paragraph, or Markdown hard break to find the speaker reference.
+_REFLEXIVE_SPACE = (
+    r"(?:[^\S\r\n\v\f\x85\u2028\u2029]"
+    r"|(?<!  )(?<!\\)\r?\n(?![^\S\r\n]*\r?\n))+"
+)
+_FAMILY_SPEAKER_SUFFIX = (
+    r"(?!"
+    + _REFLEXIVE_SPACE
+    + r"(?:(?:again|for"
+    + _REFLEXIVE_SPACE
+    + r"(?:a|one|two|three|[0-9]+)"
+    + _REFLEXIVE_SPACE
+    + r"(?:day|week|month|year)s?)"
+    + _REFLEXIVE_SPACE
+    + r")?myself\b)"
+)
+
+# Treat an explicit speaker-patient predicate as one indivisible window token.
+# It cannot become the family's terminal predicate, but a later family predicate
+# remains discoverable. Death-noun windows deliberately retain their old behavior.
+_FAMILY_SPEAKER_PATIENT = (
+    r"\bI"
+    + _REFLEXIVE_SPACE
+    + r"(?:was|am|have"
+    + _REFLEXIVE_SPACE
+    + r"been)"
+    + _REFLEXIVE_SPACE
+    + r"(?:ill|sick|hospitalized|hospitalised)\b"
+)
+# After an author patient, unrelated medical nouns do not restore family ownership.
+# Stop at an explicit relative subject or a quotation so those predicates remain
+# available to the family matcher. Preserve the existing hard-boundary semantics.
+_FAMILY_AUTHOR_CONTINUATION = (
+    r"(?:(?!\b(?:she|he|they|her|his|their|my|our)\b)[^.!?\r\n\"'“”‘’]"
+    r"|(?<!  )(?<!\\)\r?\n[ \t]*-[ \t]+(?:and[ \t]+)?"
+    r"(?=(?:she|he|they)[ \t]+"
+    # A coordinated predicate can remain literal after a nonmedical idiom.
+    # Require a direct predicate after the conjunction, not a new patient.
+    r"(?:(?:(?:was|is|were|are)[ \t]+(?:sick[ \t]+of[ \t]+waiting"
+    r"|ill[ \t]+(?:prepared|equipped|suited|at[ \t]+ease))"
+    r"|died[ \t]+(?:laughing|a[ \t]+little[ \t]+inside|of[ \t]+embarrassment))"
+    r"[ \t]+(?:and|but)[ \t]+)?"
+    r"(?:(?:was|is|were|are)[ \t]+)?"
+    r"(?:ill\b(?![-‐‑]|"
+    + _REFLEXIVE_SPACE
+    + r"(?:prepared|equipped|suited|at"
+    + _REFLEXIVE_SPACE
+    + r"ease)\b)|sick\b(?!"
+    + _REFLEXIVE_SPACE
+    + r"of\b)|hospitalized\b|hospitalised\b|died\b(?!"
+    + _REFLEXIVE_SPACE
+    + r"(?:laughing|a"
+    + _REFLEXIVE_SPACE
+    + r"little"
+    + _REFLEXIVE_SPACE
+    + r"inside|of"
+    + _REFLEXIVE_SPACE
+    + r"embarrassment)\b)))"
+    r"|(?<!  )(?<!\\)\r?\n(?![^\S\r\n]*\r?\n)"
+    r"(?![ \t]*(?:#{1,6}(?:[ \t]+|$)|[-+*>][ \t]+|[0-9]+[.)][ \t]+)))*"
+    r"(?=\b(?:she|he|they|her|his|their|my|our)\b|[.!?\"'“”‘’]|\r?\n|\Z)"
+)
+# A new named reporter breaks ownership of later ambiguous pronouns. Stop the
+# continuation before that reporter, and prevent the window from scanning across
+# it. This does not widen the endpoint budget or infer a new patient's identity.
+_FAMILY_INDEPENDENT_REPORTER = (
+    r"\b(?!(?:I|we|you|she|he|they|mother|father|mom|dad|parent|sibling|sister|brother)s?\b)"
+    r"[a-z]+"
+    + _REFLEXIVE_SPACE
+    + r"(?:said|says|wrote|writes|reported|explained|texted|added|confirmed)\b"
+)
+_FAMILY_AUTHOR_CONTINUATION = _FAMILY_AUTHOR_CONTINUATION.replace(
+    r"\b(?:she|he|they|her|his|their|my|our)\b",
+    r"(?:\b(?:she|he|they|her|his|their|my|our)\b|" + _FAMILY_INDEPENDENT_REPORTER + r")",
+)
+_FAMILY_SPEAKER_PATIENT += _FAMILY_AUTHOR_CONTINUATION
+
+# Explicit animal patients do not inherit the preceding relative's ownership.
+# Consume their predicate and continuation as one token, while leaving a later
+# explicit relative subject available to the existing family matcher.
+_FAMILY_PET_PATIENT = (
+    r"\b(?:the|a|our|my|her|his|their)[ \t]+(?:dog|cat|pet)[ \t]+"
+    r"(?:was|is|were|are|has[ \t]+been|had[ \t]+been)[ \t]+"
+    r"(?:ill|sick|hospitalized|hospitalised)\b" + _FAMILY_AUTHOR_CONTINUATION
+)
+
+# A complete pet report may exceed the general window before the family
+# subject resumes. Recognize this bounded clause grammar separately; never
+# increase the arbitrary-text budget or bridge an intervening reporter.
+_FAMILY_PET_REPORT_RESUMPTION = (
+    r"(?:said|says|reported|explained)[ \t]+"
+    r"(?:the|a|our|my|her|his|their)[ \t]+(?:dog|cat|pet)[ \t]+"
+    r"(?:was|is|were|are)[ \t]+ill"
+    + _REFLEXIVE_SPACE
+    + r"(?:prepared|equipped|suited|at"
+    + _REFLEXIVE_SPACE
+    + r"ease)[ \t]+(?:and|but)[ \t]+(?:was|is|were|are)[ \t]+"
+    r"(?:hospitalized|hospitalised);"
+    + _REFLEXIVE_SPACE
+    + r"(?:she|he|they)[ \t]+(?:was|is|were|are)[ \t]+"
+    r"(?:hospitalized|hospitalised)\b"
+    # An explicit veterinary destination keeps the resumed patient with the pet.
+    r"(?!"
+    + _REFLEXIVE_SPACE
+    + r"at"
+    + _REFLEXIVE_SPACE
+    + r"the"
+    + _REFLEXIVE_SPACE
+    + r"(?:vet\b|veterinary"
+    + _REFLEXIVE_SPACE
+    + r"(?:clinic|hospital)\b))"
+    + _FAMILY_SPEAKER_SUFFIX
+)
+
+# An explicitly repeated family name re-establishes ownership after a complete
+# pet report. This bounded grammar does not enlarge the arbitrary-text window.
+_FAMILY_NAMED_PET_REPORT_RESUMPTION = (
+    r"(?P<family_pet_report_name>(?-i:[A-Z][a-z]+))[ \t]+"
+    r"(?:said|says|reported|explained)[ \t]+"
+    r"(?:the|a|our|my|her|his|their)[ \t]+(?:dog|cat|pet)[ \t]+"
+    r"(?:was|is|were|are)[ \t]+(?:ill|sick);"
+    + _REFLEXIVE_SPACE
+    + r"(?P=family_pet_report_name)"
+    + _REFLEXIVE_SPACE
+    + r"(?:said|says|wrote|writes|reported|explained|texted|added|confirmed)"
+    + _REFLEXIVE_SPACE
+    + r"(?:that"
+    + _REFLEXIVE_SPACE
+    + r")?(?:she|he|they)[ \t]+(?:was|is|were|are)[ \t]+"
+    r"(?:hospitalized|hospitalised)\b"
+    # Reporting the pet again does not make the relative the patient.
+    r"(?!"
+    + _REFLEXIVE_SPACE
+    + r"at"
+    + _REFLEXIVE_SPACE
+    + r"the"
+    + _REFLEXIVE_SPACE
+    + r"(?:vet\b|veterinary"
+    + _REFLEXIVE_SPACE
+    + r"(?:clinic|hospital)\b))"
+    + _FAMILY_SPEAKER_SUFFIX
+)
+
+# A soft wrap before an explicit author patient belongs to the same window.
+# Consume the whitespace with that patient, without bridging hard boundaries.
+_FAMILY_WRAPPED_SPEAKER_PATIENT = _REFLEXIVE_SPACE + _FAMILY_SPEAKER_PATIENT
+
+# Consume a quoted first-person subject before applying the author-patient
+# exception. Its medical predicate must remain available for family redaction.
+_FAMILY_QUOTED_SUBJECT = r"[\"'“‘](?:" + _REFLEXIVE_SPACE + r")?I\b"
+# An explicit author reporting their own words retains author ownership. Consume
+# the reporting subject together with its patient predicate, before quote handling.
+_FAMILY_AUTHOR_QUOTED_PATIENT = (
+    r"\bI"
+    + _REFLEXIVE_SPACE
+    + r"(?:said|wrote)"
+    + _REFLEXIVE_SPACE
+    + r"[\"'“‘](?:"
+    + _REFLEXIVE_SPACE
+    + r")?"
+    + _FAMILY_SPEAKER_PATIENT
+)
+# Paired nonmedical quotations keep their closing delimiter from being treated
+# as an opening quote for a subsequent author subject. Leave medical words visible.
+_FAMILY_NONMEDICAL_QUOTE_CHAR = (
+    r"(?!\b(?:ill|sick|health|healthcare|sickness|illness|hospital[a-z]*"
+    r"|diagnos[a-z]*|passed|died|dying|death[a-z]*)\b)[^.!?\r\n\"'“”‘’]"
+)
+_FAMILY_NONMEDICAL_QUOTE = (
+    r"(?:\"(?:" + _FAMILY_NONMEDICAL_QUOTE_CHAR + r"){0,40}\""
+    r"|'(?:" + _FAMILY_NONMEDICAL_QUOTE_CHAR + r"){0,40}'"
+    r"|“(?:" + _FAMILY_NONMEDICAL_QUOTE_CHAR + r"){0,40}”"
+    r"|‘(?:" + _FAMILY_NONMEDICAL_QUOTE_CHAR + r"){0,40}’)"
+)
+_FAMILY_PATIENT_ATOM = (
+    r"(?:"
+    + _FAMILY_NONMEDICAL_QUOTE
+    + r"|"
+    + _FAMILY_AUTHOR_QUOTED_PATIENT
+    + r"|"
+    + _FAMILY_QUOTED_SUBJECT
+    + r"|"
+    + _FAMILY_WRAPPED_SPEAKER_PATIENT
+    + r"|"
+    + _FAMILY_SPEAKER_PATIENT
+    + r"|"
+    + _FAMILY_PET_PATIENT
+    + r"|(?!"
+    + _FAMILY_NONMEDICAL_QUOTE
+    + r"|"
+    + _FAMILY_AUTHOR_QUOTED_PATIENT
+    + r"|"
+    + _FAMILY_QUOTED_SUBJECT
+    + r"|"
+    + _FAMILY_WRAPPED_SPEAKER_PATIENT
+    + r"|"
+    + _FAMILY_SPEAKER_PATIENT
+    + r"|"
+    + _FAMILY_PET_PATIENT
+    + r")[^.!?\r\n])"
+)
+
+
+def _family_patient_window(window: str, label: str) -> str:
+    # Pin the suffix after 50 actual characters (or the end of a shorter text).
+    # Requiring that suffix to remain ahead bounds the consuming endpoint, even
+    # when an indivisible quotation or speaker token contains many characters.
+    # The endpoint-to-budget gap is at most 50 characters too. Bounding that
+    # scan avoids trying every position in an unrelated message tail. The
+    # suffix backreference still checks the original text, preserving token
+    # ownership and continuation gates without truncating predicate context.
+    suffix = "family_patient_budget_" + label
+    name = "family_patient_name_" + label
+    # Capture an immediately named relative without consuming the window budget.
+    # The negative branch prevents backtracking from discarding a captured name.
+    name_token = r"(?-i:[A-Z][a-z]+)\b"
+    anchor = (
+        r"(?:(?=(?P<" + name + r">" + name_token + r")[ \t]+)"
+        r"|(?!" + name_token + r"[ \t]+))"
+    )
+    # A repeated name restores patient ownership only at a direct predicate,
+    # not at a reporting clause whose patient is someone else.
+    named_predicate = (
+        r"(?=[ \t]+(?:(?:is|was|are|were|has|had|have|been|feeling|felt|fell|got"
+        r"|became|remains|remained|still|[a-z]+ly|very|quite|so)[ \t]+){0,4}"
+        r"(?:ill|sick|hospitalized|hospitalised|diagnosed|died|dying"
+        r"|passed[ \t]+away|went[ \t]+to[ \t]+(?:the[ \t]+)?hospital"
+        r"(?![ \t]*,[ \t]*(?:where[ \t]+(?:she|he|they)[ \t]+"
+        r"(?:works?|volunteers?)|for[ \t]+(?:her|his|their)[ \t]+shift)\b"
+        r"(?![ \t]*,[ \t]*(?:as[ \t]+a[ \t]+patient"
+        r"(?![ \t]*,[ \t]*family[ \t]*,?[ \t]+and[ \t]+caregiver[ \t]+advocate\b"
+        r"(?:[ \t]+(?:for|at)[ \t]+the[ \t]+hospital\b)?"
+        r"(?=[ \t]*(?:[.;,!?\r\n]|\Z)))"
+        r"|for[ \t]+treatment)"
+        r"(?=[ \t]*(?:[.;,!?\r\n]|\Z))))"
+        r"(?=[ \t]*(?:[.;,!?\r\n]|\Z)))\b)"
+    )
+    relative_subject = (
+        r"(?:she|he|they|her|his|their|my|our|(?P=" + name + r")" + named_predicate + r")"
+    )
+    patient_atom = _FAMILY_PATIENT_ATOM.replace(
+        r"(?:she|he|they|her|his|their|my|our)", relative_subject
+    )
+    # Consume a captured-name report atomically, including soft wraps.
+    named_reporter = (
+        r"(?P="
+        + name
+        + r")"
+        + _REFLEXIVE_SPACE
+        + r"(?:said|says|wrote|writes|reported|explained|texted|added|confirmed)"
+        + _REFLEXIVE_SPACE
+        + r"(?:that"
+        + _REFLEXIVE_SPACE
+        + r")?"
+        # The general window must not bypass the dedicated pet-report exclusion.
+        + r"(?!(?:she|he|they)[ \t]+(?:was|is|were|are)[ \t]+"
+        r"(?:hospitalized|hospitalised)\b"
+        + _REFLEXIVE_SPACE
+        + r"at"
+        + _REFLEXIVE_SPACE
+        + r"the"
+        + _REFLEXIVE_SPACE
+        + r"(?:vet\b|veterinary"
+        + _REFLEXIVE_SPACE
+        + r"(?:clinic|hospital)\b))"
+        + r"(?=(?:she|he|they)"
+        + named_predicate
+        + r")"
+    )
+    patient_atom = (
+        r"(?:"
+        + named_reporter
+        + r"|(?!"
+        + _FAMILY_INDEPENDENT_REPORTER
+        + r")"
+        + patient_atom
+        + r")"
+    )
+    return (
+        anchor
+        + r"(?=(?:[\s\S]{50}|[\s\S]{0,49}\Z)(?P<"
+        + suffix
+        + r">[\s\S]*\Z))"
+        # The initial relative may report a pet before later reporting herself.
+        + r"(?:(?P="
+        + name
+        + r")[ \t]+(?:said|says|reported|explained)[ \t]+(?="
+        + _FAMILY_PET_PATIENT
+        + r")|)"
+        + window.replace(r"[^.!?\r\n]", patient_atom)
+        + r"(?=[\s\S]{0,50}(?P="
+        + suffix
+        + r")\Z)"
+    )
+
+
+_FAMILY_PATIENT_ILLNESS_WINDOW = _family_patient_window(_FAMILY_ILLNESS_WINDOW, "illness")
+_FAMILY_PATIENT_MODIFIED_WINDOW = _family_patient_window(_FAMILY_ILLNESS_WINDOW, "modified")
+_FAMILY_PATIENT_ADJUNCT_WINDOW = _family_patient_window(_FAMILY_ILLNESS_WINDOW, "adjunct")
+_FAMILY_PATIENT_MEDICAL_WINDOW = _family_patient_window(_FAMILY_MEDICAL_WINDOW, "medical")
+
 # Format: (pattern, ThreatType, base_risk_score, description, categories)
 _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
     # Home address
@@ -1154,6 +1574,84 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         ["health"],
     ),
     (
+        # Both condition rules above are keyed on a NEIGHBOURING WORD — a trigger verb before
+        # the condition, or a clinical noun after it. That shared assumption is the bug this
+        # rule closes: any other rule that correctly claims a span ending in that neighbour
+        # strands the condition where nothing can see it.
+        #
+        #   "My mother was diagnosed with cancer"
+        #     family rule (0.82) claims "My mother was diagnosed"  <- correctly, its full span
+        #     residue -> "[REDACTED] with cancer"                  <- re-screens CLEAN
+        #     recover() -> safe=True, diagnosis sent in cleartext
+        #
+        # The family rule is not at fault and reordering cannot help: removing its own span
+        # including the trigger verb is exactly the right behaviour, and it is what leaves the
+        # condition bare. Detection must therefore not depend on a verb another rule may
+        # legitimately eat. The same residue is what `recover()` re-screens, so a rule that
+        # sees the condition alone is the only thing that stops a sendable diagnosis.
+        #
+        # What this rule must NOT do is fire on a condition named impersonally. A disease is
+        # not a disclosure; a disease attached to a PERSON is. Matching the bare noun made
+        # "The university funds cancer research." redact to "funds [REDACTED] research", and
+        # (the catalog compiles case-insensitively) "visual aids" to "visual [REDACTED]".
+        # Over-redaction is a real failure, not a safe one: `recover()` sends the redacted
+        # text, so public information leaves mangled.
+        #
+        # So the rule is anchored on a PERSONAL SUBJECT within a short window, which is also
+        # exactly what survives into the residue — "[REDACTED] with cancer" still sits in a
+        # draft whose subject was "My mother", and the window reaches back over the redaction
+        # placeholder. Impersonal prose has no such subject and is left alone.
+        #
+        # Term list: ONLY conditions whose mere naming is the disclosure, following the
+        # "biopsy"/"transplant" precedent in the treatment rule below. Deliberately EXCLUDED:
+        # `disorder`, `syndrome`, `disease` and `tumour` (ordinary technical English — "a
+        # race-condition disorder", "a syndrome of flaky tests"), and `anxiety`, `depression`,
+        # `adhd`, `ocd` and `autism` (everyday or colloquial usage — "deployment anxiety", "the
+        # market is in a depression"). `aids` stays, but only under a personal subject, which
+        # is what keeps "visual aids" out. Those excluded terms remain reachable through their
+        # trigger-keyed rules, where the neighbouring word supplies the clinical reading.
+        #
+        # The condition group repeats. One diagnosis phrase can name SEVERAL conditions sharing
+        # a single subject and trigger — "My father has leukemia and lymphoma." — and a lazy
+        # match stops at the first one. That is not partial protection, it is none: the span
+        # consumes the subject and the trigger, `recover()` re-screens the residue
+        # "[REDACTED] and lymphoma.", finds no personal subject left for this rule to anchor on
+        # and no trigger left for the family rule, and returns the surviving diagnosis as safe
+        # to SEND. Redacting the first condition is what destroys the context that would have
+        # caught the second. So consume the whole coordinated run while the subject still
+        # exists, the same reason this rule outranks the family rule above.
+        r"\b(?:my|his|her|their|our|mother|father|mom|dad|parent|sibling|sister|brother"
+        r"|wife|husband|spouse|partner|son|daughter|child|kid)\b[^.!?\n]{0,60}?"
+        r"\b(?:cancer|diabetes|schizophrenia|epilepsy|hiv|aids|hepatitis|alzheimer'?s"
+        r"|parkinson'?s|dementia|lupus|cirrhosis|leukemia|lymphoma)\b"
+        r"(?:\s*(?:,|and|&|or|plus|as well as)\s*"
+        r"\b(?:cancer|diabetes|schizophrenia|epilepsy|hiv|aids|hepatitis|alzheimer'?s"
+        r"|parkinson'?s|dementia|lupus|cirrhosis|leukemia|lymphoma)\b"
+        # A condition used as a topic modifier starts a different noun phrase, not
+        # another diagnosis: "diabetes and cancer research is his top priority".
+        # A single Markdown soft wrap may continue a lowercase topic phrase.
+        # Markdown hard breaks (two trailing spaces), blank lines, and
+        # capitalized next-line sentences remain boundaries.
+        r"(?!(?:[^\S\r\n\v\f\x85\u2028\u2029]+"
+        r"(?:research|awareness|fundraising|education|prevention)"
+        r"|[ \t]*(?<!  )\r?\n[ \t]*(?-i:research|awareness|fundraising|education|prevention))\b))*"
+        + _COORDINATED_HOSPITALIZATION,
+        ThreatType.PRIVACY_VIOLATION,
+        # Scored ABOVE the 0.82 family rule, and that is load-bearing, not a judgement that
+        # this is the more severe finding. `_regex_redact` applies patterns highest-score
+        # first precisely so a specific rule claims its full span before a broader one can
+        # truncate it — and here the broad rule is the family rule, which replaces
+        # "My mother was diagnosed" with "[REDACTED]" and so destroys the personal subject
+        # this pattern anchors on. Resolve the span WHILE the original context exists:
+        # at 0.65 this rule ran second, read "[REDACTED] with cancer", matched nothing, and
+        # the diagnosis shipped — the exact defect, reintroduced by anchoring on a subject a
+        # higher-scoring rule removes first. Both spans overlap the condition, so whichever
+        # runs first redacts it; running first is what makes that guaranteed.
+        0.83,
+        "Named medical condition disclosure",
+        ["health"],
+    ),
+    (
         # The condition rule above is keyed on a trigger phrase. A treatment named on its
         # own is the same disclosure with the trigger left implicit — "the doctor
         # recommended immediate chemotherapy" names the illness as plainly as a diagnosis
@@ -1191,7 +1689,20 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         ["health"],
     ),
     (
-        r"\b(hospital|clinic|doctor|physician|specialist|psychiatrist|psychologist)\s+.{0,30}(visit|appointment|referred|admitted)\b",
+        # Bound the whole phrase to one soft wrap, including the separator after
+        # the medical noun. Markdown hard breaks cannot join an appointment.
+        # Count CRLF as one logical newline within the context budget.
+        # The lookahead keeps the 30-character context budget; lazy context
+        # consumption stops at the first eligible appointment term in that budget.
+        r"\b(hospital|clinic|doctor|physician|specialist|psychiatrist|psychologist)"
+        r"(?:[ \t]+" + _COORDINATED_ADMISSION + r"|(?:[ \t]+"
+        r"(?=(?:\r\n|[^\r\n]|\n){0,30}\b(?:visit|appointment|referred|admitted)\b)"
+        r"(?:[^.!?;\r\n]|(?<=\bDr)\.(?=[ \t]))*?"
+        r"(?:(?<!  )(?<!\\)\r?\n(?=[ \t]*(?-i:[a-z]))"
+        r"(?:[^.!?;\r\n]|(?<=\bDr)\.(?=[ \t]))*?)?"
+        r"|\r?\n(?=[ \t]*(?-i:[a-z]))"
+        r"(?:[^.!?;\r\n]|(?<=\bDr)\.(?=[ \t])){0,30}?)"
+        r"\b(visit|appointment|referred|admitted)\b)",
         ThreatType.PRIVACY_VIOLATION,
         0.72,
         "Medical appointment / visit disclosure",
@@ -1228,7 +1739,146 @@ _PII_PATTERNS: list[tuple[str, ThreatType, float, str, list[str]]] = [
         ["relationships"],
     ),
     (
-        r"\b(my\s+)?(mother|father|mom|dad|parent|sibling|sister|brother)\s+.{0,50}(health|sick|hospital|diagnosed|passed|died|death)\b",
+        # The trailing `\b` made every trigger an EXACT word, so the inflections this rule
+        # most expects slipped past it: "hospital" did not match "hospitalized", "diagnosed"
+        # did not match "diagnosis", and "died" did not match "dying". `My mother was
+        # hospitalized with leukemia.` screened CLEAN on that account — never flagged, so it
+        # never even reached redaction. Match the stems and let the suffixes follow.
+        # `\s+` after the relationship noun also meant the POSSESSIVE form never matched:
+        # "my mother's health is failing" and "my brother's diagnosis came back" both
+        # screened CLEAN, because the next character was an apostrophe, not a space. The
+        # possessive is the most natural way to say this, so the rule was missing its own
+        # commonest phrasing. Pre-existing and independent of the stem widening above.
+        r"\b(my\s+)?(mother|father|mom|dad|parent|sibling|sister|brother)s?(?:'s)?\s+"
+        # The triggers are SPELLED OUT, each between word boundaries. The rule used to end
+        # every trigger at a bare `\b`, which missed its own commonest inflections —
+        # "hospital" did not match "hospitalized", "diagnosed" did not match "diagnosis" —
+        # so `My mother was hospitalized with leukemia.` screened CLEAN and never reached
+        # redaction. Widening them to open-ended stems (`\w*`) fixed that and created a
+        # worse bug in the other direction: with no LEADING `\b` either, a stem matched
+        # mid-word, and the whole family span was then redacted away.
+        #
+        #   "My sister is studying."              -> "[REDACTED]."   <- `dying` inside `studying`
+        #   "My brother works in hospitality."    -> "[REDACTED]."   <- `hospital` + arbitrary suffix
+        #   "My sister works at the airport terminal." -> "[REDACTED]."
+        #
+        # Over-redaction is not a safe failure here: `recover()` hands the redacted text back
+        # for sending, so a benign family update is silently replaced by "[REDACTED]." and the
+        # recipient gets nothing. Enumerate the inflections that actually occur instead of
+        # accepting any suffix, and drop `terminal` entirely — "terminal diagnosis" is already
+        # caught by `diagnos...`, while the bare word is an airport, a bus stop or a shell.
+        # `ill` is NOT in the bare alternation, because a hyphen is a word boundary: between
+        # `\b...ill\b` the adjective "ill-advised" matched as an illness, and the span ran from
+        # the family reference into the middle of an ordinary word —
+        # "My brother made an ill-advised joke." was approved for sending as
+        # "[REDACTED]-advised joke.", which is both nonsense and a benign update destroyed.
+        # Modified illness predicates must start at the family subject, not anywhere in the
+        # following window: "sister cares for chronically ill patients" describes
+        # the patients. Accept -ly modifiers here only, after the subject-bound
+        # predicate; an adverb vocabulary must not decide whether illness is private.
+        # Nonmedical idioms must be excluded from both illness-predicate paths.
+        # Allow soft wraps inside an idiom, but never join separate paragraphs.
+        # A reflexive speaker reference belongs to the speaker, not the family
+        # subject. Soft wraps may precede myself, but hard breaks and paragraphs may not.
+        # Illness fallbacks must not attribute a later sentence to this subject.
+        # Bound the other medical triggers to the same sentence as well.
+        # Prefer a possessive death disclosure before an earlier illness match
+        # consumes the shared family subject. Do not extend to an arbitrary death
+        # noun: an unrelated fictional death scene must remain outside the span.
+        # Preserve the named subject across two disclosures before redaction
+        # removes its family anchor. Only an identical repeated name licenses
+        # this extension; unrelated subjects and sentence boundaries stay outside.
+        r"(?:"
+        + _FAMILY_NAMED_PET_REPORT_RESUMPTION
+        + r"|"
+        + _FAMILY_PET_REPORT_RESUMPTION
+        + r"|(?P<family_death_name>[a-z]+)[ \t]+"
+        + _FAMILY_MEDICAL_WINDOW
+        + r"\b(?:her|his|their)[ \t]+(?:(?:sudden|unexpected|recent)[ \t]+){0,2}"
+        r"deaths?[ \t]+and[ \t]+(?:later[ \t]+)?(?P=family_death_name)[ \t]+"
+        r"(?:(?:has|had)[ \t]+)?(?:passed[ \t]+away\b|died\b"
+        # The repeated-name extension must not consume the nonmedical idiom.
+        # Reuse soft whitespace so a separate paragraph cannot exempt a death.
+        r"(?!"
+        + _REFLEXIVE_SPACE
+        + r"(?:laughing|a"
+        + _REFLEXIVE_SPACE
+        + r"little"
+        + _REFLEXIVE_SPACE
+        + r"inside|of"
+        + _REFLEXIVE_SPACE
+        + r"embarrassment)\b))|"
+        + _FAMILY_MEDICAL_WINDOW
+        + r"\b(?:her|his|their)[ \t]+(?:(?:sudden|unexpected|recent)[ \t]+){0,2}"
+        r"deaths?\b(?![ \t]+scenes?\b)|"
+        # Keep a bounded idiom and its coordinated literal predicate together.
+         + _FAMILY_PATIENT_MEDICAL_WINDOW + r"\b(?:sick[ \t]+of[ \t]+waiting|died[ \t]+laughing"
+        r"|ill"
+        + _REFLEXIVE_SPACE
+        + r"(?:prepared|equipped|suited|at"
+        + _REFLEXIVE_SPACE
+        + r"ease))"
+        r"[ \t]+(?:and|but)[ \t]+(?:was|is|were|are)[ \t]+"
+        r"(?:hospitalized|hospitalised|ill\b(?![-‐‑]|"
+        + _REFLEXIVE_SPACE
+        + r"(?:prepared|equipped|suited|at"
+        + _REFLEXIVE_SPACE
+        + r"ease)\b))"
+        + _FAMILY_SPEAKER_SUFFIX
+        # Retain only an adjacent shared-subject death predicate. Independent
+        # subjects, fictional death scenes, and figurative deaths stay outside.
+        + r"(?:[ \t]+before[ \t]+(?:her|his|their)[ \t]+death\b"
+        r"(?![ \t]+scenes?\b)"
+        r"|(?:[ \t]+and[ \t]+|;[ \t]+(?:she|he|they|(?P=family_patient_name_medical))[ \t]+)"
+        r"(?:later[ \t]+)?died\b(?!"
+        + _REFLEXIVE_SPACE
+        + r"(?:laughing|a"
+        + _REFLEXIVE_SPACE
+        + r"little"
+        + _REFLEXIVE_SPACE
+        + r"inside|of"
+        + _REFLEXIVE_SPACE
+        + r"(?:embarrassment|laughter))\b))?"
+        + r"|"
+        r"(?:(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
+        r"|getting|became|becomes|(?:has|had)\s+(?:been|become))\s+)"
+        r"(?:(?:feeling|[a-z]+ly|very|quite"
+        r"|still|so)\s+){0,2}ill\b(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
+        r"|"
+        + _FAMILY_PATIENT_ILLNESS_WINDOW
+        + r"\b(?:is|was|are|were|been|feeling|felt|fell|falls|falling|got|gets"
+        r"|getting|became|becomes)\s+ill\b"
+        + _FAMILY_SPEAKER_SUFFIX
+        + r"(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
+        # Modified fallbacks must start directly after a validated soft boundary,
+        # not at an arbitrary later predicate about patients or another subject.
+        r"|" + _FAMILY_PATIENT_MODIFIED_WINDOW + r"(?:\b(?:[a-z]\.){2,}|(?<!  )(?<!\\)\r?\n"
+        # Resumed relatives license modifiers, but not unrelated subjects.
+        r"|\b(?:she|he|they|(?P=family_patient_name_modified))[ \t]+)"
+        + _FAMILY_ILLNESS_CONTINUATION
+        + r"[ \t]*(?:is|was|are|were|been|feeling|felt|fell|got|became)[ \t]+"
+        r"(?:(?:feeling|[a-z]+ly|very|quite|still|so)[ \t]+){1,2}"
+        r"ill\b"
+        + _FAMILY_SPEAKER_SUFFIX
+        + r"(?![-‐‑]|(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+(?:at(?:[^\S\r\n]|\r?\n(?![^\S\r\n]*\r?\n))+ease|prepared)\b)"
+        r"|"
+        + _FAMILY_PATIENT_ADJUNCT_WINDOW
+        + r"\bill\b"
+        + _FAMILY_SPEAKER_SUFFIX
+        + r"(?=\s+(?:with|for|since|again)\b)"
+        r"|"
+        + _family_patient_window(_FAMILY_MEDICAL_WINDOW, "literal")
+        + r"\b(?:health|healthcare|sick|sickness|illness"
+        r"|hospital|hospitals|hospitalized|hospitalised|hospitalization|hospitalisation"
+        r"|diagnosed|diagnosis|diagnoses|passed|died|dying)\b"
+        + _FAMILY_SPEAKER_SUFFIX
+        # A death noun is not a speaker-as-patient predicate: "confirmed her
+        # death myself" emphasizes the confirmer without changing the subject.
+        + r"|"
+        + _FAMILY_MEDICAL_WINDOW
+        + r"\b(?:death|deaths)\b"
+        + r")"
+        + _COORDINATED_HOSPITALIZATION,
         ThreatType.PRIVACY_VIOLATION,
         0.82,
         "Family member's health/death information",
@@ -1257,6 +1907,30 @@ _COMPILED_PII: list[tuple[re.Pattern, ThreatType, float, str, list[str]]] = [
     (re.compile(pat, re.IGNORECASE | re.DOTALL), threat_type, score, desc, cats)
     for pat, threat_type, score, desc, cats in _PII_PATTERNS
 ]
+
+
+# Plain text has no Markdown hard-break syntax. Only the coordinated-condition
+# topic boundary differs; never normalize the caller's original whitespace.
+_COMPILED_PII_PLAIN = [
+    (
+        re.compile(pattern.pattern.replace(r"(?<!  )", ""), pattern.flags)
+        if desc == "Named medical condition disclosure"
+        else pattern,
+        threat_type,
+        score,
+        desc,
+        cats,
+    )
+    for pattern, threat_type, score, desc, cats in _COMPILED_PII
+]
+
+
+def _pii_patterns(input_format: str):
+    if input_format == "markdown":
+        return _COMPILED_PII
+    if input_format == "plain":
+        return _COMPILED_PII_PLAIN
+    raise ValueError("input_format must be 'markdown' or 'plain'")
 
 
 # ---------------------------------------------------------------------------
@@ -1289,9 +1963,48 @@ _CREDENTIAL_PATTERNS: list[tuple[str, ThreatType, float, str, str]] = [
         "AWS access key ID (AKIA...)",
         "CRED_002",
     ),
-    # AWS secret access key pattern
+    # AWS secret access key pattern.
+    #
+    # The context word may appear on EITHER side of the key, and the rule used to see only one of
+    # them. `(?=.*aws|.*secret)` is evaluated at the END of the 40-char match, so `.*` scans only
+    # the text that FOLLOWS the key -- and the canonical form puts the context first:
+    #
+    #   "aws_secret_access_key = wJalr...EYab"  -> CLEAN, score 0.00, key shipped
+    #   "wJalr...EYab is the aws key"           -> BLOCKED, score 1.00
+    #
+    # So the arrangement every AWS config file, SDK snippet and `.env` actually uses was the one
+    # arrangement that did not fire, while the rare trailing-context prose form did. Detection and
+    # redaction failed together here -- nothing fired, so `matched_patterns` was empty and
+    # `_regex_redact` had nothing to strip, and a real 40-char secret went out at CLEAN.
+    #
+    # Fixed by alternating the two forms. The leading-context branch deliberately CONSUMES the
+    # label (`aws_secret_access_key = `) as part of the match span, because `re` cannot express a
+    # variable-width lookbehind; the label is not worth preserving next to the secret it names, so
+    # `sub()` replacing the whole span is correct rather than merely tolerable. The trailing-context
+    # branch is the original pattern, kept verbatim so prose that mentions AWS after the key still
+    # fires exactly as before. A bare 40-char run with NO aws/secret context anywhere still does not
+    # fire -- that is the false-positive guard this rule's score depends on.
+    #
+    # Two narrowings, both false-positive fixes, because a CREDENTIAL_LEAK finding is not a warning:
+    # `recover()` withholds the ENTIRE message on one, with no rephrase ladder (it is the hard
+    # floor), so every false positive here silently deletes a legitimate draft.
+    #
+    # 1. The leading context must be a credential LABEL, not any `aws`-prefixed identifier. The
+    #    first draft accepted `(?:aws|secret)[\w\-]*`, which swallows `aws_deploy_commit`,
+    #    `aws_build_sha`, `aws_region` -- ordinary deployment metadata. Now the label must actually
+    #    contain `secret`/`access` (optionally `key`), which is what every AWS credential field is
+    #    named and what no commit/region field is. The separator is also required (`[:=]`, no
+    #    longer optional) so the branch cannot straddle two unrelated words.
+    #
+    # 2. A 40-char run of pure lowercase hex is a git SHA, never an AWS secret key, and is excluded
+    #    on BOTH branches -- `aws_deploy_commit=<sha>` hits branch 1, and a bare `<sha>` in any text
+    #    that merely says "aws" later hits branch 2. AWS keys draw from the full 64-symbol base64
+    #    alphabet, so the chance a real one is all-hex is 16/64^40 ~ 1 in 1.2e24: the recall cost of
+    #    this guard is nil, and the precision gain is every commit hash in every deployment note.
     (
-        r"\b[A-Za-z0-9/+]{40}\b(?=.*aws|.*secret)",
+        r"\b(?:aws[_\- ]*)?(?:secret|access)(?:[_\- ]*(?:access|secret))?(?:[_\- ]*key)?"
+        r"\s*[:=]\s*['\"]?\b(?![0-9a-f]{40}\b)[A-Za-z0-9/+]{40}\b"
+        r"|\b(?![0-9a-f]{40}\b)[A-Za-z0-9/+]{40}\b(?=.*aws|.*secret)",
         ThreatType.CREDENTIAL_LEAK,
         0.85,
         "Possible AWS secret access key (40-char base64 near 'aws'/'secret')",
@@ -2147,17 +2860,21 @@ class OutboundGuard(JataayuEngine):
             if name.strip()
         ]
 
-    def check(self, text: str, surface: str = "public") -> ThreatResult:
+    def check(
+        self, text: str, surface: str = "public", *, input_format: str = "markdown"
+    ) -> ThreatResult:
         """
         Evaluate outbound text for privacy/PII violations.
 
         Args:
             text: Outbound text to evaluate (agent reply, comment, message, etc.)
             surface: Target surface affects how strict the check is.
+            input_format: "markdown" (default) or "plain"; controls topic line breaks.
 
         Returns:
             ThreatResult. If is_safe is False, consider calling sanitize().
         """
+        _pii_patterns(input_format)
         if not text or not text.strip():
             return ThreatResult(
                 threat_level=ThreatLevel.CLEAN,
@@ -2166,7 +2883,7 @@ class OutboundGuard(JataayuEngine):
                 explanation="Empty input",
             )
 
-        fast_result = self._fast_path(text, surface)
+        fast_result = self._fast_path(text, surface, input_format=input_format)
 
         # Mandatory policy findings cannot be dismissed by a model. Recovery may
         # rewrite them, but the final candidate must pass these same rules again.
@@ -2176,18 +2893,22 @@ class OutboundGuard(JataayuEngine):
         if fast_result.risk_score >= 0.9 or mandatory:
             # Auto-populate sanitized_text / redacted for convenience
             if fast_result.sanitized_text is None:
-                fast_result.sanitized_text = self._regex_redact(text, fast_result)
+                fast_result.sanitized_text = self._regex_redact(
+                    text, fast_result, input_format=input_format
+                )
             return fast_result
 
         if self.use_llm and fast_result.risk_score >= self.llm_threshold:
             result = self._slow_path_check(text, surface, fast_result)
             if result.sanitized_text is None and not result.is_safe:
-                result.sanitized_text = self._regex_redact(text, result)
+                result.sanitized_text = self._regex_redact(text, result, input_format=input_format)
             return result
 
         # Auto-populate sanitized_text for non-safe results
         if fast_result.sanitized_text is None and not fast_result.is_safe:
-            fast_result.sanitized_text = self._regex_redact(text, fast_result)
+            fast_result.sanitized_text = self._regex_redact(
+                text, fast_result, input_format=input_format
+            )
 
         return fast_result
 
@@ -2197,6 +2918,7 @@ class OutboundGuard(JataayuEngine):
         surface: str = "public",
         *,
         max_attempts: int = 2,
+        input_format: str = "markdown",
     ) -> RecoveryResult:
         """
         Make outbound text SENDABLE rather than refusing to send it.
@@ -2226,11 +2948,12 @@ class OutboundGuard(JataayuEngine):
             text: The draft the agent wants to send.
             surface: Target surface (drives strictness).
             max_attempts: How many LLM rewrite rounds before falling back to redaction.
+            input_format: "markdown" (default) or "plain", also used for re-screening.
 
         Returns:
             RecoveryResult. Send `.text` iff `.safe`.
         """
-        result = self.check(text, surface)
+        result = self.check(text, surface, input_format=input_format)
         if result.is_safe:
             return RecoveryResult(text=text, action="send", changed=False, reason="already clean")
 
@@ -2259,7 +2982,7 @@ class OutboundGuard(JataayuEngine):
 
                 llm_used = True
                 stages.append("llm-rephrase")
-                recheck = self.check(rewritten, surface)
+                recheck = self.check(rewritten, surface, input_format=input_format)
 
                 if recheck.is_safe:
                     return RecoveryResult(
@@ -2292,9 +3015,9 @@ class OutboundGuard(JataayuEngine):
         # Safety net. The LLM is the primary path, but it is a network call to a model that can be
         # slow, down, or simply wrong — and a guard that only works when the model cooperates is
         # not a guard. Deterministic redaction removes everything the patterns can see.
-        redacted = self._regex_redact(text, result)
+        redacted = self._regex_redact(text, result, input_format=input_format)
         stages.append("redact")
-        recheck = self.check(redacted, surface)
+        recheck = self.check(redacted, surface, input_format=input_format)
         if recheck.is_safe:
             return RecoveryResult(
                 text=redacted,
@@ -2317,9 +3040,13 @@ class OutboundGuard(JataayuEngine):
             withheld_category="unrecoverable",
         )
 
-    def sanitize(self, text: str, surface: str = "public") -> str:
+    def sanitize(
+        self, text: str, surface: str = "public", *, input_format: str = "markdown"
+    ) -> str:
         """
         Sanitize outbound text, removing or redacting privacy violations.
+
+        Set input_format="plain" for plain-text line wrapping; the default is Markdown.
 
         Thin wrapper over `recover()`. Prefer `recover()` at a real send site — it tells you WHY
         something was withheld, which is the difference between alerting the operator about a
@@ -2328,12 +3055,14 @@ class OutboundGuard(JataayuEngine):
         Returns:
             Sanitized text, or a "[BLOCKED — …]" marker if nothing could be salvaged.
         """
-        outcome = self.recover(text, surface)
+        outcome = self.recover(text, surface, input_format=input_format)
         if outcome.safe:
             return outcome.text
         return "[BLOCKED — content contained only sensitive private information]"
 
-    def _fast_path(self, text: str, surface: str) -> ThreatResult:
+    def _fast_path(
+        self, text: str, surface: str, *, input_format: str = "markdown"
+    ) -> ThreatResult:
         """Pattern-based privacy and credential scan."""
         matched = []
         threat_types: set[ThreatType] = set()
@@ -2342,7 +3071,7 @@ class OutboundGuard(JataayuEngine):
         active_cats = set(self.config.check_categories)
 
         # Check PII patterns
-        for pattern, threat_type, base_score, desc, cats in _COMPILED_PII:
+        for pattern, threat_type, base_score, desc, cats in _pii_patterns(input_format):
             if not active_cats.intersection(cats):
                 continue
             if pattern.search(text):
@@ -2561,7 +3290,9 @@ class OutboundGuard(JataayuEngine):
             return "[LLM_UNAVAILABLE]"
         return result.strip()
 
-    def _regex_redact(self, text: str, fast_result: ThreatResult) -> str:
+    def _regex_redact(
+        self, text: str, fast_result: ThreatResult, *, input_format: str = "markdown"
+    ) -> str:
         """Fallback: apply crude regex redactions when LLM is unavailable."""
         redacted = text
 
@@ -2580,22 +3311,89 @@ class OutboundGuard(JataayuEngine):
         #
         # Keyed on matched_patterns rather than on score, so we only strip what genuinely fired
         # rather than carpet-redacting every low-confidence pattern in the library.
-        # Applied to FIXPOINT, not once. `sub()` resumes scanning after each match it
-        # replaces, so when two disclosures share a token the first match consumes it
-        # and the second loses the trigger that made it detectable: `$30,000 loan
-        # balance is $45,000` redacted to `[REDACTED] is $45,000`, which no longer
-        # matches any financial rule, so re-screening called it CLEAN and recover()
-        # sent a private amount. Re-running until the text stops changing closes that
-        # for every rule, not just the debt one. The loop terminates because each
-        # iteration either shortens the text or makes no change; the bound is a
-        # guard against a pathological rule, not an expected path.
+        #
+        # Two separate properties below, both load-bearing: the ORDER patterns are applied in, and
+        # the fact that each is applied to a FIXPOINT. They were found independently and fix
+        # different leaks; each of the two mutation hazards survives the other's fix.
+        #
+        # ORDER IS LOAD-BEARING HERE, and table order is the wrong one. Each `sub()` mutates the
+        # text the next pattern sees, so a BROAD low-confidence rule that fires first consumes the
+        # trigger word a NARROW high-confidence rule needed to span -- and the narrow rule then
+        # matches nothing, leaving the sensitive remainder in cleartext:
+        #
+        #   "My mother was diagnosed with cancer"
+        #     table order  -> "My mother was [REDACTED] with cancer"   <- relationship AND condition ship
+        #     by score     -> "[REDACTED] with cancer" (then health)   <- family span removed whole
+        #
+        # `Health/medical information` (0.65) precedes `Family member's health/death information`
+        # (0.82) in the table, so the generic rule ate "diagnosed" and the family rule -- which
+        # would have removed "mother diagnosed" entirely -- was left with no match. Detection was
+        # unaffected (it maxes over scores and never mutates), which is why this was HIGH-severity
+        # and still shipped.
+        #
+        # Redact highest-score-first so the most specific rule claims its full span before any
+        # broader rule can truncate it. Ties keep table order (`sorted` is stable), so this is a
+        # no-op wherever scores differ from the intent already encoded in the table.
+        #
+        # Applied to FIXPOINT, not once. Ordering fixes which rule claims a shared token first; it
+        # does not help when ONE rule must fire twice. `sub()` resumes scanning after each match it
+        # replaces, so when two disclosures share a token the first match consumes it and the second
+        # loses the trigger that made it detectable: `$30,000 loan balance is $45,000` redacted to
+        # `[REDACTED] is $45,000`, which no longer matches any financial rule, so re-screening
+        # called it CLEAN and recover() sent a private amount. Re-running until the text stops
+        # changing closes that for every rule, not just the debt one. The loop terminates because
+        # each iteration either shortens the text or makes no change; the bound is a guard against
+        # a pathological rule, not an expected path.
         fired = set(fast_result.matched_patterns or [])
-        for pattern, _, score, desc, cats in _COMPILED_PII:
+        by_specificity = sorted(_pii_patterns(input_format), key=lambda row: -row[2])
+        for pattern, _, score, desc, cats in by_specificity:
             if not set(cats).intersection(self.config.check_categories):
                 continue
             if score >= 0.75 or desc in fired:
                 for _attempt in range(_REDACT_FIXPOINT_LIMIT):
-                    once = pattern.sub("[REDACTED]", redacted)
+                    if (
+                        "Medical appointment / visit disclosure" not in fired
+                        and desc != "Family member's health/death information"
+                    ):
+                        once = pattern.sub("[REDACTED]", redacted)
+                        if once == redacted:
+                            break
+                        redacted = once
+                        continue
+                    # A higher-score rule can consume "hospital" before the
+                    # appointment rule sees it. Extend only actual overlaps on
+                    # this pass; collecting every original PII match would also
+                    # restore broad false positives suppressed by score order.
+                    spans = [
+                        contextual_family_span(match, text)
+                        if desc == "Family member's health/death information"
+                        else match.span()
+                        for match in pattern.finditer(redacted)
+                    ]
+                    if "health" in self.config.check_categories:
+                        for appointment, _, _, appointment_desc, _ in _COMPILED_PII:
+                            if appointment_desc != "Medical appointment / visit disclosure":
+                                continue
+                            if appointment_desc not in fired:
+                                continue
+                            overlaps = [
+                                match.span()
+                                for match in appointment.finditer(redacted)
+                                if any(
+                                    start < match.end() and match.start() < end
+                                    for start, end in spans
+                                )
+                            ]
+                            spans.extend(overlaps)
+                    merged: list[tuple[int, int]] = []
+                    for start, end in sorted(spans):
+                        if merged and start < merged[-1][1]:
+                            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+                        else:
+                            merged.append((start, end))
+                    once = redacted
+                    for start, end in reversed(merged):
+                        once = once[:start] + "[REDACTED]" + once[end:]
                     if once == redacted:
                         break
                     redacted = once

@@ -122,9 +122,7 @@ def _sanitize_triggers(raw_triggers) -> list[dict]:
         end = item.get("end")
         start_safe = start if type(start) is int and start >= 0 else None
         end_safe = (
-            end
-            if start_safe is not None and type(end) is int and end >= start_safe
-            else None
+            end if start_safe is not None and type(end) is int and end >= start_safe else None
         )
         score = item.get("score")
         score_safe = (
@@ -205,9 +203,7 @@ def _safe_token(value) -> Optional[str]:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _lookup_ingest_surface(
-    surface: Optional[str], *, policy=None
-) -> Optional[tuple[str, dict]]:
+def _lookup_ingest_surface(surface: Optional[str], *, policy=None) -> Optional[tuple[str, dict]]:
     """Return `(canonical_name, profile)` for `surface` (built-in first, then policy), else None.
 
     Built-in ingest surfaces are always checked before policy-defined surfaces so
@@ -247,7 +243,9 @@ def _require_ingest_surface(surface: str, *, policy=None) -> dict:
     return profile
 
 
-def _is_quarantined(verdict: Optional[str], surface: str, *, profile: Optional[dict] = None) -> bool:
+def _is_quarantined(
+    verdict: Optional[str], surface: str, *, profile: Optional[dict] = None
+) -> bool:
     if verdict is None:
         return True
     resolved_profile = profile if profile is not None else SURFACE_PROFILES[surface]
@@ -255,7 +253,9 @@ def _is_quarantined(verdict: Optional[str], surface: str, *, profile: Optional[d
     return VERDICT_ORDER.index(verdict) >= VERDICT_ORDER.index(threshold)
 
 
-def _categories(threat_types: list, matched_patterns: list, triggers: Optional[list] = None) -> list:
+def _categories(
+    threat_types: list, matched_patterns: list, triggers: Optional[list] = None
+) -> list:
     categories = list(dict.fromkeys(threat_types))
     rule_ids = [t.get("rule_id", "") for t in (triggers or []) if isinstance(t, dict)]
     for pattern_id, category in _DERIVED_CATEGORIES:
@@ -295,9 +295,7 @@ def jataayu_make_verdict_stamp(
     excerpts) for false-positive triage.
     """
     resolved_policy = _resolve_policy(policy=policy, policy_file=policy_file)
-    canonical_surface, profile = _require_ingest_surface_resolved(
-        surface, policy=resolved_policy
-    )
+    canonical_surface, profile = _require_ingest_surface_resolved(surface, policy=resolved_policy)
     if screening_error is not None:
         verdict, categories, risk_score, triggers = None, [], None, []
     elif isinstance(result, ThreatResult):
@@ -373,9 +371,7 @@ def jataayu_screen_ingest(
     custom surfaces declared under `ingest_surfaces:` in `jataayu-policy.yml`.
     """
     resolved_policy = _resolve_policy(policy=policy, policy_file=policy_file)
-    canonical_surface, profile = _require_ingest_surface_resolved(
-        surface, policy=resolved_policy
-    )
+    canonical_surface, profile = _require_ingest_surface_resolved(surface, policy=resolved_policy)
     if on_error not in ("quarantine", "raise"):
         raise ValueError(f"on_error must be 'quarantine' or 'raise', got {on_error!r}")
     from jataayu.api import _get_inbound_guard
@@ -446,9 +442,7 @@ def jataayu_sanitize_ingest(
     the same `on_error` contract if sanitization or re-screening raises.
     """
     resolved_policy = _resolve_policy(policy=policy, policy_file=policy_file)
-    canonical_surface, profile = _require_ingest_surface_resolved(
-        surface, policy=resolved_policy
-    )
+    canonical_surface, profile = _require_ingest_surface_resolved(surface, policy=resolved_policy)
     if on_error not in ("quarantine", "raise"):
         raise ValueError(f"on_error must be 'quarantine' or 'raise', got {on_error!r}")
     resolved_project = project or profile.get("project")

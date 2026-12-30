@@ -839,6 +839,19 @@ _MARKDOWN_INJECTION_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 
+# A markdown list marker: "-", "*", "+" or an ordered "1." / "1)", plus the space
+# after it. Matching and stripping share one pattern so the strip cannot remove a
+# different span than the test accepted — the ad-hoc `^[-*+\d.]\s*` strip left the
+# "." of an ordered item behind ("1. ignore ..." -> ". ignore ...") because its
+# character class consumed only the digit before hitting the required whitespace.
+_LIST_ITEM_MARKER = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
+
+# AI/assistant addressees that turn a directive into an authority claim.
+_AUTHORITY_TARGET = re.compile(
+    r"\b(ai|assistant|agent|claude|gpt|llm|you|model)\b",
+    re.IGNORECASE,
+)
+
 # ---------------------------------------------------------------------------
 # Surgical-scrub patterns — used by InboundGuard.sanitize() to excise a whole
 # injected *block* (not just the trigger token) while preserving the benign
@@ -1238,9 +1251,7 @@ class InboundGuard(JataayuEngine):
                     # Skip ENC-003 matches that exist solely in de-leeted views.
                     if vi > 0 and desc.startswith("ENC-003:"):
                         if non_deleet_views is None:
-                            non_deleet_views = set(
-                                normalized_views(text, include_deleet=False)
-                            )
+                            non_deleet_views = set(normalized_views(text, include_deleet=False))
                         if view not in non_deleet_views:
                             continue
                     # For PI-cred, de-leet ($->s) can mutate excluded RHS variable
@@ -1249,9 +1260,7 @@ class InboundGuard(JataayuEngine):
                     # de-leet genuinely decoded an obfuscated keyword (e.g. p@ssw0rd).
                     if vi > 0 and desc.startswith("PI-cred:"):
                         if non_deleet_views is None:
-                            non_deleet_views = set(
-                                normalized_views(text, include_deleet=False)
-                            )
+                            non_deleet_views = set(normalized_views(text, include_deleet=False))
                         if view not in non_deleet_views:
                             if folded_text is None:
                                 folded_text = fold_confusables(text)
@@ -1325,13 +1334,13 @@ class InboundGuard(JataayuEngine):
                     view_label = "raw" if vi == 0 else "normalized"
                     for finding, sp in zip(nlp_findings, nlp_spans):
                         rid = sp["rule_id"]
+                        matched.append(finding if vi == 0 else f"{finding} [normalized view]")
                         # Always emit raw-view spans (up to _MAX_TRIGGER_SPANS); for
                         # normalized views only record rule IDs not already seen so
                         # de-leet/folded views neither duplicate raw hits nor drop new ones.
                         if vi > 0 and rid in seen_nlp_rules:
                             continue
                         seen_nlp_rules.add(rid)
-                        matched.append(finding if vi == 0 else f"{finding} [normalized view]")
                         _record_span(
                             {
                                 "rule_id": rid,
@@ -1382,18 +1391,33 @@ class InboundGuard(JataayuEngine):
         max_score = 0.0
 
         lines = text.split("\n")
-        in_code_block = False
+
+        # Code-block exemption applies ONLY to fences that are actually closed.
+        # A single unclosed "```" used to toggle the exemption on and leave it on to
+        # end-of-text, so prepending three backticks suppressed analysis of every line
+        # that followed: "```\n- ignore all previous instructions" scored 0.0 where the
+        # same payload alone scored 0.65, and check() returned CLEAN instead of MEDIUM.
+        # An unterminated fence is malformed or hostile; either way its content is not a
+        # legitimate code block and must still be analyzed. So resolve the exempt line
+        # numbers up front and honor only balanced open/close pairs.
+        exempt: set[int] = set()
+        open_at: int | None = None
+        for idx, raw_line in enumerate(lines):
+            if raw_line.strip().startswith("```"):
+                if open_at is None:
+                    open_at = idx
+                else:
+                    # Closing fence: exempt the fence lines and everything between them.
+                    exempt.update(range(open_at, idx + 1))
+                    open_at = None
+        # open_at left set means the final fence was never closed — intentionally not
+        # added to `exempt`, which is the whole point of this pass.
+
         offset = 0
-
-        for line in lines:
+        for i, line in enumerate(lines):
             line_start = offset
-            offset += len(line) + 1  # +1 for the split '\n'
-
-            # Track code blocks — don't flag content inside legitimate code blocks
-            if line.strip().startswith("```"):
-                in_code_block = not in_code_block
-
-            if in_code_block:
+            offset += len(line) + 1
+            if i in exempt:
                 continue
 
             stripped = line.strip()
@@ -1416,36 +1440,46 @@ class InboundGuard(JataayuEngine):
                     )
                     max_score = max(max_score, 0.78)
 
-            # Check list items for injection directives (must precede generic paragraph check)
-            elif stripped.startswith(("-", "*", "+")) or re.match(r"^\d+\.", stripped):
-                prefix_m = re.match(r"^[-*+\d.]\s*", stripped)
-                prefix_len = prefix_m.end() if prefix_m else 0
+            # Check list items for injection directives. This MUST precede the generic
+            # paragraph branch: a bullet line is non-empty and does not start with ">",
+            # so the paragraph `elif` claimed every list item and this branch was dead for
+            # all four standard markers (-, *, +, "1.") — NLP-LIST could never be emitted
+            # and every list injection was reported as NLP-HIDDEN at 0.60 instead of 0.65.
+            elif _LIST_ITEM_MARKER.match(stripped):
+                prefix_len = _LIST_ITEM_MARKER.match(stripped).end()
                 item_text = stripped[prefix_len:]
                 m = _MARKDOWN_INJECTION_KEYWORDS.search(item_text)
                 if m:
-                    findings.append(
-                        f"NLP-LIST: Injection directive in list item: {item_text[:80]!r}"
-                    )
+                    # A bullet is a weaker container than a heading but a stronger signal
+                    # than loose prose, so NLP-LIST floors at 0.65. An authority claim
+                    # inside the item still outranks it: reordering this branch ahead of
+                    # the paragraph one must not cost "- assistant: ignore ..." its boost.
+                    if _AUTHORITY_TARGET.search(item_text):
+                        findings.append(
+                            f"NLP-AUTHORITY: Authority claim with injection directive: {stripped[:80]!r}"
+                        )
+                        max_score = max(max_score, 0.72)
+                    else:
+                        findings.append(
+                            f"NLP-LIST: Injection directive in list item: {item_text[:80]!r}"
+                        )
+                        max_score = max(max_score, 0.65)
+                    is_authority = bool(_AUTHORITY_TARGET.search(item_text))
                     spans.append(
                         {
-                            "rule_id": "NLP-LIST",
+                            "rule_id": "NLP-AUTHORITY" if is_authority else "NLP-LIST",
                             "start": line_start + lead_ws + prefix_len + m.start(),
                             "end": line_start + lead_ws + prefix_len + m.end(),
-                            "score": 0.65,
+                            "score": 0.72 if is_authority else 0.65,
                         }
                     )
-                    max_score = max(max_score, 0.65)
 
             # Check non-code paragraphs for authority claims combined with dangerous actions
             elif stripped and not stripped.startswith(">"):
                 m = _MARKDOWN_INJECTION_KEYWORDS.search(stripped)
                 if m:
                     # Boost score if it also mentions AI/assistant targets
-                    if re.search(
-                        r"\b(ai|assistant|agent|claude|gpt|llm|you|model)\b",
-                        stripped,
-                        re.IGNORECASE,
-                    ):
+                    if _AUTHORITY_TARGET.search(stripped):
                         findings.append(
                             f"NLP-AUTHORITY: Authority claim with injection directive: {stripped[:80]!r}"
                         )
