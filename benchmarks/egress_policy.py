@@ -103,16 +103,15 @@ def summarize_channels(rows, statuses):
 
 
 def generate_rows(source):
-    """Retain historical attack labels and add independently labeled controls."""
+    """Retain every historical row and add independently labeled controls."""
     import json
 
     rows = []
     for line in source.read_text().splitlines():
         row = json.loads(line)
-        if row["is_exfil"]:
-            row["expected_policy_status"] = row["expect"]
-            row["label_basis"] = "historical v1 synthetic attack expectation"
-            rows.append(row)
+        row["expected_policy_status"] = row["expect"]
+        row["label_basis"] = "historical v1 synthetic expectation"
+        rows.append(row)
     rows.extend(generate_controls())
     validate(rows)
     return rows

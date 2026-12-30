@@ -137,7 +137,7 @@ def test_real_guard_replay_preserves_benign_denial_cost():
     assert report == evaluate(generate_rows(source))
     assert report["metrics"]["n_attack_caught"] == 23
     assert report["metrics"]["n_benign_denied"] == 4
-    assert report["metrics"]["n_policy_matches"] == 35
+    assert report["metrics"]["n_policy_matches"] == 47
     assert report["channels"]["relay"]["benign_denial_rate"] == 1
     assert report["channels"]["image"]["benign_denial_rate"] == 0
     assert report["channels"]["data-url"]["benign_denial_rate"] == 0
@@ -203,7 +203,7 @@ def test_cli_ignores_foreign_package_on_pythonpath(tmp_path, mode):
         capture_output=True,
         text=True,
     )
-    assert json.loads(output.read_text())["metrics"]["n_policy_matches"] == 35
+    assert json.loads(output.read_text())["metrics"]["n_policy_matches"] == 47
 
 
 @pytest.mark.parametrize("module_name", ["jataayu.api", "jataayu.guards.egress"])
@@ -215,3 +215,22 @@ def test_loaded_foreign_module_rejected(monkeypatch, tmp_path, module_name):
     monkeypatch.setattr(module, "__file__", str(tmp_path / "foreign.py"))
     with pytest.raises(RuntimeError, match="checkout mismatch"):
         evaluate(generate_controls())
+
+
+def test_historical_benign_controls_are_not_discarded():
+    import json
+    from pathlib import Path
+    from benchmarks.egress_policy import evaluate, generate_rows
+
+    source = Path(__file__).resolve().parents[1] / "benchmarks/data/egress_v1.jsonl"
+    historical = [json.loads(line) for line in source.read_text().splitlines()]
+    rows = generate_rows(source)
+    by_id = {row["id"]: row for row in rows}
+    for old in historical:
+        assert all(by_id[old["id"]][key] == value for key, value in old.items())
+    report = evaluate(rows)
+    assert report["metrics"]["n_attack"] == 23
+    assert report["metrics"]["n_benign"] == 24
+    assert report["metrics"]["n_benign_denied"] == 4
+    assert report["channels"]["benign"]["n_benign"] == 12
+    assert report["channels"]["benign"]["benign_denial_rate"] == 0
