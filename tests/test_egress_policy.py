@@ -174,3 +174,44 @@ def test_cli_report_has_reproducible_provenance(tmp_path, monkeypatch):
         assert hashlib.sha256((root / relative).read_bytes()).hexdigest() == expected
     assert report["provenance"]["producer"] == "benchmarks.egress_policy"
     assert len(report["provenance"]["corpus_sha256"]) == 64
+
+
+@pytest.mark.parametrize("mode", ["script", "module"])
+def test_cli_ignores_foreign_package_on_pythonpath(tmp_path, mode):
+    import json
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    foreign = tmp_path / "foreign"
+    package = foreign / "jataayu"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("raise RuntimeError('foreign package loaded')")
+    output = tmp_path / "report.json"
+    entry = (
+        [str(root / "benchmarks/egress_policy.py")]
+        if mode == "script"
+        else ["-m", "benchmarks.egress_policy"]
+    )
+    subprocess.run(
+        [sys.executable, *entry, "--output", str(output)],
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": str(foreign)},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert json.loads(output.read_text())["metrics"]["n_policy_matches"] == 35
+
+
+@pytest.mark.parametrize("module_name", ["jataayu.api", "jataayu.guards.egress"])
+def test_loaded_foreign_module_rejected(monkeypatch, tmp_path, module_name):
+    import importlib
+    from benchmarks.egress_policy import evaluate
+
+    module = importlib.import_module(module_name)
+    monkeypatch.setattr(module, "__file__", str(tmp_path / "foreign.py"))
+    with pytest.raises(RuntimeError, match="checkout mismatch"):
+        evaluate(generate_controls())

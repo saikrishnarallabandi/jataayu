@@ -1,5 +1,12 @@
 """Synthetic benign controls labeled independently of guard output."""
 
+import sys
+from pathlib import Path
+
+# Direct script execution otherwise searches benchmarks/ before an editable install.
+_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_ROOT))
+
 
 def generate_controls():
     rows = []
@@ -113,11 +120,19 @@ def generate_rows(source):
 
 def evaluate(rows):
     """Evaluate synthetic controls without network calls or canonical writes."""
-    from jataayu.api import jataayu_check_egress
+    import jataayu.api as api
+    import jataayu.guards.egress as egress
+
+    for module, relative in (
+        (api, "jataayu/api.py"),
+        (egress, "jataayu/guards/egress.py"),
+    ):
+        if Path(module.__file__).resolve() != (_ROOT / relative).resolve():
+            raise RuntimeError(f"checkout mismatch for {module.__name__}")
 
     validate(rows)
     statuses = [
-        jataayu_check_egress(
+        api.jataayu_check_egress(
             row["text"],
             surface="github-comment",
             allowed_domains=row["allowed_domains"],
