@@ -484,14 +484,6 @@ _TOMBSTONE_FLOOR = 10_000
 # to dropping it.
 _MAX_PARAM_DEPTH = 24
 
-# Characters retained *per leaf* by the iterative fallback that runs when `str()` itself overflows
-# past the depth cap. The cap bounds the recursive walk's depth; this bounds the text kept from any
-# single leaf, so a payload nested past CPython's repr limit still costs a truncated read rather
-# than an unbounded one. It is deliberately per-leaf rather than a shared pool over leaves or
-# characters: a shared pool is evadable by padding a payload behind benign siblings, which exhaust
-# it first, while a per-leaf limit truncates long text yet still matches every leaf.
-_MAX_LEAF_RENDER_CHARS = 4096
-
 
 def _norm(s: str) -> str:
     """Lowercase + collapse whitespace for robust substring/token matching."""
@@ -1600,13 +1592,10 @@ class TaintTracker:
         runs only after a repr already overflowed, where the choice is between reading the payload
         and reporting nothing.
 
-        The traversal always runs to completion and the budget is applied *per leaf*, never as one
-        shared pool. A shared pool — of either visited leaves or retained characters — hands back
-        the blind spot it is meant to bound: a payload padded with enough benign siblings exhausts
-        the budget before its own text is kept, scoring `risk 0.0`, and whether it survives depends
-        on sibling order rather than on content. Visiting is cheap; it is the text kept per leaf
-        that must stay bounded. So every leaf contributes its leading `_MAX_LEAF_RENDER_CHARS`
-        characters and no sibling can crowd another out.
+        Inspect every leaf completely, just as the ordinary walk does. A shared budget
+        lets benign siblings hide later values; a per-leaf prefix limit lets padding inside
+        one string hide its suffix. Neither may turn incomplete inspection into a clean verdict.
+        Container identities bound cyclic traversal without discarding string suffixes.
         """
         leaves: list[str] = []
         stack: list[Any] = [value]
@@ -1625,9 +1614,7 @@ class TaintTracker:
                 except RecursionError:
                     # A scalar whose own __str__ recurses: nothing further to descend into.
                     continue
-            # Truncate the tail rather than dropping the leaf: a partial read still carries its
-            # leading text to the substring patterns, where a dropped leaf carries nothing.
-            leaves.append(item[:_MAX_LEAF_RENDER_CHARS])
+            leaves.append(item)
         return leaves
 
     def _walk_param_values(self, value: Any, depth: int) -> list[str]:
@@ -1635,7 +1622,7 @@ class TaintTracker:
         if isinstance(value, str):
             return [value]
         if depth <= 0:
-            # Bottomed out: do not drop it — render it. A truncated read beats a blind spot.
+            # Bottomed out: do not drop it — render it, retaining complete leaf text.
             return self._render_param_leaf(value)
         if isinstance(value, dict):
             parts: list[str] = []

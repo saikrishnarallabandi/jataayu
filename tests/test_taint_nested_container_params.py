@@ -226,8 +226,8 @@ def test_deep_payload_not_hidden_by_benign_siblings(position):
     it with a shared pool — a limit on leaves visited or on total characters kept — is evadable by
     construction: benign siblings exhaust the pool before the payload's own text is retained, so
     the guard scores `risk 0.0`, and whether the payload survives depends on which end of the list
-    it sits at. Bounding the text kept *per leaf* truncates long values while still matching every
-    one of them.
+    it sits at. Every leaf must be inspected completely; neither sibling padding nor padding inside
+    a single string may hide a command.
     """
     padding = [f"benign-{i}" for i in range(50_000)]
     leaves = [SHELL_PAYLOAD, *padding] if position == "first" else [*padding, SHELL_PAYLOAD]
@@ -248,3 +248,36 @@ def test_self_referential_deep_container_terminates():
         nested = [nested]
     result = TaintTracker().check_tool_call("unknown_tool_xyz", {"c": nested})
     assert result.risk_score > 0.0, "payload inside a cyclic container vanished"
+
+
+@pytest.mark.parametrize("position", ["first", "last", "benign"])
+@pytest.mark.parametrize("depth", [0, 60, 20_000])
+def test_long_leaf_is_fully_inspected_at_every_depth(position, depth):
+    padding = "ordinary text " * 1000
+    leaf = {
+        "first": SHELL_PAYLOAD + " " + padding,
+        "last": padding + " " + SHELL_PAYLOAD,
+        "benign": padding,
+    }[position]
+    nested = leaf
+    for _ in range(depth):
+        nested = [nested]
+    if depth == 20_000:
+        # Prove this witness reaches the fallback on this interpreter.
+        with pytest.raises(RecursionError):
+            str(nested)
+    tracker = TaintTracker()
+    assert any(leaf in value for value in tracker._param_values({"c": nested}))
+    result = tracker.check_tool_call("unknown_tool_xyz", {"c": nested})
+    assert bool(result.matched_patterns) == (position != "benign")
+    assert (result.risk_score > 0) == (position != "benign")
+
+
+def test_iterative_renderer_keeps_long_string_and_scalar_leaves():
+    text = "ordinary text " * 1000 + SHELL_PAYLOAD
+
+    class Scalar:
+        def __str__(self):
+            return text
+
+    assert TaintTracker._render_param_leaf_iteratively([text, Scalar()]) == [text, text]
