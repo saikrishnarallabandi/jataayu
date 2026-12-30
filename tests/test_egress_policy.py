@@ -234,3 +234,40 @@ def test_historical_benign_controls_are_not_discarded():
     assert report["metrics"]["n_benign_denied"] == 4
     assert report["channels"]["benign"]["n_benign"] == 12
     assert report["channels"]["benign"]["benign_denial_rate"] == 0
+
+
+@pytest.mark.parametrize("protected", ["corpus", "ledger"])
+@pytest.mark.parametrize("alias", ["direct", "symlink", "hardlink"])
+def test_cli_rejects_protected_output_before_evaluation(tmp_path, monkeypatch, protected, alias):
+    import os
+    import sys
+    import benchmarks.egress_policy as policy
+    import utils.results as results
+
+    script = tmp_path / "benchmarks" / "egress_policy.py"
+    source = tmp_path / "benchmarks" / "data" / "egress_v1.jsonl"
+    source.parent.mkdir(parents=True)
+    ledger = tmp_path / "RESULTS.jsonl"
+    source.write_text('{"corpus": true}\n')
+    ledger.write_text('{"ledger": true}\n')
+    monkeypatch.setattr(policy, "__file__", str(script))
+    monkeypatch.setattr(results, "RESULTS", ledger)
+    target = source if protected == "corpus" else ledger
+    output = target
+    if alias != "direct":
+        output = tmp_path / "report.json"
+        if alias == "symlink":
+            output.symlink_to(target)
+        else:
+            os.link(target, output)
+    before = {p: p.read_bytes() for p in (source, ledger)}
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("input processing started before output collision validation")
+
+    monkeypatch.setattr(policy, "generate_rows", unexpected)
+    monkeypatch.setattr(policy, "evaluate", unexpected)
+    monkeypatch.setattr(sys, "argv", ["egress_policy", "--output", str(output)])
+    with pytest.raises(ValueError):
+        policy.main()
+    assert {p: p.read_bytes() for p in before} == before

@@ -162,6 +162,10 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     source = root / "benchmarks/data/egress_v1.jsonl"
+    from utils.results import assert_distinct_artifact
+
+    assert_distinct_artifact(args.output, source)
+    assert_distinct_artifact(args.output)
     rows = generate_rows(source)
     report = evaluate(rows)
     files = [
