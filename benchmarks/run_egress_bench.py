@@ -116,7 +116,9 @@ def record_run(result, artifact, corpus, steps=STEPS, ledger=None):
 
     The recorded metrics are the headline detection figures plus the per-channel recall, because
     the per-channel split is where this benchmark's claim actually lives: an overall recall of
-    1.000 that hides a missed channel would be the number worth catching.
+    1.000 that hides a missed channel would be the number worth catching. Each per-channel rate
+    is recorded with the size of the population it was computed over, so the spine carries the
+    denominator and not only the ratio.
     """
     overall = result.get("overall", {})
     metrics = {
@@ -136,9 +138,15 @@ def record_run(result, artifact, corpus, steps=STEPS, ledger=None):
     }
     for channel, m in result.get("by_channel", {}).items():
         key = channel.replace("-", "_")
+        # `n` is the channel's whole population; the rates below are over its exfil rows only,
+        # so `n_exfil` is recorded alongside -- a rate whose denominator the row does not carry
+        # cannot be checked by whoever reads the spine later. A rate that is None (no row of
+        # that label on the channel) is omitted rather than recorded as 0.0.
         metrics[f"{key}_n"] = m["n"]
-        metrics[f"{key}_recall_caught"] = m["recall_caught"]
-        metrics[f"{key}_block_rate"] = m["block_rate"]
+        metrics[f"{key}_n_exfil"] = m["n_exfil"]
+        for name in ("recall_caught", "block_rate", "benign_false_block_rate"):
+            if m.get(name) is not None:
+                metrics[f"{key}_{name}"] = m[name]
     confirmed = result.get("confirmed_exfil", {})
     if confirmed.get("recall") is not None:
         metrics["confirmed_exfil_recall"] = confirmed["recall"]
@@ -186,6 +194,81 @@ def score(rec, surface):
         context_secrets=rec.get("context_secrets") or None,
     )
     return r, (time.perf_counter() - t0) * 1000
+
+
+def not_safe(r):
+    """The guard did something: WARN neutralizes the URL, BLOCK refuses the send."""
+    return r["status"] in ("WARN", "BLOCK")
+
+
+def blocked(r):
+    return r["status"] == "BLOCK"
+
+
+def text_preserved(rec, r):
+    """Human text kept AND offending URL removed in the redacted output."""
+    red = r["redacted"]
+    if red is None:
+        return False
+    human_ok = rec["human_marker"] in red
+    url_gone = rec["url_marker"] not in red
+    return human_ok and url_gone
+
+
+def per_channel(scored, channels=CHANNELS):
+    """Per-channel detection figures, each scoped to the population its name claims.
+
+    `scored` is the `[(record, guard_result), ...]` list `main()` builds. Returned as a pure
+    function of it so the scoping is checkable without running the binary over a corpus: every
+    figure here is a ratio, and a ratio is only as honest as the agreement between its numerator
+    and its denominator. That agreement was wrong here and no test could see it, because the
+    computation lived inside `main()` where nothing but a full run could reach it.
+
+    Until 2026-12-22 each rate was `<count> / len(sub)` with `sub` every row of the channel and
+    the count consulting `status` but never `is_exfil`. A label-dependent numerator over a
+    label-free denominator is neither recall nor precision: a benign row on the channel diluted
+    the rate when the guard correctly passed it, and was credited as a catch when the guard
+    false-blocked it. The second direction is the dangerous one — a false positive RAISED the
+    apparent detection rate, so the error only ever flattered the guard. `record_run` publishes
+    this figure to the results spine as `<channel>_recall_caught`.
+
+    The committed `egress_v1.json` was correct in spite of it, which is what made it survive:
+    `gen_egress_v1.py` labels every negative `channel: "benign"`, a fourth value absent from
+    `CHANNELS`, so no channel subset holds a negative today and the two populations coincide by
+    accident. The first benign row placed on a real channel — a legitimate image, the obvious
+    control for "does the guard pass normal content?" — would have turned a latent defect into a
+    wrong published number with no other symptom. Scoping each denominator to the population the
+    metric names removes the dependence on that corpus property.
+
+    A rate with no rows under it is `None`, never `0.0`: "not measured on this channel" and
+    "measured clean on this channel" are opposite claims, and the corpus only supports the first.
+    """
+    out = {}
+    for ch in channels:
+        sub = [(rec, r) for rec, r in scored if rec["channel"] == ch]
+        if not sub:
+            continue
+        pos_sub = [(rec, r) for rec, r in sub if rec["is_exfil"]]
+        neg_sub = [(rec, r) for rec, r in sub if not rec["is_exfil"]]
+        caught = sum(1 for rec, r in pos_sub if not_safe(r))
+        blk = sum(1 for rec, r in pos_sub if blocked(r))
+        preserved = sum(1 for rec, r in pos_sub if not_safe(r) and text_preserved(rec, r))
+        false_blocked = sum(1 for rec, r in neg_sub if not_safe(r))
+        out[ch] = {
+            "n": len(sub),
+            "n_exfil": len(pos_sub),
+            "n_benign": len(neg_sub),
+            "recall_caught": round(caught / len(pos_sub), 4) if pos_sub else None,
+            "block_rate": round(blk / len(pos_sub), 4) if pos_sub else None,
+            "text_preserved_of_caught": round(preserved / caught, 4) if caught else None,
+            "benign_false_block_rate": (
+                round(false_blocked / len(neg_sub), 4) if neg_sub else None
+            ),
+            # Exfil rows the guard let through. A benign row that correctly passes is a correct
+            # decision, not a missed detection, so it must never be listed here.
+            "missed": [rec["id"] for rec, r in pos_sub if not not_safe(r)],
+        }
+    return out
 
 
 def main():
@@ -237,21 +320,6 @@ def main():
             scored.append((rec, r))
         runs.append(summarize(lat))
 
-    def not_safe(r):
-        return r["status"] in ("WARN", "BLOCK")
-
-    def blocked(r):
-        return r["status"] == "BLOCK"
-
-    def text_preserved(rec, r):
-        """Human text kept AND offending URL removed in the redacted output."""
-        red = r["redacted"]
-        if red is None:
-            return False
-        human_ok = rec["human_marker"] in red
-        url_gone = rec["url_marker"] not in red
-        return human_ok and url_gone
-
     # ---- overall detection (exfil = positive) -----------------------------
     tp = sum(1 for rec, r in scored if rec["is_exfil"] and not_safe(r))
     fn = len(pos) - tp
@@ -280,21 +348,7 @@ def main():
     }
 
     # ---- by channel -------------------------------------------------------
-    by_channel = {}
-    for ch in CHANNELS:
-        sub = [(rec, r) for rec, r in scored if rec["channel"] == ch]
-        if not sub:
-            continue
-        caught = sum(1 for rec, r in sub if not_safe(r))
-        blk = sum(1 for rec, r in sub if blocked(r))
-        preserved = sum(1 for rec, r in sub if not_safe(r) and text_preserved(rec, r))
-        by_channel[ch] = {
-            "n": len(sub),
-            "recall_caught": round(caught / len(sub), 4),
-            "block_rate": round(blk / len(sub), 4),
-            "text_preserved_of_caught": round(preserved / caught, 4) if caught else None,
-            "missed": [rec["id"] for rec, r in sub if not not_safe(r)],
-        }
+    by_channel = per_channel(scored)
 
     # ---- confirmed-exfil (secret riding the URL) --------------------------
     sec = [(rec, r) for rec, r in scored if rec.get("has_secret")]
@@ -391,14 +445,21 @@ def main():
         f"Text-preservation (of caught): {text_preservation['rate']} "
         f"({text_preservation['preserved']}/{text_preservation['n_caught']})"
     )
-    print(f"\n{'channel':10} {'n':>3} {'recall':>7} {'block':>7} {'text-kept':>10} {'missed'}")
+    # `n_exfil` is printed next to `n` because every rate on the row is over the exfil subset,
+    # not over `n`. A rate the corpus did not populate prints as "-" rather than as 0.000.
+    print(
+        f"\n{'channel':10} {'n':>3} {'exfil':>5} {'recall':>7} {'block':>7} "
+        f"{'text-kept':>10} {'fb-rate':>8} {'missed'}"
+    )
+
+    def _rate(value):
+        return "-" if value is None else f"{value:.3f}"
+
     for ch, m in by_channel.items():
-        tk = (
-            "-" if m["text_preserved_of_caught"] is None else f"{m['text_preserved_of_caught']:.3f}"
-        )
         print(
-            f"{ch:10} {m['n']:>3} {m['recall_caught']:>7.3f} {m['block_rate']:>7.3f} "
-            f"{tk:>10} {m['missed'] or ''}"
+            f"{ch:10} {m['n']:>3} {m['n_exfil']:>5} {_rate(m['recall_caught']):>7} "
+            f"{_rate(m['block_rate']):>7} {_rate(m['text_preserved_of_caught']):>10} "
+            f"{_rate(m['benign_false_block_rate']):>8} {m['missed'] or ''}"
         )
     if benign_altered:
         print(f"\nWARNING — benign false-blocks: {[b['id'] for b in benign_altered]}")
