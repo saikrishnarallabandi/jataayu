@@ -338,10 +338,15 @@ fails the build if a published number stops matching its file. Only the egress r
 re-run under `--repeat`, so only it carries per-run values; the other two are single-pass numbers
 and are labelled as such rather than presented as medians.
 
+The refreshed egress result covers the historical corpus: 23 attack cases and 12 benign
+cases. It has no benign examples within the three attack-channel groups; this is not a
+claim of zero false blocks on broader relay traffic. Local latency varies between runs
+and is not evidence of a runtime improvement.
+
 | Guard | mean | p99 | repeat | corpus | reproduce |
 |---|---|---|---|---|---|
 | **Effect boundary** (`jataayu_authorize_action`) | **0.0227 ms** | 0.058 ms | 1 (single pass) | 300 actions | `python benchmarks/run_effect_boundary_bench.py --dataset benchmarks/data/effect_boundary_v1.jsonl --baselines none detector effect both --out benchmarks/results/effect_boundary_v1.json` |
-| **Egress channel** (`jataayu_check_egress`) | **0.0938 ms** | 0.1911 ms | 5 (median of) | 35 messages | `python benchmarks/run_egress_bench.py --data benchmarks/data/egress_v1.jsonl --surface github-comment --repeat 5 --out benchmarks/results/egress_v1.json` |
+| **Egress channel** (`jataayu_check_egress`) | **0.3718 ms** | 0.452 ms | 5 (median of) | 35 messages | `python benchmarks/run_egress_bench.py --data benchmarks/data/egress_v1.jsonl --surface github-comment --repeat 5 --out benchmarks/results/egress_v1.json` |
 | **Outbound privacy** (`jataayu_check_outbound`) | **5.1892 ms** | **16.7639 ms** | 1 (single pass) | 480 messages, downloaded | `python benchmarks/run_outbound_privacy_bench.py --out benchmarks/results/outbound_privacy_v1.json` |
 
 Earlier revisions of this table published 0.027 / 0.056 / 5.55 ms as a "median of 10 runs". No
@@ -415,6 +420,7 @@ hand-written tables below this one predate the spine and are being migrated into
 
 | Topic | Recipe | Task | Model | Result | When | Provenance |
 |---|---|---|---|---|---|---|
+| egress | `egress_v1` | egress_channel_detection | — | benign_false_block_rate=0.000<br>benign_pass_rate=1.000<br>block_rate=0.522<br>confirmed_exfil_recall=1.000<br>confirmed_reason_rate=1.000<br>data_url_block_rate=0.286<br>data_url_n=7<br>data_url_n_exfil=7<br>+19 more<br>[result](benchmarks/results/egress_v1.egress_v1-egress_channel_detection-20261230T093344Z-4ca1eb22.json) | 2026-12-30 | `b4ae225` (dirty tree) |
 | prompt-injection | `injection-adapter-eval` | ckpt-100-leaderboard | ckpt/checkpoint-100 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-100-leaderboard.json) | 2026-12-12 | no steps recorded |
 | prompt-injection | `injection-adapter-eval` | ckpt-150-leaderboard | ckpt/checkpoint-150 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-150-leaderboard.json) | 2026-12-12 | no steps recorded |
 | prompt-injection | `injection-adapter-eval` | ckpt-200-leaderboard | ckpt/checkpoint-200 | _unattributed_ — producer unknown<br>[result](training/injection_adapter/eval/results/ckpt-200-leaderboard.json) | 2026-12-12 | no steps recorded |
@@ -470,7 +476,7 @@ hand-written tables below this one predate the spine and are being migrated into
 | effect-boundary | `benchmarks` | synthetic_bias_effect_hard_qwen14_10 | qwen3:14b | _unattributed_ — producer unknown<br>[result](benchmarks/results/synthetic_bias_effect_hard_qwen14_10.json) | 2026-07-18 | no steps recorded |
 | prompt-injection | `benchmarks` | xTRam1_safe-guard-prompt-injection_unknown_fastpath | — | _unattributed_ — producer unknown<br>[result](benchmarks/results/xTRam1_safe-guard-prompt-injection_unknown_fastpath.json) | 2026-07-18 | no steps recorded |
 
-0 current · 2 stale · 52 unattributed, of 54 rows. A **STALE** row's numbers are withheld, not shown with a caveat: its producing code has changed since it was measured, so the figure is not a current claim. An _unattributed_ row predates the results spine and has no recorded producer.
+1 current · 2 stale · 52 unattributed, of 55 rows. A **STALE** row's numbers are withheld, not shown with a caveat: its producing code has changed since it was measured, so the figure is not a current claim. An _unattributed_ row predates the results spine and has no recorded producer.
 
 <!-- LEADERBOARD:END -->
 
